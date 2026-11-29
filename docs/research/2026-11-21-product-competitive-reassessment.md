@@ -179,3 +179,67 @@ v2 #395は手動Generation Groupと履歴の復元をscopeとしており、#175
 | 10 | P2 | AI tagger/embedding/rerankerの実測比較と統合 | 3,6,既存#397/#385ゲート |
 
 #816では調査と仕様候補のみ。別Issueの実装を並行着手しない。実アプリの対照測定がまだないため、U01-U10の実機評価、architecture最終ADR、旧Prompt Studio以外の機能漏れ監査は残る。新仕様候補が妥当でもCIだけで製品品質の承認とはしない。
+
+## 13. 2026-11-29 — 再構築直前の旧開発版を監査基準へ追加
+
+旧release/v1.1.0のGit treeは160 entries、再構築直前の2026-09-23 JSTにマージされた旧PR #280のtreeは411 entries（ともにtruncated=false）。後者の固定点は [7edee6b50c5b38d5034e164b85eab6994cf88dda](https://github.com/Kataage/Lumine/tree/7edee6b50c5b38d5034e164b85eab6994cf88dda) とする。最新の旧開発履歴を対象にするので、v1.1.0だけで製品仕様を判断しない。これは旧コードを移植する方針ではない。
+
+| 旧機能（旧treeでDDL/APIソース確認） | v2の状態（固定developのDDL/API比較） | 方針 |
+|---|---|---|
+| 007: ai_asset_analysis / ai_jobs | AI専用テーブル・実行層なし | 将来の任意AI基盤。永続job、取消、失敗/再開を要件化。旧ランタイム非移植 |
+| 008: ai_semantic_embeddings / SemanticSearchAssets / ListSimilarAssets | FTS5/CJK/手動tag。ベクトル検索APIなし | P2: 正確な検索と類似ランキングを別モード。属性条件に誤ヒットしない設計・benchを先行 |
+| 009: advanced_vision_runs / assets、RunAdvancedVision、画像別履歴 | 手動Work/Group/Relation | P2: 詳細分析・複数画像比較は通常閲覧から切り離す。永続履歴の価値を再検証 |
+| 010: custom_model_profiles / CRUD・複製 | generation_groups.model_name（手動text） | P1: モデル正規化とユーザー定義profileの区別。metadata検索の後に判断 |
+| 011: prompt_projects / assets / variants / versions、CreatePromptVersion / restore | GenerationGroupにprompt/workflowを手入力 | P1: AIなしでも使える再利用・比較・版管理を独立feature候補。旧情報のexport/import検討 |
+| 012: asset_generation_metadata / lora_trigger_knowledge | asset EXIFとgroup contextを別保存。生成情報のasset検索契約なし | P0: #818でparser、raw保全、LoRA/seedの契約を比較、後続でDB・検索・UI |
+| 015: ai_tag_suggestions / ReviewTaggerSuggestions | user tagsとrating等 | P2: 提案/承認/却下・provenance・user所有metadata分離。辞書検索は非AIで先行 |
+
+旧 [internal/commands](https://github.com/Kataage/Lumine/tree/7edee6b50c5b38d5034e164b85eab6994cf88dda/internal/commands) と [DB migrations](https://github.com/Kataage/Lumine/tree/7edee6b50c5b38d5034e164b85eab6994cf88dda/internal/infrastructure/db/migrations) の上記DDLと公開methodを取得した。実行結果ではない。旧PR #250/#270/#272/#274/#276/#278/#280は意味検索のcoverage/保存/I/O競合/ページング/実行provider/モデル常駐/状態表示に対する修正記録であり、「旧AIが完成していた」という意味ではない。
+
+旧データの扱い: v2 architecture文書は旧DB互換/移行を非要件としている。これは現行決定として尊重するが、ユーザーが旧Prompt Project、LoRA知識、手動履歴を持つ場合の価値喪失は新製品仕様で再検討する。旧DBをv2として直接開く／破壊的migrationをしない。必要性が確認できればread-only exporter → 版付き中間形式 → explicit import/preview/conflict reportの別Issueにする。AI embeddings等の派生データは互換を仮定せず再生成可否を確認。ユーザー明示決定なしに既存migration方針は変更しない。
+
+## 14. 競合比較範囲の更新（2026-11-29）
+
+Tsumiki v1.4.0の公式検索取得結果を再確認: https://studiomasakaki.com/articles/12959649/ 。直接取得はcache miss、検索結果に同日の更新とスマートフォルダ/CLIP STUDIO連携が記載される。別のAI生成専用製品も候補に追加する。
+
+- [CyberHub](https://github.com/cyberdeliaAI/CyberHub): READMEでlocal-firstの生成画像検索/Prompt Library/Danbooru toolkit、複数生成UIのmetadata対応を公称。運用負荷、ライセンス、実装/リリース実績は個別に検証する。
+- [Omera](https://github.com/BerryUIKI/Omera): READMEで複数形式のmetadata indexing、workflow JSON、モデル/seed等の構造化を公称。品質や安定性は未実測。
+- [Diffusion Toolkit Tips](https://github.com/RupertAvery/DiffusionToolkit/blob/master/Diffusion.Toolkit/Tips.md) / [Releases](https://github.com/RupertAvery/DiffusionToolkit/releases): raw metadata/workflow検索・NovelAI関連修正の公開記録。単一形式に閉じる設計で十分かを再検討。
+
+比較対象を増やす目的は機能数競争ではなく、U01-U10の操作課題を複数の製品が解決しているかを見ること。FFI、フレームワーク、性能優劣はREADMEから推測しない。ComfyUI公式SaveImageとmetadata文書を再確認し、`prompt`と`extra_pnginfo`の区別、保存無効時・再エンコード時の欠損を#818の入力条件にする。
+
+## 15. アーキテクチャ3案 — 暫定判断
+
+| 方案 | 便益 | コスト/リスク | 判断 |
+|---|---|---|---|
+| A: 現行v2へ個別機能を順次追加 | 最短で機能を増やせる | UI/検索/metadataの責務が分散し、旧版の問題を再発させるおそれ | 無計画な継ぎ足しは不採用 |
+| B: v2 Coreは維持し製品層を部分再設計 | NativeAOT、SQLite/keyset、仮想化Viewer、source revision、bounded schedulingの既存資産を利用。生成metadata・統合検索・制作導線を分離して進められる | schema拡張、UI情報設計、性能回帰検証が必要 | **暫定推奨**。以下の実測で反証可能 |
+| C: 新フレームワーク/全Core再構築 | Bでは満たせない具体的制約がある場合の選択肢 | 既存の受入証拠と機能を失う、実機検証や再実装を再度必要とする | 現時点で採用根拠なし。新しい同条件benchmarkで判断 |
+
+現行 [architecture](../architecture.md) の兄弟module非依存を守る。Bの候補: 生成metadata専用のAOT対応契約/抽出moduleをCore参照のみで分離、Libraryが正規化済み結果を永続化し、Appがcoordinatorで接続する。ImageやViewerに別moduleを直接参照させない。既存Image decode経路を必須にせず抽出コストを独立測定する。検索は一つの利用者向けquery仕様で、userタグ/生成情報/将来のAI由来情報のprovenanceを内部で分ける。UIは画像キャンバス優先のまま、複合検索/保存検索/制作再利用をタスク別に設計。新module、table、型、閾値の採用は#818以降の計測に委ねる。
+
+守る条件: NativeAOTと現行Core性能ゲート、原本非破壊、MemoryOnly既定（[ADR 0001](../adr/0001-thumbnail-storage-policy.md)）、AI無効時の利用、既存v2のmetadata/Work/Relation/Publication保持。旧ADRにはPersistentDiskとMemoryOnly比較の実測とOSキャッシュ順序の交絡が既に明記される。競合との比較でもapplication cold / OS cache cold / warmを混同しない。現行既定を無断変更しない。
+
+Bを再検討する条件: 複数の現実ライブラリで、正しい実装・同条件・適切なcache政策のもとでも、既存Coreがユーザー必須の動線や応答性を達成できないことを再現し、ボトルネックがUI framework/DB/image engine等の交換を必要とする証拠がある場合。比較対象側で同一タスクが満たせることも測る。Cに移る前にmigration、既存テスト、実装費用を記録し、明示承認を得る。
+
+## 16. 製品比較の実施プロトコル（まだ未実施）
+
+実機と競合バイナリが利用可能になった時点で、U01–U10を以下の共通手順で測る。競合のFANBOX支援・配布物の入手は権利者の条件に従い、無断購入/取得をしない。既存ライブラリの原本は変更せず、操作検証はコピーで行う。
+
+| 項目 | 測定条件/判定 |
+|---|---|
+| 事前設定 | 正確なapp version/commit, OS/CPU/GPU/RAM, disk、設定、画像数・サイズ分布、cache policy、初期DB/index状態、入力dataset manifestを保存 |
+| 正確性 | fixtureごとのgolden result、欠損/unknownを別集計。検索のprecision/recall（完全一致条件では期待ID集合との一致）、誤認識・欠落を記録。生成情報がない画像を誤って補完しない |
+| 操作負担 | U01–U10それぞれ完遂可否、クリック/キー操作、完遂秒数、誤操作・復帰、初回/習熟後。機能がない場合はN/Aでなく未達、未実施はUNKNOWN |
+| 閲覧 | 初回有用表示、通常/逆方向スクロール、遠方seek、detail表示、前景操作とbackground indexingの競合。p50/p95/max、停止時間、idle settleを分ける |
+| 大量画像 | 4k実画像、10k/100kの明示した実/合成混在、可能なら400k規模。各規模で取り込み時間・検索結果初画面・再起動復旧、ピーク/idle memory、VRAM、DB/index/cache増加、handles/CPU/I/Oを記録 |
+| 再現性 | 同一入力と隔離データroot、順序を交互化。最低3試行、個々の値も保持し、OS coldを保証できないときは明示。画像の表示サイズ/件数、品質設定を揃える |
+| 失敗 | crash、原本変更、user metadata喪失、キャッシュ無制限、検索結果不一致は個別blocker。既存 #397/#634/#635 実機承認を自動で済ませない |
+
+比較結果は app / version / dataset / task / run / expected / actual / status(pass/fail/unsupported/unknown) / duration / operations / memory / notes / evidence の行単位で保存。性能目標を競合の宣伝数値に合わせて後付けしない。既存1,500ms fast-scroll gateなどは維持した上で、自然スクロール等の実使用での目標を測定後に追加する。
+
+## 17. 調査の区切りと実装へ進む条件
+
+2026-11-29時点、code/official-sourceで判断できる範囲の初期監査をレビュー対象とする。#817は文書PRであり、#816を全完了としてcloseしない。残る実機検証・競合比較は独立Issueに切り出して証跡を追う。#818は直接ソースで確認したメタデータ機能差を対象とするため、競合ベンチ結果が未取得でも、**監査文書のレビュー/マージ後**に独立したfixture/parser比較へ進める。競合結果がないまま性能優位や最終アーキテクチャを確定しない。既存AI導入ゲートは維持する。
+
+追加確認した現行12ファイル（CoreViewerShell、ProductNavigationViews、AppSettingsStore、ProductSettingsView、DetailViewerControl、LibraryRepository.Navigation/Bulk、FileSourceIdentityProbe、AppHost、WindowsLibrarySyncService、ManagedTagPicker、LibraryFileTypes）の関連箇所では、手動group作成のApp→repository経路とsource identity用SHA-256 fallbackを確認。source identityはperceptual/duplicate searchとは別。生成情報の専用保存/検索が存在するという反証は得られなかったが、全文・全UIの意味的レビューおよびWindows実行テストではない。#817は製品コードを変更しない。
