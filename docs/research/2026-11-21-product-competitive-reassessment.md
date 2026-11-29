@@ -115,3 +115,67 @@
 - `src/Lumine.Image` の現在のソース構成と `src/Lumine.Library` のファイル一覧では、明示的なForge/ComfyUI/NovelAI parser moduleは確認できていない。ただし複数ファイルに埋め込まれた処理や別プロジェクトまで排除できず、**リポジトリ全体としての実装不存在はまだUNKNOWN**。
 
 **暫定的な事実:** Coreが「画像の撮影EXIFを扱える」ことと「画像生成情報を構造的に取り込み、検索できる」ことの間には、確認できる実装上の差分がある。これを修正Issueへ昇格する前に、production/testコード全体で既存機能の有無を確定する。
+
+## 10. 2026-11-29 更新 — 競合最新版と固定基準の再確認
+
+- Lumine `develop` は `eae45e0177eb1edd21d5df3f9eb0469518975735` のまま。PR #815 (2026-11-11) 以降の製品コード変更を確認していない。
+- Tsumiki の公開記事は 2026-11-29 更新、v1.4.0 が最新版として記載されている。出典: https://studiomasakaki.com/articles/12959649/ （2026-11-29検索取得。通常のページopenはcache missだったため、検索取得の公式記事本文で確認。実行バイナリ未入手）。
+- v1.2: 日本語タグ辞書、Undo、モデル系統・形式によるフィルタ、関連画像、Eagle取り込み改善。v1.3: Forge系生成条件のコピー、ComfyUI workflowコピー、ファイル移動・改名での管理情報保持。v1.4: スマートフォルダの手動include/exclude、Undo、CLIP STUDIO起動/画像クリップボード。ローカルエージェント連携も記事に記載されているが、認証・API仕様・実装方法はUNKNOWN。
+- Eagle公式もスマートフォルダ、外部アプリREST API、AI連携を説明している。https://en.eagle.cool/ ; https://en.eagle.cool/blog/post/eagle4-build21 ; https://en.eagle.cool/blog/post/eagle4-build22 。したがって連携性はTsumikiだけの比較軸ではない。
+- これらはすべてOFFICIAL（機能主張）であり、独立した性能・操作品質評価ではない。Tsumikiの配布はFANBOX支援者向け。無断でソース/資産/配布物を取得・転用しない。
+
+## 11. 2026-11-29 — v2の画像生成情報の経路を追加監査
+
+固定したGit tree（233 entries、truncated=false）から主要なImage/Library/Appコードとテスト計19ファイルの関連語を調査し、下記の明示的なモデル・SQL・UI・テストを読んだ。全ファイルの意味的レビューではないため、リポジトリ全体の絶対的な不存在の断定ではなく、**現行の公開モデル・保存・検索経路の機能差**として記録する。行番号は固定SHAのファイル基準。
+
+| 機能 | v2 判定 | 具体的根拠 |
+|---|---|---|
+| 通常タグ・評価・メモ検索 | Implemented | `LibraryRepository.Search.cs` L16-24, L1080-1088: filename/relative_path/notes/tags_text をFTSに入れる。 |
+| 撮影EXIF | Implemented | `ImageExifMetadataProbe.cs`, `LibraryDatabase.cs` L551以降: 撮影情報の取得・保存。 |
+| 手動Generation Group | Implemented | `CreativeArchiveDialogs.cs` L426-548: TextBox等への手入力; `LibraryRepository.CreativeArchive.cs` L105-127: 保存; `LibraryDatabase.cs` L336-362: groupとmembership。 |
+| 生成情報の個別画像への自動紐付け・raw保存 | Missing in inspected v2 path | `LibraryDatabase.cs` L38-575 の全CREATE TABLEに、asset単位の生成情報/LoRAレコードはなく、groupのprompt/workflow欄とは別。Imageのprobeにも該当するparserは未確認。 |
+| LoRA/Checkpoint/Seedの構造化検索 | Missing in inspected v2 path | `LibraryModels.cs` のAssetQueryに専用predicateなし。FTS書込み対象にも生成情報なし。 |
+| 自動生成情報のテスト | Unverified | 主要Library/Image smokeを調べたが、確認したテストは手入力groupの保存等。 |
+| 手動制作履歴と公開記録 | Implemented | `ProductAcceptanceFunctionalScenario.cs` L160-200; `tests/Lumine.Library.Smoke/Program.cs` L2216-2264: 手動作成、順序、contextの保持。 |
+| クリップボード | Partial | `ContextualAssetDetailPanel.cs` L2043-2088 はフルパスのテキストコピー。画像・Workflowのclipboard互換は未確認。 |
+| スマートフォルダ/永続include/exclude・Undo | Unverified / schema gap | 全DDLにはsaved query/override専用tableなし。既存フィルタ機能と区別する。 |
+| 自動/近似重複、学習データセット、外部アプリ再編集、Agent API | Unverified | 専用経路の意味的調査と実操作を別途行う。 |
+
+### 11.1 重大な旧機能の継承漏れ
+
+旧Go/Wails開発で [Issue #175](https://github.com/Kataage/Lumine/issues/175) が2026-09-19の [PR #206](https://github.com/Kataage/Lumine/pull/206)（merge commit `dd2d88866f42e0cf24e5122a66092f01fed1de79`）によって完了していた。PR記録はasset単位のraw/normalized metadata、parser version・source size/mtimeによる再解析、ComfyUI PNG/APNG/WebP/JPEG、A1111互換Parameters、LoRA/seed/model/sampler、trigger知識とPrompt Studio連携を記載。変更ファイルには `internal/generationmeta/parser.go`, `internal/domain/generation_metadata.go`, `internal/infrastructure/db/migrations/012_generation_metadata.sql` が含まれる。
+
+旧マージSHAのテストソースを取得し、`TestNormalizeComfyPromptExtractsCoreGenerationSettings`, `TestNormalizeA1111CompatibleParameters`, `TestSplitMetadataPrefixRecognizesComfyWebPExif`, `TestGenerationMetadataRepoAndLoRAKnowledge` の存在を確認した。今回これらのテストを実行したわけではない。
+
+v2 #395は手動Generation Groupと履歴の復元をscopeとしており、#175のasset単位自動解析・再利用とは異なる。**release/v1.1.0だけを機能監査の起点にしたため、後続の旧開発資産が再設計時の検討対象から漏れた可能性が具体化した。** 旧実装をそのまま移植することは求めないが、仕様/fixture/失敗事例の再利用候補を正式に棚卸しする。
+
+## 12. 生成メタデータ再設計候補（採否は次の独立Issue）
+
+### 12.1 一次資料による入力契約
+- ComfyUI公式 SaveImage/metadata docs: https://github.com/Comfy-Org/docs/blob/main/built-in-nodes/SaveImage.mdx ; https://github.com/Comfy-Org/docs/blob/main/development/api-development/workflow-metadata.mdx ; https://github.com/Comfy-Org/ComfyUI/blob/master/nodes.py 。標準PNGの`prompt`はAPI graph、`workflow`はUI graphになり得る。保存設定、カスタムnode、再エンコードで欠損する。全graphの任意テキストをpositive prompt扱いしない。
+- Forge公式実装: https://github.com/lllyasviel/stable-diffusion-webui-forge/blob/main/modules/images.py 。PNG parameters、EXIF UserComment、NovelAIのJSON Commentなどを扱う。形式推定を単一拡張子や曖昧な文字列だけで行わない。
+- NovelAI公式FAQ: https://docs.novelai.net/en/faq/ ; https://docs.novelai.net/en/image/vibetransfer/ 。保存された画像のメタデータから条件を復元できる場合がある一方、クリップボード等を経由すると情報が失われ得る。
+- 競合参考: https://github.com/RupertAvery/DiffusionToolkit/releases 。raw metadata/workflow data 検索の記述あり。既存製品の仕様を自社実装のコピー元にしない。
+
+### 12.2 推奨する検証順
+1. 小さなparser比較：A) 現行NetVips経由、B) bounded PNG chunk/EXIF readerとtyped parser、C) 外部ライブラリ。実画像の解析正確性、NativeAOT互換、I/O、破損・巨大圧縮チャンク、キャンセルを比較する。依存を採用する場合はライセンスを確認。metadata-only経路で画像全体をデコードしないことを目標とする。
+2. 保存：asset/source revision/parser versionごとにrawと正規化を分離。プロンプト/negative、複数モデル/LoRAと重み、Seed（符号なし64bitを想定しSQLite格納形式を検証）、sampler/scheduler/steps/CFG、サイズ、workflow、項目ごとのprovenance/unknownを定義。ユーザー所有のタグ・group・履歴を上書きしない。source変更時は旧解析をstaleにし、DB更新はtransaction/bounded batch、再開・キャンセル可。
+3. 検索：正規化IDによるexact match、AND/OR/NOT、raw text、source type、欠損値を区別。FTS/構造化索引をbenchmarkし、既存のfilename/notes/tags indexと分離する選択肢を比較する。検索候補取得はkeyset、UIは既存Filterの情報構造から再評価。
+4. 実用UI：選択画像の出典と原文表示、コピー/ファイルへのworkflow export、保存検索、再利用アクションを順次追加。外部プロセス起動/clipboardはユーザー操作からのみ。ネットワーク公開/Agent APIは別の安全設計（既定off、ローカル限定・認証・権限制御・ログから秘密を除外）が必要。
+5. 性能：4k/10k/100k件で既存閲覧のfirst useful result・scroll・shutdown gateを変更せず比較。既存100k FTS rebuildの未解決課題 #774 と混同しない。新しいmetadata収集はforegroundを妨害せず、失敗画像は閲覧可能なまま再試行できること。
+
+### 12.3 今後の独立Issue分解案
+| 順序 | 優先度 | 作業 | 前提 |
+|---|---|---|---|
+| 1 | P0 | 生成メタデータの入力契約・parser比較・fixture/ADR | #816で仕様/旧資産を確定、実装開始条件を合意 |
+| 2 | P0 | asset単位の生成メタデータ保存・差分取り込み | 1 |
+| 3 | P0 | プロンプト/Checkpoint/LoRA/Seed複合検索＋UI | 2 |
+| 4 | P1 | 保存検索/スマートフォルダと手動例外・Undo | 3 |
+| 5 | P1 | ComfyUI/Forge/CLIP STUDIO再利用・workflow export | 2 |
+| 6 | P1 | 日本語Danbooru・tag alias・exact/partial query grammar | 3 |
+| 7 | P1 | 近似重複・派生候補・非破壊整理 | fixture/精度検証 |
+| 8 | P1 | dataset workspace/タグ編集・安全なexport | 2,6 |
+| 9 | P1 | 外部エージェント/API連携の権限・監査設計 | 2,3 |
+| 10 | P2 | AI tagger/embedding/rerankerの実測比較と統合 | 3,6,既存#397/#385ゲート |
+
+#816では調査と仕様候補のみ。別Issueの実装を並行着手しない。実アプリの対照測定がまだないため、U01-U10の実機評価、architecture最終ADR、旧Prompt Studio以外の機能漏れ監査は残る。新仕様候補が妥当でもCIだけで製品品質の承認とはしない。
