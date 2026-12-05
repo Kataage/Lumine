@@ -5,6 +5,7 @@ on:
     branches: [develop]
     paths:
       - 'tests/Lumine.Image.NativeAot.Smoke/**'
+      - 'tests/Lumine.MetadataExtractor.Candidate/**'
       - '.github/workflows/generation-metadata-candidate.yml'
       - 'src/Lumine.Image/**'
       - 'src/Lumine.Core/**'
@@ -50,6 +51,37 @@ jobs:
             Invoke-Diagnostic -Arguments @('netvips',$corpus) -Log 'netvips-1.log'
             Invoke-Diagnostic -Arguments @('netvips',$corpus) -Log 'netvips-2.log'
             Invoke-Diagnostic -Arguments @('managed',$corpus) -Log 'managed-2.log'
+          } finally {
+            if (Test-Path -LiteralPath $corpus) { Remove-Item -LiteralPath $corpus -Recurse -Force }
+          }
+      - name: Publish isolated MetadataExtractor 2.9.3 NativeAOT comparator
+        run: dotnet publish tests/Lumine.MetadataExtractor.Candidate/Lumine.MetadataExtractor.Candidate.csproj -c Release -r win-x64 --self-contained true -o artifacts/metadataextractor-candidate
+      - name: Three-way same-corpus comparison (valid synthetic PNG only)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $PWD 'artifacts/metadata-candidate/Lumine.Image.NativeAot.Smoke.exe'
+          $third = Join-Path $PWD 'artifacts/metadataextractor-candidate/Lumine.MetadataExtractor.Candidate.exe'
+          $corpus = Join-Path $env:RUNNER_TEMP 'lumine-metadata-818-three-way'
+          $out = Join-Path $PWD 'artifacts/metadata-evidence'
+          function Invoke-Comparison([string]$Mode, [string]$Log) {
+            if ($Mode -eq 'metadataextractor') {
+              & $third $corpus 2>&1 | Tee-Object -FilePath (Join-Path $out $Log)
+            } else {
+              & $exe --metadata-diagnostics $Mode $corpus 2>&1 | Tee-Object -FilePath (Join-Path $out $Log)
+            }
+            if ($LASTEXITCODE -ne 0) { throw "Metadata comparison failed: $Log ($LASTEXITCODE)" }
+          }
+          try {
+            if (Test-Path -LiteralPath $corpus) { throw 'Expected a fresh synthetic corpus directory' }
+            Invoke-Comparison -Mode 'prepare' -Log 'three-way-prepare.log'
+            # Fresh processes, same directory; A-B-C-C-B-A, no cold-cache claim.
+            Invoke-Comparison -Mode 'managed' -Log 'three-way-managed-1.log'
+            Invoke-Comparison -Mode 'netvips' -Log 'three-way-netvips-1.log'
+            Invoke-Comparison -Mode 'metadataextractor' -Log 'three-way-third-1.log'
+            Invoke-Comparison -Mode 'metadataextractor' -Log 'three-way-third-2.log'
+            Invoke-Comparison -Mode 'netvips' -Log 'three-way-netvips-2.log'
+            Invoke-Comparison -Mode 'managed' -Log 'three-way-managed-2.log'
           } finally {
             if (Test-Path -LiteralPath $corpus) { Remove-Item -LiteralPath $corpus -Recurse -Force }
           }
