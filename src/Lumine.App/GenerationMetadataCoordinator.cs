@@ -19,7 +19,7 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    internal async Task<GenerationMetadataLoadResult> LoadAsync(
+    internal Task<GenerationMetadataLoadResult> LoadAsync(
         long libraryId, string relativePath, CancellationToken token = default) =>
         LoadAsync(libraryId, relativePath, false, token);
 
