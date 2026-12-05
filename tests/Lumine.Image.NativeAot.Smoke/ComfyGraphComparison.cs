@@ -67,10 +67,27 @@ internal static class ComfyGraphComparison
         Require(duplicate.Status=="ambiguous" && duplicate.Stages.Count==0, "duplicate chunks");
         Require(Parse("{\"a\":{\"class_type\":\"KSampler\",\"inputs\":{\"seed\":1,\"seed\":2}}}").Status=="invalid", "duplicate JSON input");
         Require(Parse("{").Status=="invalid", "malformed JSON");
+        // A small DAG can repeatedly reference one large prompt. The source stays
+        // below the 1MiB input limit, but the projected literals exceed 8MiB.
+        string largeText=new('x',256*1024);
+        string repeated=Graph.Replace("日本語, portrait",largeText,StringComparison.Ordinal).TrimEnd()[..^1];
+        const string stageTemplate="""
+            ,"repID":{"class_type":"KSampler","inputs":{"model":["ck",0],"positive":["p",0],"negative":["n",0],"latent_image":["latent",0],"seed":42,"steps":25,"cfg":7,"sampler_name":"euler","scheduler":"normal","denoise":1}}
+            """;
+        var builder=new System.Text.StringBuilder(repeated);
+        for(int i=0;i<40;i++)builder.Append(stageTemplate.Replace("repID","rep"+i.ToString(System.Globalization.CultureInfo.InvariantCulture),StringComparison.Ordinal));
+        builder.Append('}');
+        string amplified=builder.ToString();
+        Require(System.Text.Encoding.UTF8.GetByteCount(amplified)<BoundedPngTextReader.MaxDecodedText,"fanout source below input budget");
+        var bounded=Parse(amplified);
+        Require(bounded.Status=="invalid" && bounded.Stages.Count==0 && bounded.RawPrompt==amplified &&
+            bounded.Issues.Any(s=>s.Contains("repeated literal budget",StringComparison.Ordinal)),"fanout rejected before projection");
+        var oversizedKind=Parse(Graph.Replace("ConditioningCombine",new string('x',257),StringComparison.Ordinal));
+        Require(oversizedKind.Status=="invalid" && oversizedKind.Stages.Count==0,"oversized node type rejected");
         using var cts = new CancellationTokenSource();
         cts.Cancel();
         try { _ = ComfyGraphCandidate.Parse([Entry("prompt",Graph)],cts.Token); throw new InvalidOperationException("Cancellation lost."); }
         catch(OperationCanceledException) { }
-        Console.WriteLine("[metadata-818-graph] all 18 assertions passed; synthetic graph candidate, no product adoption");
+        Console.WriteLine("[metadata-818-graph] all graph assertions passed (including fanout and node type bounds); synthetic graph candidate, no product adoption");
     }
 }

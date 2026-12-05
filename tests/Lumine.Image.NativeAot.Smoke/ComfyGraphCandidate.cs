@@ -31,6 +31,35 @@ internal static class ComfyGraphCandidate
     private sealed class Context(Dictionary<string, Node> nodes, CancellationToken token)
     {
         private int visits;
+        // Bound repeated literal expansion *during* graph traversal, before creating
+        // lists or unified projections. Cache each JSON string by element identity.
+        // Counting UTF-8 bytes per use also bounds downstream repeated serialization.
+        private const long MaxLiteralUseBytes = 8L * 1024 * 1024;
+        private long literalUseBytes;
+        private readonly Dictionary<JsonElement,(string Text,int Bytes)> strings = new();
+
+        private (string Text,int Bytes)? CachedString(JsonElement element)
+        {
+            if(element.ValueKind!=JsonValueKind.String)return null;
+            if(!strings.TryGetValue(element,out var value))
+            {
+                string text=element.GetString()!;
+                value=(text,Encoding.UTF8.GetByteCount(text));
+                strings.Add(element,value);
+            }
+            return value;
+        }
+
+        internal string? Literal(Node node,string key)
+        {
+            token.ThrowIfCancellationRequested();
+            var value=CachedString(Get(node.Inputs,key));
+            if(value is null)return null;
+            literalUseBytes+=value.Value.Bytes;
+            if(literalUseBytes>MaxLiteralUseBytes)
+                throw new InvalidDataException("Graph repeated literal budget exceeded.");
+            return value.Value.Text;
+        }
         internal bool Enter(string id, int depth, HashSet<string> path, List<string> issues)
         {
             token.ThrowIfCancellationRequested();
@@ -52,7 +81,9 @@ internal static class ComfyGraphCandidate
                 value[0].ValueKind == JsonValueKind.String &&
                 value[1].ValueKind == JsonValueKind.Number &&
                 value[1].TryGetInt32(out slot) && slot >= 0 &&
-                nodes.TryGetValue(value[0].GetString()!, out var found))
+                CachedString(value[0]) is { } reference &&
+                reference.Text.Length is >= 1 and <= 128 &&
+                nodes.TryGetValue(reference.Text, out var found))
             {
                 node = found;
                 return true;
@@ -89,7 +120,7 @@ internal static class ComfyGraphCandidate
                 UniqueKeys(property.Value);
                 var kind = GetString(property.Value, "class_type");
                 var inputs = Get(property.Value, "inputs");
-                if (string.IsNullOrEmpty(kind) || inputs.ValueKind != JsonValueKind.Object)
+                if (string.IsNullOrEmpty(kind) || kind.Length > 256 || inputs.ValueKind != JsonValueKind.Object)
                     throw new InvalidDataException("Missing class_type or inputs.");
                 UniqueKeys(inputs);
                 if (!nodes.TryAdd(property.Name, new(property.Name, kind, inputs)))
@@ -147,11 +178,11 @@ internal static class ComfyGraphCandidate
         ulong? seed = U64(input, advanced ? "noise_seed" : "seed");
         int? steps = Int(input, "steps");
         double? cfg = Number(input, "cfg");
-        string? sampler = GetString(input, "sampler_name"), scheduler = GetString(input, "scheduler");
-        string? addNoise = advanced ? GetString(input, "add_noise") : null;
+        string? sampler = c.Literal(n, "sampler_name"), scheduler = c.Literal(n, "scheduler");
+        string? addNoise = advanced ? c.Literal(n, "add_noise") : null;
         double? denoise = advanced ? null : Number(input, "denoise");
         int? start = advanced ? Int(input, "start_at_step") : null, end = advanced ? Int(input, "end_at_step") : null;
-        string? leftover = advanced ? GetString(input, "return_with_leftover_noise") : null;
+        string? leftover = advanced ? c.Literal(n, "return_with_leftover_noise") : null;
         if (seed is null || steps is null or <= 0 || cfg is null || sampler is null || scheduler is null ||
             (!advanced && denoise is null) || (advanced && (addNoise is not ("enable" or "disable") ||
             start is null || end is null || leftover is not ("enable" or "disable"))))
@@ -170,7 +201,7 @@ internal static class ComfyGraphCandidate
             if (slot != 0) { issues.Add("Unknown conditioning slot: " + n.Id); return; }
             if (n.Kind == "CLIPTextEncode")
             {
-                string? value = GetString(n.Inputs, "text");
+                string? value = c.Literal(n, "text");
                 if (value is null) issues.Add("Dynamic text: " + n.Id);
                 else texts.Add(new(n.Id, value));
                 WalkModel(c, Get(n.Inputs, "clip"), role, models, loras, issues, new(StringComparer.Ordinal), depth + 1);
@@ -195,13 +226,13 @@ internal static class ComfyGraphCandidate
             if (slot != (model ? 0 : 1)) { issues.Add("Unknown model/CLIP slot: " + n.Id); return; }
             if (n.Kind == "CheckpointLoaderSimple")
             {
-                var name = GetString(n.Inputs, "ckpt_name");
+                var name = c.Literal(n, "ckpt_name");
                 if (name is null) issues.Add("Dynamic checkpoint: " + n.Id);
                 else models.Add(new(n.Id, name, role));
             }
             else if (n.Kind == "LoraLoader" || (model && n.Kind == "LoraLoaderModelOnly"))
             {
-                var name = GetString(n.Inputs, "lora_name");
+                var name = c.Literal(n, "lora_name");
                 var strength = Number(n.Inputs, model ? "strength_model" : "strength_clip");
                 if (name is null || strength is null) issues.Add("Dynamic LoRA: " + n.Id);
                 if (name is not null) loras.Add(new(n.Id, name, role, strength));
