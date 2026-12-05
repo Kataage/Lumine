@@ -36,6 +36,14 @@ internal static class PngMetadataComparison
         BinaryPrimitives.WriteUInt32BigEndian(badLength, uint.MaxValue);
         var badZip = Chunk("zTXt", Join(Encoding.Latin1.GetBytes("Comment\0"), [0, 1, 2, 3]));
         var badUtf8 = Chunk("iTXt", Join(Encoding.ASCII.GetBytes("Description\0"), [0, 0, 0, 0, 0xff]));
+        byte[] validMember=Compress(Encoding.ASCII.GetBytes("framing"));
+        // Appended original Adler-32 can defeat a mere last-four-byte check.
+        byte[] sameTrailer=Join(validMember,[0x41,0x42,0x43],validMember[^4..]);
+        byte[] secondMember=Join(validMember,validMember);
+        byte[] noTrailer=validMember[..^4];
+        byte[] badAdler=(byte[])validMember.Clone(); badAdler[^1]^=1;
+        byte[] Z(byte[] bytes)=>Chunk("zTXt",Join(Encoding.ASCII.GetBytes("Comment\0"),[0],bytes));
+        byte[] I(byte[] bytes)=>Chunk("iTXt",Join(Encoding.ASCII.GetBytes("Description\0"),[1,0,0,0],bytes));
         var bomb = ZipText("Comment", new string('A', BoundedPngTextReader.MaxDecodedText + 1));
         var max = ZipText("Comment", new string('B', BoundedPngTextReader.MaxDecodedText));
         var largePixels = Pixels(1024, 1024);
@@ -57,6 +65,13 @@ internal static class PngMetadataComparison
             new("bad_crc", Png(smallPixels,[badCrc],[]), [],true),
             new("bad_length", Png(smallPixels,[badLength],[]), [],true),
             new("bad_zlib", Png(smallPixels,[badZip],[]), [],true),
+            new("zlib_trailing_same_adler", Png(smallPixels,[Z(sameTrailer)],[]), [],true),
+            new("zlib_concatenated", Png(smallPixels,[Z(secondMember)],[]), [],true),
+            new("zlib_no_trailer", Png(smallPixels,[Z(noTrailer)],[]), [],true),
+            new("zlib_wrong_adler", Png(smallPixels,[Z(badAdler)],[]), [],true),
+            new("itxt_trailing_same_adler", Png(smallPixels,[I(sameTrailer)],[]), [],true),
+            new("zlib_empty", Png(smallPixels,[Z(Compress([]))],[]), [("Comment","")]),
+            new("zlib_stored", Png(smallPixels,[Z(Compress(Encoding.ASCII.GetBytes("framing"),CompressionLevel.NoCompression))],[]), [("Comment","framing")]),
             new("bad_utf8", Png(smallPixels,[badUtf8],[]), [],true),
             new("expanded_limit", Png(smallPixels,[bomb],[]), [],true),
             new("aggregate_limit", Png(smallPixels,[max,max,max,max,max],[]), [],true),
@@ -103,6 +118,35 @@ internal static class PngMetadataComparison
                 Measure("netvips-header", fixture.Name, () => { _ = NativeText(path); });
             }
         }
+        // Every proper prefix of a valid member, wrapped with a fresh PNG CRC, must fail.
+        for(int length=0;length<validMember.Length;length++)
+        {
+            using var cut=new MemoryStream(Png(smallPixels,[Z(validMember[..length])],[]),writable:false);
+            try { _=BoundedPngTextReader.Read(cut); throw new InvalidOperationException("Accepted truncated zlib prefix "+length); }
+            catch(InvalidDataException) { }
+        }
+        Console.WriteLine("[metadata-818-zlib] truncated prefix rejection count="+validMember.Length);
+        // A moderately incompressible ASCII string exposes strict-feeder CPU overhead.
+        // Compare equivalent decompression/Adler validation with and without exact framing;
+        // measurement is warm in-memory, not disk or native allocation.
+        var random=new Random(8187);
+        var chars=new char[256*1024];
+        for(int i=0;i<chars.Length;i++)chars[i]=(char)random.Next(32,127);
+        string stress=new(chars);
+        byte[] stressMember=Compress(Encoding.ASCII.GetBytes(stress));
+        byte[] stressPng=Png(smallPixels,[Z(stressMember)],[]);
+        using(var verify=new MemoryStream(stressPng,writable:false))
+            Require(BoundedPngTextReader.Read(verify).Entries.Single().Text==stress,"large strict zlib literal");
+        Console.WriteLine("[metadata-818-zlib] stress compressed="+stressMember.Length+" decoded="+stress.Length);
+        Measure("managed-strict-zlib","256KiB-ascii",()=>{using var f=new MemoryStream(stressPng,writable:false);_=BoundedPngTextReader.Read(f);});
+        Measure("buffered-zlib-only","256KiB-ascii",()=>
+        {
+            using var input=new MemoryStream(stressMember,writable:false);
+            using var zlib=new ZLibStream(input,CompressionMode.Decompress);
+            using var output=new MemoryStream();
+            zlib.CopyTo(output);
+            Require(output.Length==stress.Length,"buffered stress length");
+        });
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         using var sample = new MemoryStream(fixtures[0].Png, writable:false);

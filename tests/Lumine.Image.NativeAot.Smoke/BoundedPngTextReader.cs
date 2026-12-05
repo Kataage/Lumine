@@ -149,7 +149,7 @@ internal static class BoundedPngTextReader
         if (encoded.Length < 6 || (encoded[0] & 15) != 8 || (encoded[0] >> 4) > 7 ||
             ((encoded[0] << 8) | encoded[1]) % 31 != 0 || (encoded[1] & 32) != 0)
             throw new InvalidDataException("Invalid zlib header.");
-        using var input = new MemoryStream(encoded.ToArray(), writable: false);
+        using var input = new ExactZlibInput(encoded.ToArray(), token);
         using var zlib = new ZLibStream(input, CompressionMode.Decompress);
         using var output = new MemoryStream();
         Span<byte> buffer = stackalloc byte[8192];
@@ -164,9 +164,12 @@ internal static class BoundedPngTextReader
             output.Write(buffer[..n]);
             for (int i = 0; i < n; i++) { a = (a + buffer[i]) % 65521; b = (b + a) % 65521; }
         }
-        // ZLibStream may buffer input; do not claim exact compressed-stream consumption.
-        if (BinaryPrimitives.ReadUInt32BigEndian(encoded[^4..]) != ((b << 16) | a))
-            throw new InvalidDataException("Invalid zlib trailer.");
+        // .NET 10 ZLibStream returns when its inflater reaches StreamEnd. Deliver only
+        // one compressed byte per read so the last consumed byte is observable. A read
+        // beyond the supplied member throws, rather than allowing a truncated EOF.
+        if (input.Consumed != encoded.Length ||
+            BinaryPrimitives.ReadUInt32BigEndian(encoded[^4..]) != ((b << 16) | a))
+            throw new InvalidDataException("Invalid zlib trailer or trailing member data.");
         return output.ToArray();
     }
 
