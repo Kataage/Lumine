@@ -42,6 +42,7 @@ internal static class MetadataResourceComparison
                 EncodedMetadataComparison.Run();
                 UnifiedMetadataComparison.Run();
                 OfficialComfyWorkflowComparison.Run();
+                PublishedFlatMetadataComparison.Run();
                 MetadataSourceComparison.Run(root);
                 Console.WriteLine("[metadata-818-diagnostics] independent golden passed");
             }
