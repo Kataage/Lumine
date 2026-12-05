@@ -95,6 +95,28 @@ internal static class GenerationMetadataPersistenceSmoke
         catch (InvalidDataException) { }
         try { await repo.StoreGenerationMetadataAsync(doc with { Stages = [stage with { SeedDecimal = "018" }] }); throw new InvalidOperationException("noncanonical seed accepted"); }
         catch (InvalidDataException) { }
+        // Reject malformed nested documents before any write, even on a valid cache token.
+        var malformed = new MetadataDocument[]
+        {
+            doc with { RawText = null! },
+            doc with { RawText = [null!] },
+            doc with { RawExif = [new ExifRawField(1, 1, "IFD", 10, null!)] },
+            doc with { Stages = [stage with { Prompts = [new PromptValue("positive", "x", null!)] }] },
+            doc with { Stages = [stage with { Cfg = double.NaN }] },
+            doc with { Stages = [stage with { Loras = [new LoraValue("x", "declared", double.PositiveInfinity, [], origin)] }] },
+            doc with { Outputs = [new GraphOutput("x", null!, false)] },
+            doc with { Issues = [new string('x', 4 * 1024 * 1024 + 1)] },
+            doc with { Issues = ["\uD800"] },
+            doc with { RawText = Enumerable.Repeat(entry, 10_001).ToArray() },
+            doc with { Flat = new FlatMetadata("a1111", "recognized", null, null, null, null, null, null, null, null, null, null, null, [], [], [null!], [], []) }
+        };
+        foreach (var bad in malformed)
+        {
+            try { await repo.RefreshGenerationMetadataAsync(bad, 3); throw new InvalidOperationException("malformed nested DTO accepted"); }
+            catch (InvalidDataException) { }
+        }
+        Require((await repo.GetGenerationMetadataEntryAsync(stamp))?.CacheRevision == 3, "invalid DTOs preserve cached row");
+        Console.WriteLine("[metadata-821-validation] malformed nested documents rejected: " + malformed.Length);
         LibraryDatabase.ClearPools();
         var reopened = new LibraryDatabase(dbPath);
         await reopened.InitializeAsync();

@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Lumine.Core;
@@ -43,22 +42,6 @@ public sealed partial class LibraryRepository
         command.Parameters.AddWithValue("$parser", GenerationMetadataVersions.ParserVersion);
     }
 
-    private static void ValidateGenerationDocument(MetadataDocument document)
-    {
-        if (!document.IsCurrent(document.Source, GenerationMetadataVersions.ParserVersion) ||
-            !Enum.IsDefined(document.Status) || !Enum.IsDefined(document.Family))
-            throw new InvalidDataException("Unsupported generation metadata contract or status.");
-        foreach (var stage in document.Stages)
-        {
-            if (!Enum.IsDefined(stage.Scope))
-                throw new InvalidDataException("Unknown projection scope.");
-            if (stage.SeedDecimal is { } seed &&
-                (!ulong.TryParse(seed, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ||
-                 seed != value.ToString(CultureInfo.InvariantCulture)))
-                throw new InvalidDataException("Seed is not canonical uint64 decimal.");
-        }
-    }
-
     // Only the catalog's current technical identity is authoritative. A missing identity
     // must not be substituted by a timestamp-only match. This API never opens a source file.
     public async Task<MetadataDocument?> GetGenerationMetadataAsync(
@@ -91,7 +74,7 @@ public sealed partial class LibraryRepository
         cancellationToken.ThrowIfCancellationRequested();
         var document = JsonSerializer.Deserialize(payload, GenerationMetadataJsonContext.Default.MetadataDocument)
             ?? throw new InvalidDataException("Null generation metadata document.");
-        ValidateGenerationDocument(document);
+        GenerationMetadataDocumentValidation.Validate(document, cancellationToken);
         if (!document.IsCurrent(source, GenerationMetadataVersions.ParserVersion) ||
             (int)document.Status != reader.GetInt32(1))
             throw new InvalidDataException("Stored generation metadata does not match its catalog envelope.");
@@ -105,7 +88,7 @@ public sealed partial class LibraryRepository
     // Returns false for stale/unsupported identity or an already cached current result.
     // A caller must treat the supplied DTO as immutable during serialization.
     // A Ready/Missing document is a negative cache; transient read errors are not documents.
-    public async Task<bool> StoreGenerationMetadataAsync(
+    public Task<bool> StoreGenerationMetadataAsync(
         MetadataDocument document, CancellationToken cancellationToken = default) =>
         StoreGenerationMetadataCoreAsync(document, null, cancellationToken);
 
@@ -124,7 +107,7 @@ public sealed partial class LibraryRepository
         ArgumentNullException.ThrowIfNull(document);
         cancellationToken.ThrowIfCancellationRequested();
         if (!IsFastGenerationStamp(document.Source)) return false;
-        ValidateGenerationDocument(document);
+        GenerationMetadataDocumentValidation.Validate(document, cancellationToken);
         using var buffer = new GenerationMetadataStorageStream(cancellationToken);
         JsonSerializer.Serialize(buffer, document, GenerationMetadataJsonContext.Default.MetadataDocument);
         byte[] payload = buffer.ToArray();
