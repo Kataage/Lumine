@@ -23,10 +23,16 @@ public readonly record struct TechnicalMetadataSingleWriteResult(
 public sealed partial class LibraryRepository
 {
     private readonly LibraryDatabase _database;
+    private readonly bool _compressGenerationMetadata;
 
-    public LibraryRepository(LibraryDatabase database)
+    // #823: selective bounded compression is the normal generation-cache writer.
+    // The internal raw writer remains available only for controlled diagnostics.
+    public LibraryRepository(LibraryDatabase database) : this(database, true) { }
+
+    internal LibraryRepository(LibraryDatabase database, bool compressGenerationMetadata)
     {
         _database = database ?? throw new ArgumentNullException(nameof(database));
+        _compressGenerationMetadata = compressGenerationMetadata;
     }
 
     public async Task<LibraryInfo> RegisterLibraryAsync(

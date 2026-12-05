@@ -47,10 +47,12 @@ internal static class GenerationMetadataRuntimeSmoke
             Require(stored.Status == GenerationMetadataLoadStatus.Stored && stored.MetadataBytesRead > 0 &&
                 stored.Document?.Status == MetadataStatus.Recognized, "actual AOT extraction and storage");
             var first = await repository.GetGenerationMetadataEntryAsync(stamp, token).ConfigureAwait(false);
-            Require(first?.CacheRevision == 1 && first.Document.Stages.Single().SeedDecimal == "18446744073709551615" &&
+            Require(first?.CacheRevision == 1 && first.IsCompressed && first.Document.Stages.Single().SeedDecimal == "18446744073709551615" &&
                 first.Document.RawText.Single().Text.Contains("日本語", StringComparison.Ordinal), "AOT JSON roundtrip");
             var refreshed = await coordinator.RefreshAsync(library.Id, relative, token).ConfigureAwait(false);
             Require(refreshed.Status == GenerationMetadataLoadStatus.Refreshed && refreshed.MetadataBytesRead > 0, "AOT refresh");
+            var second = await repository.GetGenerationMetadataEntryAsync(stamp, token).ConfigureAwait(false);
+            Require(second?.CacheRevision == 2 && second.IsCompressed, "AOT compressed refresh");
             // New DB/repository instances and closed pools, not a process restart.
             LibraryDatabase.ClearPools();
             database = new LibraryDatabase(dbPath);
@@ -60,9 +62,11 @@ internal static class GenerationMetadataRuntimeSmoke
             var cached = await coordinator.LoadAsync(library.Id, relative, token).ConfigureAwait(false);
             Require(cached.Status == GenerationMetadataLoadStatus.Cached && cached.MetadataBytesRead == 0 &&
                 cached.Document?.Stages.Single().SeedDecimal == "18446744073709551615", "AOT reopen and cached read");
-            Require((await repository.GetGenerationMetadataEntryAsync(stamp, token).ConfigureAwait(false))?.CacheRevision == 2, "AOT refresh token");
+            var reopened = await repository.GetGenerationMetadataEntryAsync(stamp, token).ConfigureAwait(false);
+            Require(reopened?.CacheRevision == 2 && reopened.IsCompressed, "AOT persisted compressed refresh token");
             Require((await File.ReadAllBytesAsync(path, token).ConfigureAwait(false)).SequenceEqual(png), "original unchanged");
             log.Write("product-smoke", "[metadata-821-aot] actual product extraction, SQLite JSON roundtrip, refresh, reopen and cache passed.");
+            log.Write("product-smoke", "[metadata-823-aot] default compressed storage, refresh and cache reopen passed.");
         }
         finally
         {

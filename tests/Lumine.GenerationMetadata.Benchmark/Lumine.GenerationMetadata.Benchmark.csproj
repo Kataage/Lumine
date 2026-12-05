@@ -9,6 +9,7 @@
     <TrimMode>full</TrimMode>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Lumine.Library.Smoke/GenerationStorageIntegrationSmoke.cs" Link="GenerationStorageIntegrationSmoke.cs" />
     <ProjectReference Include="../../src/Lumine.Image/Lumine.Image.csproj" />
     <ProjectReference Include="../../src/Lumine.Library/Lumine.Library.csproj" />
   </ItemGroup>
