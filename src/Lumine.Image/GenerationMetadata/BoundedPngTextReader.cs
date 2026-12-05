@@ -2,12 +2,10 @@ using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
 
-namespace Lumine.Image.MetadataExperiment;
+using Lumine.Core.GenerationMetadata;
 
-// Research only (#818). This is not a PNG image validator or production ingestion API.
-internal sealed record PngTextEntry(
-    string Keyword, string Text, string ChunkType, long ChunkOffset,
-    bool AfterImageData, string Language, string TranslatedKeyword);
+namespace Lumine.Image.GenerationMetadata;
+
 internal sealed record PngTextResult(IReadOnlyList<PngTextEntry> Entries, long BytesRead);
 
 internal static class BoundedPngTextReader

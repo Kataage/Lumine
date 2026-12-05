@@ -19,7 +19,7 @@ internal static class MetadataSourceComparison
         File.WriteAllBytes(path,bytes);
         var expected=Stamp(path,Good.Value);
         int checks=0;
-        var ready=MetadataSourceCandidate.Read(path,expected,(s,t)=>
+        var ready=GenerationMetadataReader.ReadWithIdentity(path,expected,(s,t)=>
         {
             checks++;t.ThrowIfCancellationRequested();
             if(OperatingSystem.IsWindows())
@@ -36,43 +36,57 @@ internal static class MetadataSourceComparison
             ready.MetadataBytesRead>0,"same handle pre/post contract");
         Require(ready.Document!.Stages.Single().SeedDecimal=="18446744073709551615","real file normalization");
         Require(SHA256.HashData(File.ReadAllBytes(path)).SequenceEqual(SHA256.HashData(bytes)),"source unchanged");
-        Require(MetadataSourceCandidate.Read(path,expected with{Size=expected.Size+1},(_,_)=>Good).Outcome==MetadataReadOutcome.SourceChanged,"size mismatch");
-        Require(MetadataSourceCandidate.Read(path,expected with{ModifiedUtcTicks=expected.ModifiedUtcTicks+1},(_,_)=>Good).Outcome==MetadataReadOutcome.SourceChanged,"mtime mismatch");
-        Require(MetadataSourceCandidate.Read(path,expected,(_,_)=>Other).Outcome==MetadataReadOutcome.SourceChanged,"identity mismatch");
+        Require(GenerationMetadataReader.ReadWithIdentity(path,expected with{Size=expected.Size+1},(_,_)=>Good).Outcome==MetadataReadOutcome.SourceChanged,"size mismatch");
+        Require(GenerationMetadataReader.ReadWithIdentity(path,expected with{ModifiedUtcTicks=expected.ModifiedUtcTicks+1},(_,_)=>Good).Outcome==MetadataReadOutcome.SourceChanged,"mtime mismatch");
+        Require(GenerationMetadataReader.ReadWithIdentity(path,expected,(_,_)=>Other).Outcome==MetadataReadOutcome.SourceChanged,"identity mismatch");
         checks=0;
-        var changed=MetadataSourceCandidate.Read(path,expected,(_,_)=>++checks==1?Good:Other);
+        var changed=GenerationMetadataReader.ReadWithIdentity(path,expected,(_,_)=>++checks==1?Good:Other);
         Require(changed.Outcome==MetadataReadOutcome.SourceChanged && changed.Document is null,"late identity change discards document");
-        Require(MetadataSourceCandidate.Read(path,expected,(_,_)=>null).Outcome==MetadataReadOutcome.IdentityUnavailable,"no fast provider result");
-        Require(MetadataSourceCandidate.Read(path,expected with{Identity=null},(_,_)=>throw new InvalidOperationException("Unexpected probe")).Outcome==MetadataReadOutcome.IdentityUnavailable,"missing catalog identity");
-        Require(MetadataSourceCandidate.Read(path,expected,(_,_)=>new("sha256:"+new string('c',64),true,bytes.Length)).Outcome==MetadataReadOutcome.IdentityUnavailable,"full hash not accepted");
-        Require(MetadataSourceCandidate.Read(path,expected with{Identity="sha256:"+new string('c',64)},(_,_)=>throw new InvalidOperationException("Unexpected hash")).Outcome==MetadataReadOutcome.IdentityUnavailable,"hash-only catalog identity deferred");
-        // Exercise real existing Core identity implementation on a controlled tiny fixture only.
-        // Its fallback may hash; record this, never install it as an unrestricted production callback.
-        if(OperatingSystem.IsWindows())
+        Require(GenerationMetadataReader.ReadWithIdentity(path,expected,(_,_)=>null).Outcome==MetadataReadOutcome.IdentityUnavailable,"no fast provider result");
+        Require(GenerationMetadataReader.ReadWithIdentity(path,expected with{Identity=null},(_,_)=>throw new InvalidOperationException("Unexpected probe")).Outcome==MetadataReadOutcome.IdentityUnavailable,"missing catalog identity");
+        Require(GenerationMetadataReader.ReadWithIdentity(path,expected,(_,_)=>new("sha256:"+new string('c',64),true,bytes.Length)).Outcome==MetadataReadOutcome.IdentityUnavailable,"full hash not accepted");
+        Require(GenerationMetadataReader.ReadWithIdentity(path,expected with{Identity="sha256:"+new string('c',64)},(_,_)=>throw new InvalidOperationException("Unexpected hash")).Outcome==MetadataReadOutcome.IdentityUnavailable,"hash-only catalog identity deferred");
+        // Exercise only the actual production no-content-read identity API and facade.
+        using(var handle=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
         {
-            var real=FileSourceIdentityProbe.Read(path);
-            if(real.IsFastIdentity && !real.UsedFullHash && real.BytesHashed==0)
+            handle.Position=1;
+            var real=FileSourceIdentityProbe.ReadFast(handle);
+            Require(handle.Position==1,"fast identity leaves stream position unchanged");
+            if(real is not null)
             {
-                var realResult=MetadataSourceCandidate.Read(path,Stamp(path,real.Value),
-                    (stream,ct)=>FileSourceIdentityProbe.Read(stream,ct));
-                Require(realResult.Outcome==MetadataReadOutcome.Ready,"real Core identity guard");
-                Console.WriteLine("[metadata-818-source] real identity "+real.Kind+" bytesHashed=0");
+                Require(real.IsFastIdentity && !real.UsedFullHash && real.BytesHashed==0,"fast-only identity never hashes pixels");
+                var realResult=GenerationMetadataReader.Read(path,Stamp(path,real.Value));
+                Require(realResult.Outcome==MetadataReadOutcome.Ready &&
+                    realResult.Document?.Stages.Single().SeedDecimal=="18446744073709551615",
+                    "public product facade with real Core fast identity");
+                Console.WriteLine("[metadata-821-source] production identity "+real.Kind+" bytesHashed=0");
             }
-            else Console.WriteLine("[metadata-818-source] fast identity unavailable; controlled fixture fallback bytes="+real.BytesHashed);
+            else
+            {
+                Require(GenerationMetadataReader.Read(path,expected).Outcome==MetadataReadOutcome.IdentityUnavailable,
+                    "production fast identity unavailable, no hash fallback");
+                Console.WriteLine("[metadata-821-source] fast identity unavailable; safely deferred");
+            }
+            using var cancelProbe=new CancellationTokenSource();
+            cancelProbe.Cancel();
+            try{_=FileSourceIdentityProbe.ReadFast(handle,cancelProbe.Token);throw new InvalidOperationException("Fast identity cancellation lost.");}
+            catch(OperationCanceledException){}
         }
+        Require(GenerationMetadataReader.Read(path,expected with{Identity="sha256:"+new string('c',64)}).Outcome==
+            MetadataReadOutcome.IdentityUnavailable,"public facade rejects hash-only catalog identity");
         var invalid=Path.Combine(root,"generation-source-818-invalid.png");
         File.WriteAllBytes(invalid,bytes[..12]);
-        var bad=MetadataSourceCandidate.Read(invalid,Stamp(invalid,Good.Value),(_,_)=>Good);
+        var bad=GenerationMetadataReader.ReadWithIdentity(invalid,Stamp(invalid,Good.Value),(_,_)=>Good);
         Require(bad.Outcome==MetadataReadOutcome.Invalid && bad.Document is null,"invalid not missing");
         var unsupported=Path.Combine(root,"generation-source-818-unsupported.bin");
         File.WriteAllBytes(unsupported,[1,2,3,4]);
-        Require(MetadataSourceCandidate.Read(unsupported,Stamp(unsupported,Good.Value),(_,_)=>Good).Outcome==MetadataReadOutcome.UnsupportedContainer,"unknown container");
+        Require(GenerationMetadataReader.ReadWithIdentity(unsupported,Stamp(unsupported,Good.Value),(_,_)=>Good).Outcome==MetadataReadOutcome.UnsupportedContainer,"unknown container");
         using var cts=new CancellationTokenSource();
         cts.Cancel();
-        try{_=MetadataSourceCandidate.Read(path,expected,(_,_)=>Good,cts.Token);throw new InvalidOperationException("Cancellation lost.");}
+        try{_=GenerationMetadataReader.ReadWithIdentity(path,expected,(_,_)=>Good,cts.Token);throw new InvalidOperationException("Cancellation lost.");}
         catch(OperationCanceledException){}
         File.Delete(path);
-        Require(MetadataSourceCandidate.Read(path,expected,(_,_)=>Good).Outcome==MetadataReadOutcome.SourceChanged,"deleted source");
+        Require(GenerationMetadataReader.ReadWithIdentity(path,expected,(_,_)=>Good).Outcome==MetadataReadOutcome.SourceChanged,"deleted source");
         Console.WriteLine("[metadata-818-source] guarded source-read regression passed");
     }
 }

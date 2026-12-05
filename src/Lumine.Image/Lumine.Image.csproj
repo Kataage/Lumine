@@ -5,6 +5,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Regression harness exercises the exact production parser implementation. -->
+    <InternalsVisibleTo Include="Lumine.Image.NativeAot.Smoke" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../Lumine.Core/Lumine.Core.csproj" />
     <PackageReference Include="NetVips" />
     <PackageReference Include="NetVips.Native.win-x64" />

@@ -1,6 +1,6 @@
-namespace Lumine.Image.MetadataExperiment;
+namespace Lumine.Image.GenerationMetadata;
 
-// Candidate only. ZLibStream does not expose consumed input or StreamEnd publicly.
+// Strict metadata framing. ZLibStream does not expose consumed input or StreamEnd publicly.
 // Hold back the final byte from every bulk read. .NET 10's zlib inflater asks for
 // input only before StreamEnd and with no input remaining. A valid member must
 // consume the last Adler byte; an earlier StreamEnd never requests that byte.

@@ -2,11 +2,10 @@ using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
 
-namespace Lumine.Image.MetadataExperiment;
+using Lumine.Core.GenerationMetadata;
 
-// Metadata-only research reader, not a JPEG/WebP/TIFF validator.
-// The PngTextEntry adapter is a temporary transport to reuse the existing format candidates.
-internal sealed record ExifRawField(ushort Tag, ushort Type, string Ifd, long Offset, byte[] Bytes);
+namespace Lumine.Image.GenerationMetadata;
+
 internal sealed record ExifContainerResult(
     string Format, IReadOnlyList<PngTextEntry> Entries,
     IReadOnlyList<ExifRawField> RawFields, IReadOnlyList<string> Issues,

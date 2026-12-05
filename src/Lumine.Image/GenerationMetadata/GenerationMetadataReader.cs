@@ -1,16 +1,17 @@
 using Lumine.Core;
 
-namespace Lumine.Image.MetadataExperiment;
+using Lumine.Core.GenerationMetadata;
 
-// Research-only filesystem boundary. The caller must supply a fast-only identity provider.
-// Never invoke full-file hashing implicitly in this component.
-internal enum MetadataReadOutcome { Ready, SourceChanged, IdentityUnavailable, IoFailure, Invalid, UnsupportedContainer }
-internal sealed record SourceReadResult(MetadataReadOutcome Outcome, MetadataDocument? Document,
-    long MetadataBytesRead, string? Detail);
+namespace Lumine.Image.GenerationMetadata;
 
-internal static class MetadataSourceCandidate
+public static class GenerationMetadataReader
 {
-    internal static SourceReadResult Read(string path,SourceStamp expected,
+    // The path must come from the caller's catalog, never from embedded metadata.
+    // Product callers cannot inject a provider that performs an implicit full hash.
+    public static SourceReadResult Read(string path,SourceStamp expected,CancellationToken token=default) =>
+        ReadWithIdentity(path,expected,FileSourceIdentityProbe.ReadFast,token);
+
+    internal static SourceReadResult ReadWithIdentity(string path,SourceStamp expected,
         Func<FileStream,CancellationToken,FileSourceIdentity?> fastIdentity,
         CancellationToken token=default)
     {

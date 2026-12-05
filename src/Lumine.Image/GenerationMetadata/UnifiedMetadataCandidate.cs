@@ -1,34 +1,14 @@
 using System.Globalization;
 using System.Text;
 
-namespace Lumine.Image.MetadataExperiment;
+using Lumine.Core.GenerationMetadata;
 
-// Candidate contract for the parser -> library boundary; no production DB/UI dependency.
-internal enum MetadataStatus { Missing, Recognized, Partial, Ambiguous, Invalid, Unsupported }
-internal enum MetadataFamily { Unknown, ComfyGraph, A1111Compatible, NovelAi, Mixed }
-internal enum ProjectionScope { OutputCandidate, StageCandidate, DeclaredFlat, Unassociated }
-internal sealed record SourceStamp(long LibraryId,long AssetId,long Revision,long Size,long ModifiedUtcTicks,string? Identity);
-internal sealed record MetadataProvenance(string Container,string Key,long Offset,string? NodeId=null,string? Role=null);
-internal sealed record PromptValue(string Role,string Text,MetadataProvenance Origin,int? CharacterIndex=null);
-internal sealed record ModelValue(string Name,string Role,string? Hash,MetadataProvenance Origin);
-internal sealed record LoraValue(string Name,string Role,double? Strength,IReadOnlyList<string> DeclaredArguments,MetadataProvenance Origin);
-internal sealed record GenerationStage(
-    string Id,ProjectionScope Scope,string? SeedDecimal,int? Steps,double? Cfg,string? Sampler,string? Scheduler,
-    int? Width,int? Height,IReadOnlyList<PromptValue> Prompts,IReadOnlyList<ModelValue> Models,
-    IReadOnlyList<LoraValue> Loras,IReadOnlyList<string> Issues);
-internal sealed record MetadataDocument(
-    int ContractVersion,int ParserVersion,SourceStamp Source,string Container,MetadataFamily Family,MetadataStatus Status,
-    IReadOnlyList<PngTextEntry> RawText,IReadOnlyList<ExifRawField> RawExif,IReadOnlyList<GenerationStage> Stages,
-    IReadOnlyList<GraphOutput> Outputs,IReadOnlyList<string> Issues,GraphResult? Graph,FlatMetadata? Flat)
-{
-    // Reject stale/deleted/replaced assets and old parser results, even if a job finished late.
-    internal bool IsCurrent(SourceStamp current,int parserVersion) =>
-        Source==current && ParserVersion==parserVersion && ContractVersion==UnifiedMetadataCandidate.ContractVersion;
-}
+namespace Lumine.Image.GenerationMetadata;
+
 internal static class UnifiedMetadataCandidate
 {
-    internal const int ContractVersion=1;
-    internal const int ParserVersion=1;
+    internal const int ContractVersion=GenerationMetadataVersions.ContractVersion;
+    internal const int ParserVersion=GenerationMetadataVersions.ParserVersion;
     private const int MaxProjectionValues=16_384;
     private const int MaxProjectionUtf8Bytes=16*1024*1024;
 
