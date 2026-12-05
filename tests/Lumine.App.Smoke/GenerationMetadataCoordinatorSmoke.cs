@@ -75,6 +75,82 @@ internal static class GenerationMetadataCoordinatorSmoke
             try { await service.LoadAsync(library.Id, "invalid.png", cancel.Token); throw new InvalidOperationException("cancel lost"); }
             catch (OperationCanceledException) { }
             Console.WriteLine("[metadata-821-coordinator] real source, guarded commit, cache, explicit refresh and negative outcomes passed");
+
+            // Automatic single-candidate path. These files deliberately never receive
+            // technical dimensions or a Viewer probe.
+            async Task<GenerationMetadataDiscoveryItem> DiscoverFile(string relative, byte[] bytes)
+            {
+                string file = Path.Combine(root, relative);
+                File.WriteAllBytes(file, bytes);
+                var info = new FileInfo(file);
+                await repository.UpsertAssetsAsync(library.Id, [new AssetUpsert(relative, info.Length, new DateTimeOffset(info.LastWriteTimeUtc))]);
+                var asset = await repository.GetAssetAsync(library.Id, relative) ?? throw new InvalidOperationException();
+                var page = await repository.DiscoverGenerationMetadataAsync(asset.Id - 1, asset.Id, 1);
+                var item = page.Items.Single();
+                Require(item.Source.AssetId == asset.Id && item.Source.Identity is null &&
+                    item.Kind == GenerationMetadataDiscoveryKind.NeedsIdentity, "unvisited discovery");
+                return item;
+            }
+            var unvisited = await DiscoverFile("unvisited.png", png);
+            var automatic = await service.LoadDiscoveredAsync(unvisited);
+            Require(automatic.Status == GenerationMetadataLoadStatus.Stored && automatic.MetadataBytesRead > 0 &&
+                automatic.Document?.Stages.Single().SeedDecimal == "18446744073709551615", "actual independent extraction");
+            var document = automatic.Document!;
+            Require(FileSourceIdentityProbe.IsValid(document.Source.Identity) &&
+                FileSourceIdentityProbe.GetKind(document.Source.Identity!) != FileSourceIdentityKind.Sha256, "fast stamp");
+            Require((await repository.GetGenerationMetadataEntryAsync(document.Source))?.IsCompressed == true, "independent compressed persistence");
+            var untouched = await repository.GetAssetAsync(library.Id, "unvisited.png");
+            Require(untouched is not null && untouched.SourceIdentity is null && untouched.Width is null && untouched.Height is null,
+                "no fabricated technical metadata");
+            var repeat = await service.LoadDiscoveredAsync(unvisited);
+            Require(repeat.Status == GenerationMetadataLoadStatus.NoWork && repeat.MetadataBytesRead == 0 && repeat.Document is null,
+                "current envelope avoids source and payload reads");
+            Require(File.ReadAllBytes(Path.Combine(root, "unvisited.png")).SequenceEqual(png), "unvisited original unchanged");
+
+            var unvisitedInvalid = await DiscoverFile("unvisited-invalid.png", png[..20]);
+            var invalidAutomatic = await service.LoadDiscoveredAsync(unvisitedInvalid);
+            Require(invalidAutomatic.Status == GenerationMetadataLoadStatus.Stored && invalidAutomatic.Document?.Status == MetadataStatus.Invalid,
+                "stable independent negative");
+            Require((await service.LoadDiscoveredAsync(unvisitedInvalid)).Status == GenerationMetadataLoadStatus.NoWork, "negative skip");
+
+            var changedCandidate = await DiscoverFile("late-change.png", png);
+            File.WriteAllBytes(Path.Combine(root, "late-change.png"), [1,2,3,4]);
+            Require((await service.LoadDiscoveredAsync(changedCandidate)).Status == GenerationMetadataLoadStatus.SourceChanged,
+                "physical change before catalog update");
+            var updatedCandidate = await DiscoverFile("late-change.png", [1,2,3,4]);
+            Require(updatedCandidate.Source.Revision > changedCandidate.Source.Revision, "catalog revision advanced");
+            Require((await service.LoadDiscoveredAsync(changedCandidate)).Status == GenerationMetadataLoadStatus.SourceChanged,
+                "old discovery revision rejected");
+            var replacement = await service.LoadDiscoveredAsync(updatedCandidate);
+            Require(replacement.Status == GenerationMetadataLoadStatus.Stored && replacement.Document?.Status == MetadataStatus.Unsupported,
+                "new source parsed");
+
+            var disabledCandidate = await DiscoverFile("disabled.png", png);
+            Require(await repository.SetLibraryEnabledAsync(library.Id, false), "disable before work");
+            Require((await service.LoadDiscoveredAsync(disabledCandidate)).Status == GenerationMetadataLoadStatus.SourceChanged,
+                "disabled candidate rejected");
+            Require(await repository.SetLibraryEnabledAsync(library.Id, true), "enable again");
+            Require((await service.LoadDiscoveredAsync(disabledCandidate)).Status == GenerationMetadataLoadStatus.Stored,
+                "enabled retry succeeds");
+
+            var deletedCandidate = await DiscoverFile("deleted.png", png);
+            File.Delete(Path.Combine(root, "deleted.png"));
+            Require((await service.LoadDiscoveredAsync(deletedCandidate)).Status == GenerationMetadataLoadStatus.SourceChanged,
+                "missing physical source not cached");
+            Require(await repository.RemoveAssetAsync(library.Id, "deleted.png"), "catalog remove");
+            Require((await service.LoadDiscoveredAsync(deletedCandidate)).Status == GenerationMetadataLoadStatus.SourceChanged,
+                "deleted catalog candidate rejected");
+            var lockedCandidate = await DiscoverFile("locked.png", png);
+            using (var locked = new FileStream(Path.Combine(root,"locked.png"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Require((await service.LoadDiscoveredAsync(lockedCandidate)).Status == GenerationMetadataLoadStatus.IoFailure,
+                    "sharing violation remains transient");
+            Require((await service.LoadDiscoveredAsync(lockedCandidate)).Status == GenerationMetadataLoadStatus.Stored,
+                "retry after lock released");
+            var cancelCandidate = await DiscoverFile("cancel.png", png);
+            try { await service.LoadDiscoveredAsync(cancelCandidate, cancel.Token); throw new InvalidOperationException("automatic cancel lost"); }
+            catch (OperationCanceledException) { }
+            Require((await service.LoadDiscoveredAsync(cancelCandidate)).Status == GenerationMetadataLoadStatus.Stored, "cancel did not poison gate");
+            Console.WriteLine("[metadata-825-coordinator] real unvisited extraction, compressed save, stable negative skip, changed/disabled/deleted/locked source and cancellation passed");
         }
         finally
         {
