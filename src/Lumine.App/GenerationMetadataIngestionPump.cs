@@ -68,7 +68,21 @@ internal sealed class GenerationMetadataIngestionPump(
             // progress even when discovery itself exceeded the soft budget.
             if (attempted > 0 && Stopwatch.GetElapsedTime(started) >= SoftSliceBudget)
                 return Result(GenerationIngestionSliceStatus.Progress);
-            var outcome = await coordinator.LoadDiscoveredAsync(item, token).ConfigureAwait(false);
+            GenerationMetadataLoadResult outcome;
+            try
+            {
+                outcome = await coordinator.LoadDiscoveredAsync(item, token).ConfigureAwait(false);
+            }
+            catch (InvalidDataException)
+            {
+                // A document exceeding persistence validation/bounds is not a
+                // stable Missing result. Avoid blocking the entire sweep on it.
+                token.ThrowIfCancellationRequested();
+                attempted++;
+                deferred++;
+                _afterId = item.Source.AssetId;
+                continue;
+            }
             attempted++;
             bytes += outcome.MetadataBytesRead;
             if (outcome.Status == GenerationMetadataLoadStatus.Busy)
