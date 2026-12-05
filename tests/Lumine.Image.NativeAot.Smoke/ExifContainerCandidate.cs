@@ -195,8 +195,10 @@ internal static class ExifContainerCandidate
                         next=U32(pos+8); continue;
                     }
                     // Ordinary ASCII fields are inspected only for explicit generation wrappers.
-                    // Exif UserComment is type UNDEFINED; accept legacy type ASCII as raw only.
-                    if (type!=2 && !(tag==0x9286 && type==7)) continue;
+                    // UserComment normally uses UNDEFINED (7); Pillow also emits BYTE (1).
+                    // Accept BYTE only for UserComment, with the same explicit encoding prefix
+                    // validation and limits. Other BYTE tags remain excluded.
+                    if (type!=2 && !(tag==0x9286 && type is 1 or 7)) continue;
                     if (items==0) continue;
                     if (items>BoundedPngTextReader.MaxEncodedChunk ||
                         items>BoundedPngTextReader.MaxEncodedTotal-rawTotal)

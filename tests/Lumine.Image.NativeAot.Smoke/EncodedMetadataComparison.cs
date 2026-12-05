@@ -22,6 +22,7 @@ internal static class EncodedMetadataComparison
         const string info = "日本語, portrait\nNegative prompt: blur\nSteps: 25, Sampler: Euler, CFG scale: 7, Seed: 18446744073709551615, Size: 8x8";
         foreach (var fixture in Fixtures)
         {
+            Console.WriteLine("[metadata-818-encoded] checking "+fixture.Name);
             byte[] bytes=Convert.FromBase64String(fixture.Base64);
             Require(Convert.ToHexString(SHA256.HashData(bytes)).Equals(fixture.Sha256,StringComparison.OrdinalIgnoreCase),
                 fixture.Name+" SHA-256");
@@ -30,10 +31,18 @@ internal static class EncodedMetadataComparison
             if(fixture.Name.EndsWith(".png",StringComparison.Ordinal))
                 entries=BoundedPngTextReader.Read(stream).Entries;
             else
-                entries=ExifContainerCandidate.Read(stream).Entries;
+            {
+                var extracted=ExifContainerCandidate.Read(stream);
+                entries=extracted.Entries;
+                if(fixture.Name.EndsWith(".jpg",StringComparison.Ordinal))
+                    Require(extracted.RawFields.Any(f=>f.Tag==0x9286 && f.Type==1 && f.Ifd=="ExifIFD"),
+                        fixture.Name+" original BYTE UserComment retained");
+            }
             if(fixture.Name.EndsWith(".jpg",StringComparison.Ordinal)||fixture.Name=="standard.png")
             {
-                Require(entries.Single(e=>e.Keyword=="parameters").Text==info,fixture.Name+" literal metadata");
+                var parameters=entries.Where(e=>e.Keyword=="parameters").ToArray();
+                Require(parameters.Length==1,fixture.Name+" parameters count="+parameters.Length);
+                Require(parameters[0].Text==info,fixture.Name+" literal metadata");
                 var f=FlatMetadataCandidate.Parse(entries);
                 Require(f.Status=="recognized" && f.Seed==ulong.MaxValue && f.Positive=="日本語, portrait" &&
                     f.Negative=="blur" && f.Steps==25 && f.Width==8 && f.Height==8,fixture.Name+" normalized infotext");

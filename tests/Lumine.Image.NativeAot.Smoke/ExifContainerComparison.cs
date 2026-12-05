@@ -75,6 +75,19 @@ internal static class ExifContainerComparison
         Require(j.Format=="jpeg" && j.HeaderOnly && j.Entries.Single().Text==Info &&
             j.RawFields.Single().Ifd=="ExifIFD" && j.RawFields.Single().Bytes.SequenceEqual(unicode),"JPEG piexif BE");
         Require(FlatMetadataCandidate.Parse(j.Entries).Seed==ulong.MaxValue,"JPEG to flat parser");
+        // Pillow codec-valid JPEG regression: same tag/prefix but TIFF type BYTE (1).
+        var byteComment=CommentTiff(unicode,true);
+        BinaryPrimitives.WriteUInt16LittleEndian(byteComment.AsSpan(30,2),1);
+        var byteResult=Read(Jpeg(byteComment));
+        Require(byteResult.Entries.Single().Text==Info && byteResult.RawFields.Single().Type==1,"BYTE UserComment");
+        var otherByte=(byte[])byteComment.Clone();
+        BinaryPrimitives.WriteUInt16LittleEndian(otherByte.AsSpan(28,2),0x9287);
+        Require(Read(Jpeg(otherByte)).RawFields.Count==0 && Read(Jpeg(otherByte)).Entries.Count==0,"unrelated BYTE tag ignored");
+        var badPrefix=CommentTiff(Join(Text("UNKNOWN!"),Text(Info)),true);
+        BinaryPrimitives.WriteUInt16LittleEndian(badPrefix.AsSpan(30,2),1);
+        var unknownByte=Read(Jpeg(badPrefix));
+        Require(unknownByte.Entries.Count==0 && unknownByte.RawFields.Single().Type==1 &&
+            unknownByte.Issues.Count>0,"BYTE unknown encoding raw only");
         Require(j.BytesRead<4096,"JPEG scan skipped");
         var little=Join(Text("UNICODE\0"),[0xff,0xfe],Encoding.Unicode.GetBytes(Info));
         Require(Read(Jpeg(CommentTiff(little,true))).Entries.Single().Text==Info,"BOM little-endian");
