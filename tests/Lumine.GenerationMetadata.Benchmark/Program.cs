@@ -224,6 +224,13 @@ try
     Report("guarded_cached_readback", cached);
     // Run after timed phases; storage diagnostics never affect recorded ingest/readback metrics.
     await StorageEvidence.RunAsync(dbPath, count, fixtures.Select(f=>f.Name).ToArray(), compressed, token);
+    // Expensive fault/boundary checks run outside measured phases on a distinct
+    // catalog, only in the original 4k raw trials, so they cannot bias the comparison.
+    if(count==4000 && !compressed && !varied)
+    {
+        await GenerationStorageIntegrationSmoke.RunAsync(root);
+        StorageCodecSmoke.RunLarge(token);
+    }
     Console.WriteLine($"[metadata-821-bench] PASS stored={count} readback={count} no_metadata={Enumerable.Range(0,count).Count(i=>fixtures[i%fixtures.Length].Positive is null)}");
 }
 finally

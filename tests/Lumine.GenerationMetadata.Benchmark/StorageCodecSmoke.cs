@@ -5,6 +5,28 @@ using Lumine.Library;
 
 internal static class StorageCodecSmoke
 {
+    internal static void RunLarge(CancellationToken token)
+    {
+        // Codec byte boundary, not a claim that the DTO/parser accepts a 64MiB field.
+        int max=LibraryRepository.MaxGenerationMetadataDocumentBytes;
+        byte[] source=new byte[max];
+        for(int i=0;i<source.Length;i+=8192)
+        {
+            token.ThrowIfCancellationRequested();
+            source[i]=(byte)(i/8192%251);
+        }
+        byte[] frame=GenerationMetadataStorageCodec.TryEncode(source,token)??throw new InvalidOperationException("large frame not encoded");
+        byte[] restored=GenerationMetadataStorageCodec.Decode(frame,token);
+        if(!restored.AsSpan().SequenceEqual(source))throw new InvalidOperationException("64MiB roundtrip mismatch");
+        BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(4,4),max+1);
+        try { _=GenerationMetadataStorageCodec.Decode(frame,token);throw new InvalidOperationException("above-limit header accepted"); }
+        catch(InvalidDataException){}
+        BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(4,4),max-1);
+        try { _=GenerationMetadataStorageCodec.Decode(frame,token);throw new InvalidOperationException("excess decoded bytes accepted"); }
+        catch(InvalidDataException){}
+        Console.WriteLine($"[metadata-823-codec-large] exact={max} framed={frame.Length} oversized_header_and_output_rejected=true");
+    }
+
     internal static void Run(CancellationToken token)
     {
         static void Require(bool ok,string name)

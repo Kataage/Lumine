@@ -85,6 +85,40 @@ internal static class GenerationStorageIntegrationSmoke
         try { _=await rawRepo.GetGenerationMetadataEntryAsync(stamp);throw new InvalidOperationException("corrupt compressed row accepted"); }
         catch(InvalidDataException){}
         await ReplaceBytes(packed.Bytes);
+        Require(GenerationMetadataStorageCodec.Decode(packed.Bytes).AsSpan().SequenceEqual(original.Bytes),
+            "stored frame decodes to exact original serialized document");
+        async Task Execute(string sql)
+        {
+            await using var connection=await db.OpenConnectionAsync(CancellationToken.None);
+            await using var command=connection.CreateCommand();
+            command.CommandText=sql;
+            await command.ExecuteNonQueryAsync();
+        }
+        // Inject an abort after the guarded UPDATE has selected the compressed row.
+        await Execute("CREATE TRIGGER reject_storage_823 BEFORE UPDATE ON asset_generation_metadata BEGIN SELECT RAISE(ABORT, 'storage fault'); END;");
+        try
+        {
+            await candidate.RefreshGenerationMetadataAsync(doc with {Issues=["fault"]},2);
+            throw new InvalidOperationException("compressed SQL failure lost");
+        }
+        catch(SqliteException){}
+        finally { await Execute("DROP TRIGGER reject_storage_823;"); }
+        var rolledBack=await ReadRow();
+        Require(rolledBack.Encoding==1&&rolledBack.Revision==2&&rolledBack.Bytes.AsSpan().SequenceEqual(packed.Bytes),
+            "rollback preserves frame, encoding and cache revision");
+        using(var cancel=new CancellationTokenSource())
+        {
+            cancel.Cancel();
+            try
+            {
+                await candidate.RefreshGenerationMetadataAsync(doc,2,cancel.Token);
+                throw new InvalidOperationException("compressed cancellation lost");
+            }
+            catch(OperationCanceledException){}
+        }
+        var cancelled=await ReadRow();
+        Require(cancelled.Encoding==1&&cancelled.Revision==2&&cancelled.Bytes.AsSpan().SequenceEqual(packed.Bytes),
+            "cancellation preserves compressed row");
 
         // Default writer can refresh a compressed row back to raw atomically.
         Require(await rawRepo.RefreshGenerationMetadataAsync(doc,2),"raw refresh after compressed");
@@ -102,8 +136,23 @@ internal static class GenerationStorageIntegrationSmoke
         rawRepo=new LibraryRepository(db);
         var restart=await rawRepo.GetGenerationMetadataEntryAsync(stamp);
         Require(restart?.CacheRevision==5&&restart.Document.RawText.Single().Text==positive,"compressed restart");
+        candidate=new LibraryRepository(db,true);
+        var race=await Task.WhenAll(
+            Task.Run(()=>candidate.RefreshGenerationMetadataAsync(doc with {Issues=["packed winner"]},5)),
+            Task.Run(()=>rawRepo.RefreshGenerationMetadataAsync(doc with {Issues=["raw winner"]},5)));
+        Require(race.Count(x=>x)==1,"one mixed-encoding CAS winner");
+        var winner=await ReadRow();
+        var winnerDoc=await rawRepo.GetGenerationMetadataEntryAsync(stamp);
+        Require(winner.Revision==6&&winner.Encoding==(race[0]?1:0)&&
+            winnerDoc?.CacheRevision==6&&winnerDoc.Document.Issues.Single()==(race[0]?"packed winner":"raw winner"),"atomic winning payload/encoding");
+        Require(await candidate.RefreshGenerationMetadataAsync(doc,6),"restore compressed before source change");
+        await rawRepo.UpsertAssetsAsync(library.Id,[new AssetUpsert(relative,129,modified.AddSeconds(1))]);
+        Require(await rawRepo.GetGenerationMetadataAsync(stamp) is null&&
+            !await candidate.RefreshGenerationMetadataAsync(doc,7)&&!await candidate.StoreGenerationMetadataAsync(doc),"stale source rejected");
+        var stale=await ReadRow();
+        Require(stale.Encoding==1&&stale.Revision==7,"stale request did not alter retained row");
         Require(await rawRepo.RemoveAssetAsync(library.Id,relative),"delete");
-        Require(await rawRepo.GetGenerationMetadataAsync(stamp) is null&&!await candidate.RefreshGenerationMetadataAsync(doc,5),"deleted compressed row rejected");
-        Console.WriteLine($"[metadata-823-integration] v11 migration, raw/compressed CAS, checksum rejection, negative bypass, restart and deletion passed raw={original.Bytes.Length} framed={packed.Bytes.Length}");
+        Require(await rawRepo.GetGenerationMetadataAsync(stamp) is null&&!await candidate.RefreshGenerationMetadataAsync(doc,7),"deleted compressed row rejected");
+        Console.WriteLine($"[metadata-823-integration] v11 migration, exact serialized bytes, mixed CAS, rollback, cancellation, checksum rejection, negative bypass, restart, source change and deletion passed raw={original.Bytes.Length} framed={packed.Bytes.Length}");
     }
 }
