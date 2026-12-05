@@ -159,7 +159,7 @@ internal static class PngMetadataComparison
         Console.WriteLine($"[metadata-818] managed-golden={passed}/{fixtures.Length+1}; NativeAOT candidate experiment (no adoption or speed threshold)");
     }
 
-    private static List<(string Key, string Text)> NativeText(string path)
+    internal static List<(string Key, string Text)> NativeText(string path)
     {
         var result = new List<(string, string)>();
         using var image = NetVips.Image.NewFromFile(path, access: Enums.Access.Sequential, failOn: Enums.FailOn.Error);
@@ -206,6 +206,23 @@ internal static class PngMetadataComparison
     private static void Require(bool ok, string message)
     {
         if (!ok) throw new InvalidOperationException("Metadata #818: " + message);
+    }
+
+    internal const string ResourcePrompt="{\"3\":{\"class_type\":\"KSampler\",\"inputs\":{\"seed\":42}}}";
+    internal const string ResourceWorkflow="{\"nodes\":[]}";
+    internal static void CreateResourceCorpus(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var small=Pixels(8,8);
+        var large=Pixels(1024,1024);
+        var chunks=new[]{Text("prompt",ResourcePrompt),Text("workflow",ResourceWorkflow)};
+        for(int i=0;i<1000;i++)
+        {
+            bool big=i%25==0;
+            bool post=i%2==1;
+            var bytes=Png(big?large:small,post?[]:chunks,post?chunks:[],big?1024:8,big?1024:8);
+            File.WriteAllBytes(Path.Combine(directory,i.ToString("D4",CultureInfo.InvariantCulture)+".png"),bytes);
+        }
     }
 
     private static byte[] Pixels(int width, int height)

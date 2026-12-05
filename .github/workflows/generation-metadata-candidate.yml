@@ -1,0 +1,63 @@
+name: generation-metadata-candidate
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'tests/Lumine.Image.NativeAot.Smoke/**'
+      - '.github/workflows/generation-metadata-candidate.yml'
+      - 'src/Lumine.Image/**'
+      - 'src/Lumine.Core/**'
+      - 'Directory.*.props'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: generation-metadata-candidate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  metadata-diagnostics:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.401
+      - name: Publish exact NativeAOT diagnostic executable
+        run: dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o artifacts/metadata-candidate
+      - name: Independent metadata golden and resource diagnostics
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $PWD 'artifacts/metadata-candidate/Lumine.Image.NativeAot.Smoke.exe'
+          $corpus = Join-Path $env:RUNNER_TEMP 'lumine-metadata-818-corpus'
+          $out = Join-Path $PWD 'artifacts/metadata-evidence'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          "revision=$env:GITHUB_SHA" | Set-Content (Join-Path $out 'revision.txt')
+          function Invoke-Diagnostic([string[]]$Arguments, [string]$Log) {
+            & $exe --metadata-diagnostics @Arguments 2>&1 | Tee-Object -FilePath (Join-Path $out $Log)
+            if ($LASTEXITCODE -ne 0) { throw "Metadata diagnostic failed: $Log ($LASTEXITCODE)" }
+          }
+          try {
+            Invoke-Diagnostic -Arguments @('golden') -Log 'golden.log'
+            Invoke-Diagnostic -Arguments @('prepare',$corpus) -Log 'prepare.log'
+            # Same files, fresh processes, alternating order; no cold-cache claim.
+            Invoke-Diagnostic -Arguments @('managed',$corpus) -Log 'managed-1.log'
+            Invoke-Diagnostic -Arguments @('netvips',$corpus) -Log 'netvips-1.log'
+            Invoke-Diagnostic -Arguments @('netvips',$corpus) -Log 'netvips-2.log'
+            Invoke-Diagnostic -Arguments @('managed',$corpus) -Log 'managed-2.log'
+          } finally {
+            if (Test-Path -LiteralPath $corpus) { Remove-Item -LiteralPath $corpus -Recurse -Force }
+          }
+      - name: Upload diagnostics (not release acceptance)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: metadata-candidate-evidence-${{ github.run_id }}
+          path: artifacts/metadata-evidence/
+          if-no-files-found: warn
+          retention-days: 14
