@@ -94,37 +94,49 @@ public static class GenerationMetadataReader
         {
             if(CheckSource(source,expected,fastIdentity,token) is { } before)
                 return Fail(before,"Source validation before extraction.");
-            source.Position=0;
-            Span<byte> header=stackalloc byte[12];
-            int count=0;
-            while(count<header.Length)
+            SourceReadResult result;
+            try
             {
-                token.ThrowIfCancellationRequested();
-                int n=source.Read(header[count..]); if(n==0)break; count+=n;
+                source.Position=0;
+                Span<byte> header=stackalloc byte[12];
+                int count=0;
+                while(count<header.Length)
+                {
+                    token.ThrowIfCancellationRequested();
+                    int n=source.Read(header[count..]); if(n==0)break; count+=n;
+                }
+                read=count;source.Position=0;
+                string container;
+                MetadataDocument? document=null;
+                if(count>=8 && header[..8].SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}))
+                {
+                    var png=BoundedPngTextReader.Read(source,token);
+                    read+=png.BytesRead;container=png.Entries.Any(e=>e.ChunkType=="comf")?"png-comf":"png";
+                    document=UnifiedMetadataCandidate.Build(expected,container,png.Entries,token:token);
+                }
+                else if((count>=2 && header[0]==0xff && header[1]==0xd8) ||
+                    (count>=12 && header[..4].SequenceEqual("RIFF"u8) && header[8..12].SequenceEqual("WEBP"u8)))
+                {
+                    var exif=ExifContainerCandidate.Read(source,token);
+                    read+=exif.BytesRead;
+                    document=UnifiedMetadataCandidate.Build(expected,exif.Format,exif.Entries,exif.RawFields,exif.Issues,token);
+                }
+                result=document is null
+                    ? Fail(MetadataReadOutcome.UnsupportedContainer,"No supported container signature.",read)
+                    : new(MetadataReadOutcome.Ready,document,read,null);
             }
-            read=count;source.Position=0;
-            string container;
-            MetadataDocument document;
-            if(count>=8 && header[..8].SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}))
+            catch(InvalidDataException e)
             {
-                var png=BoundedPngTextReader.Read(source,token);
-                read+=png.BytesRead;container=png.Entries.Any(e=>e.ChunkType=="comf")?"png-comf":"png";
-                document=UnifiedMetadataCandidate.Build(expected,container,png.Entries,token:token);
+                result=Fail(MetadataReadOutcome.Invalid,e.Message,read);
             }
-            else if((count>=2 && header[0]==0xff && header[1]==0xd8) ||
-                (count>=12 && header[..4].SequenceEqual("RIFF"u8) && header[8..12].SequenceEqual("WEBP"u8)))
-            {
-                var exif=ExifContainerCandidate.Read(source,token);
-                read+=exif.BytesRead;
-                document=UnifiedMetadataCandidate.Build(expected,exif.Format,exif.Entries,exif.RawFields,exif.Issues,token);
-            }
-            else return Fail(MetadataReadOutcome.UnsupportedContainer,"No supported container signature.",read);
-            if(CheckSource(source,expected,fastIdentity,token) is { } after)return Fail(after,"Source validation after extraction.",read);
-            return new(MetadataReadOutcome.Ready,document,read,null);
+            // Deterministic negative results require the same post-read identity check
+            // as successful extraction. A late source change takes precedence.
+            if(CheckSource(source,expected,fastIdentity,token) is { } after)
+                return Fail(after,"Source validation after extraction.",read);
+            return result;
         }
         catch(FileNotFoundException){return Fail(MetadataReadOutcome.SourceChanged,"Source missing.",read);}
         catch(DirectoryNotFoundException){return Fail(MetadataReadOutcome.SourceChanged,"Source directory missing.",read);}
-        catch(InvalidDataException e){return Fail(MetadataReadOutcome.Invalid,e.Message,read);}
         catch(IOException){return Fail(MetadataReadOutcome.IoFailure,"Source I/O failure.",read);}
         catch(UnauthorizedAccessException){return Fail(MetadataReadOutcome.IoFailure,"Source access denied.",read);}
     }

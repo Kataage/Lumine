@@ -76,11 +76,42 @@ internal static class MetadataSourceComparison
             MetadataReadOutcome.IdentityUnavailable,"public facade rejects hash-only catalog identity");
         var invalid=Path.Combine(root,"generation-source-818-invalid.png");
         File.WriteAllBytes(invalid,bytes[..12]);
-        var bad=GenerationMetadataReader.ReadWithIdentity(invalid,Stamp(invalid,Good.Value),(_,_)=>Good);
-        Require(bad.Outcome==MetadataReadOutcome.Invalid && bad.Document is null,"invalid not missing");
+        checks=0;
+        var bad=GenerationMetadataReader.ReadWithIdentity(invalid,Stamp(invalid,Good.Value),(_,_)=>{checks++;return Good;});
+        Require(bad.Outcome==MetadataReadOutcome.Invalid && bad.Document is null && checks==2,"stable invalid not missing");
+        checks=0;
+        var changedInvalid=GenerationMetadataReader.ReadWithIdentity(invalid,Stamp(invalid,Good.Value),(_,_)=>++checks==1?Good:Other);
+        Require(changedInvalid.Outcome==MetadataReadOutcome.SourceChanged && changedInvalid.Document is null && checks==2,"late identity change supersedes invalid");
+        checks=0;
+        Require(GenerationMetadataReader.ReadWithIdentity(invalid,Stamp(invalid,Good.Value),(_,_)=>++checks==1?Good:null).Outcome==
+            MetadataReadOutcome.IdentityUnavailable,"late unavailable identity supersedes invalid");
         var unsupported=Path.Combine(root,"generation-source-818-unsupported.bin");
         File.WriteAllBytes(unsupported,[1,2,3,4]);
-        Require(GenerationMetadataReader.ReadWithIdentity(unsupported,Stamp(unsupported,Good.Value),(_,_)=>Good).Outcome==MetadataReadOutcome.UnsupportedContainer,"unknown container");
+        checks=0;
+        Require(GenerationMetadataReader.ReadWithIdentity(unsupported,Stamp(unsupported,Good.Value),(_,_)=>{checks++;return Good;}).Outcome==
+            MetadataReadOutcome.UnsupportedContainer && checks==2,"stable unknown container");
+        checks=0;
+        Require(GenerationMetadataReader.ReadWithIdentity(unsupported,Stamp(unsupported,Good.Value),(_,_)=>++checks==1?Good:Other).Outcome==
+            MetadataReadOutcome.SourceChanged && checks==2,"late identity change supersedes unsupported");
+        checks=0;
+        Require(GenerationMetadataReader.ReadWithIdentity(unsupported,Stamp(unsupported,Good.Value),(_,_)=>++checks==1?Good:null).Outcome==
+            MetadataReadOutcome.IdentityUnavailable,"late unavailable identity supersedes unsupported");
+        foreach(var negative in new[]{invalid,unsupported})
+        {
+            using var cancelNegative=new CancellationTokenSource();
+            int probes=0;
+            try
+            {
+                _=GenerationMetadataReader.ReadWithIdentity(negative,Stamp(negative,Good.Value),(_,token)=>
+                {
+                    if(++probes==2)cancelNegative.Cancel();
+                    token.ThrowIfCancellationRequested();
+                    return Good;
+                },cancelNegative.Token);
+                throw new InvalidOperationException("Negative post-check cancellation lost.");
+            }
+            catch(OperationCanceledException){Require(probes==2,"negative cancellation at post-check");}
+        }
         using var cts=new CancellationTokenSource();
         cts.Cancel();
         try{_=GenerationMetadataReader.ReadWithIdentity(path,expected,(_,_)=>Good,cts.Token);throw new InvalidOperationException("Cancellation lost.");}
