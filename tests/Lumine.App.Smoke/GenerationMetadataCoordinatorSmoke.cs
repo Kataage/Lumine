@@ -197,6 +197,66 @@ internal static class GenerationMetadataCoordinatorSmoke
             Require(reparsed.Status == GenerationMetadataLoadStatus.Stored && reparsed.Document?.Status == MetadataStatus.Unsupported,
                 "same-stat change reprocessed");
             Console.WriteLine("[metadata-825-reconcile] independent explicit cache/refresh, enabled CAS and same-stat reconciliation passed");
+
+            // Separate catalog isolates pump tests from other smoke fixtures.
+            string pumpRoot=Path.Combine(root,"pump");
+            Directory.CreateDirectory(pumpRoot);
+            var pumpDb=new LibraryDatabase(Path.Combine(pumpRoot,"catalog.db"));
+            await pumpDb.InitializeAsync();
+            var pumpRepo=new LibraryRepository(pumpDb);
+            var pumpLibrary=await pumpRepo.RegisterLibraryAsync("Pump",pumpRoot);
+            var pump=new GenerationMetadataIngestionPump(pumpRepo,new GenerationMetadataCoordinator(pumpRepo));
+            async Task<AssetInfo> AddPumpFile(string name)
+            {
+                string file=Path.Combine(pumpRoot,name);
+                File.WriteAllBytes(file,png);
+                var info=new FileInfo(file);
+                await pumpRepo.UpsertAssetsAsync(pumpLibrary.Id,[new AssetUpsert(name,info.Length,new DateTimeOffset(info.LastWriteTimeUtc))]);
+                return await pumpRepo.GetAssetAsync(pumpLibrary.Id,name)??throw new InvalidOperationException();
+            }
+            var first=await AddPumpFile("first.png");
+            var blocked=await AddPumpFile("blocked.png");
+            for(int i=0;i<9;i++) await AddPumpFile($"extra-{i:D2}.png");
+            var paused=await pump.RunSliceAsync(()=>false);
+            Require(paused.Status==GenerationIngestionSliceStatus.Paused&&paused.Scanned==0&&paused.Attempted==0,"paused before discovery");
+            int checks=0;
+            var partial=await pump.RunSliceAsync(()=>++checks<=2);
+            Require(partial.Status==GenerationIngestionSliceStatus.Paused&&partial.Attempted==1&&partial.Stored==1&&
+                partial.AfterId==first.Id&&partial.Scanned<=GenerationMetadataIngestionPump.SlicePageSize,"pause preserves cursor");
+            var late=await AddPumpFile("late.png");
+            int totalStored=partial.Stored,totalDeferred=0,slices=0;
+            using(var locked=new FileStream(Path.Combine(pumpRoot,"blocked.png"),FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+            {
+                while(true)
+                {
+                    var slice=await pump.RunSliceAsync(()=>true);
+                    Require(slice.Scanned<=8&&slice.Attempted<=8&&slice.Horizon<late.Id,"bounded fixed horizon");
+                    totalStored+=slice.Stored;totalDeferred+=slice.Deferred;
+                    Require(++slices<20,"finite sweep");
+                    if(slice.Status==GenerationIngestionSliceStatus.SweepCompleted)break;
+                }
+            }
+            Require(totalStored==10&&totalDeferred==1,"one locked candidate deferred, late outside horizon");
+            // New pump represents loss of the in-memory cursor on restart:
+            // completed caches persist, deferred and late candidates remain eligible.
+            pump=new GenerationMetadataIngestionPump(pumpRepo,new GenerationMetadataCoordinator(pumpRepo));
+            int nextStored=0;slices=0;
+            while(true)
+            {
+                var slice=await pump.RunSliceAsync(()=>true);
+                nextStored+=slice.Stored;
+                Require(slice.Scanned<=8&&slice.Attempted<=8&&slice.Deferred==0,"restart sweep");
+                Require(++slices<20,"finite restart sweep");
+                if(slice.Status==GenerationIngestionSliceStatus.SweepCompleted)break;
+            }
+            Require(nextStored==2,"restart processes only deferred and late");
+            var finalPage=await pumpRepo.DiscoverGenerationMetadataAsync(0,await pumpRepo.GetGenerationMetadataDiscoveryHorizonAsync());
+            Require(finalPage.Current==12&&finalPage.Items.Count==0,"all current after restart");
+            try { await pump.RunSliceAsync(()=>true,cancel.Token);throw new InvalidOperationException("pump cancel lost"); }
+            catch(OperationCanceledException){}
+            Require(GenerationMetadataIngestionPump.RecommendedDelay(GenerationIngestionSliceStatus.SweepCompleted)>TimeSpan.Zero&&
+                GenerationMetadataIngestionPump.RecommendedDelay(GenerationIngestionSliceStatus.Busy)>TimeSpan.Zero,"bounded retry delay");
+            Console.WriteLine("[metadata-825-pump] bounded slices, pause/resume cursor, deferred lock, finite horizon, restart and cancellation passed");
         }
         finally
         {
