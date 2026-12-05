@@ -44,8 +44,13 @@ jobs:
           Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | Out-String | Add-Content (Join-Path $out 'revision.txt')
           Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory | Out-String | Add-Content (Join-Path $out 'revision.txt')
           $exe = Join-Path $PWD 'artifacts/generation-benchmark/Lumine.GenerationMetadata.Benchmark.exe'
-          & $exe '${{ matrix.count }}' 2>&1 | Tee-Object -FilePath (Join-Path $out 'benchmark.log')
-          if ($LASTEXITCODE -ne 0) { throw "Persistence benchmark failed ($LASTEXITCODE)" }
+          # ABBA: one runner, fresh executable and fresh temp catalog per trial.
+          $trial = 0
+          foreach ($mode in @('raw','compressed','compressed','raw')) {
+            $trial++
+            & $exe '${{ matrix.count }}' $mode 2>&1 | Tee-Object -FilePath (Join-Path $out "benchmark-$trial-$mode.log")
+            if ($LASTEXITCODE -ne 0) { throw "Persistence benchmark $trial $mode failed ($LASTEXITCODE)" }
+          }
       - name: Retain diagnostic evidence
         if: always()
         uses: actions/upload-artifact@v7

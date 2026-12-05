@@ -12,9 +12,12 @@ using Lumine.Library;
 // Measures explicit guarded single-asset operations, never the existing technical-metadata gate.
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
-if (!OperatingSystem.IsWindows() || args.Length != 1 ||
-    !int.TryParse(args[0], out int count) || count is not (4000 or 10000 or 100000))
-    throw new ArgumentException("Expected 4000, 10000 or 100000 on Windows.");
+if (!OperatingSystem.IsWindows() || args.Length is < 1 or > 2 ||
+    !int.TryParse(args[0], out int count) || count is not (4000 or 10000 or 100000) ||
+    (args.Length == 2 && args[1] is not ("raw" or "compressed")))
+    throw new ArgumentException("Expected 4000, 10000 or 100000 and optional raw/compressed on Windows.");
+bool compressed = args.Length == 2 && args[1] == "compressed";
+Console.WriteLine($"[metadata-823-bench] mode={(compressed ? "compressed" : "raw")} count={count}");
 
 string root = Path.Combine(Path.GetTempPath(), "lumine-generation-bench-" + Guid.NewGuid().ToString("N"));
 string images = Path.Combine(root, "images");
@@ -28,7 +31,7 @@ try
     var fixtures = Fixtures.Create();
     var database = new LibraryDatabase(dbPath);
     await database.InitializeAsync(token);
-    var repository = new LibraryRepository(database);
+    var repository = new LibraryRepository(database, compressed);
     var library = await repository.RegisterLibraryAsync("Synthetic benchmark", images, token);
     string Relative(int i) => $"set-{i / 1000:D3}/{i:D6}-{fixtures[i % fixtures.Length].Name}";
     string Full(int i) => Path.Combine(images, Relative(i));
@@ -176,7 +179,7 @@ try
     LibraryDatabase.ClearPools();
     database = new LibraryDatabase(dbPath);
     await database.InitializeAsync(token);
-    repository = new LibraryRepository(database);
+    repository = new LibraryRepository(database, compressed);
     GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
     resources = new Resources(process, dbPath);
     wall.Restart();
@@ -198,7 +201,7 @@ try
     resources.Print("guarded_cached_readback", wall.Elapsed.TotalMilliseconds);
     Report("guarded_cached_readback", cached);
     // Run after timed phases; storage diagnostics never affect recorded ingest/readback metrics.
-    await StorageEvidence.RunAsync(dbPath, count, fixtures.Select(f=>f.Name).ToArray(), token);
+    await StorageEvidence.RunAsync(dbPath, count, fixtures.Select(f=>f.Name).ToArray(), compressed, token);
     Console.WriteLine($"[metadata-821-bench] PASS stored={count} readback={count} no_metadata={Enumerable.Range(0,count).Count(i=>fixtures[i%fixtures.Length].Positive is null)}");
 }
 finally

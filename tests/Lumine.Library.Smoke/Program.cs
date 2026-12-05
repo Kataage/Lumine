@@ -194,7 +194,7 @@ try
 {
     var database = new LibraryDatabase(databasePath);
     await database.InitializeAsync();
-    Require(LibraryDatabase.SupportedSchemaVersion == 11, "Unexpected Library schema version.");
+    Require(LibraryDatabase.SupportedSchemaVersion == 12, "Unexpected Library schema version.");
 
     await GenerationMetadataPersistenceSmoke.RunAsync(tempRoot);
 
@@ -2870,7 +2870,7 @@ try
         await legacyConnection.OpenAsync();
         await using var migration = legacyConnection.CreateCommand();
         migration.CommandText = "SELECT MAX(version) FROM schema_migrations;";
-        Require(Convert.ToInt32(await migration.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 11, "v1 database did not migrate to v11.");
+        Require(Convert.ToInt32(await migration.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 12, "v1 database did not migrate to v12.");
 
         await using var asset = legacyConnection.CreateCommand();
         asset.CommandText = "SELECT id, source_revision, width, height, observed_generation FROM assets WHERE relative_path = 'legacy.jpg';";

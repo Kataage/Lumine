@@ -57,7 +57,7 @@ public sealed partial class LibraryRepository
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT g.document, g.status, g.cache_revision
+            SELECT g.document, g.status, g.cache_revision, g.storage_encoding
             FROM assets AS a
             JOIN asset_technical_metadata AS t ON t.asset_id = a.id AND t.source_revision = a.source_revision
             JOIN asset_generation_metadata AS g ON g.asset_id = a.id AND g.source_revision = a.source_revision
@@ -73,6 +73,12 @@ public sealed partial class LibraryRepository
         if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) return null;
         var payload = reader.GetFieldValue<byte[]>(0);
         cancellationToken.ThrowIfCancellationRequested();
+        payload = reader.GetInt64(3) switch
+        {
+            0 => payload,
+            1 => GenerationMetadataStorageCodec.Decode(payload, cancellationToken),
+            _ => throw new InvalidDataException("Unknown generation metadata storage encoding.")
+        };
         var document = JsonSerializer.Deserialize(payload, GenerationMetadataJsonContext.Default.MetadataDocument)
             ?? throw new InvalidDataException("Null generation metadata document.");
         GenerationMetadataDocumentValidation.Validate(document, cancellationToken);
@@ -122,6 +128,13 @@ public sealed partial class LibraryRepository
         using var buffer = new GenerationMetadataStorageStream(cancellationToken);
         JsonSerializer.Serialize(buffer, document, GenerationMetadataJsonContext.Default.MetadataDocument);
         byte[] payload = buffer.ToArray();
+        int storageEncoding = 0;
+        if (_experimentalGenerationCompression &&
+            GenerationMetadataStorageCodec.TryEncode(payload, cancellationToken) is { } compressed)
+        {
+            payload = compressed;
+            storageEncoding = 1;
+        }
         cancellationToken.ThrowIfCancellationRequested();
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         using var transaction = connection.BeginTransaction();
@@ -130,9 +143,9 @@ public sealed partial class LibraryRepository
         command.CommandText = """
             INSERT INTO asset_generation_metadata(
                 asset_id, source_revision, source_size, source_modified_utc_ticks, source_identity,
-                contract_version, parser_version, status, cache_revision, document, parsed_at_utc_ticks)
+                contract_version, parser_version, status, cache_revision, document, parsed_at_utc_ticks, storage_encoding)
             SELECT a.id, a.source_revision, a.file_size, a.modified_at_utc_ticks, t.source_identity,
-                $contract, $parser, $status, 1, $document, $parsed
+                $contract, $parser, $status, 1, $document, $parsed, $encoding
             FROM assets AS a
             JOIN asset_technical_metadata AS t ON t.asset_id = a.id AND t.source_revision = a.source_revision
             WHERE a.library_id = $library AND a.id = $asset AND a.source_revision = $revision
@@ -150,7 +163,8 @@ public sealed partial class LibraryRepository
                 source_identity = excluded.source_identity, contract_version = excluded.contract_version,
                 parser_version = excluded.parser_version, status = excluded.status,
                 cache_revision = asset_generation_metadata.cache_revision + 1,
-                document = excluded.document, parsed_at_utc_ticks = excluded.parsed_at_utc_ticks
+                document = excluded.document, parsed_at_utc_ticks = excluded.parsed_at_utc_ticks,
+                storage_encoding = excluded.storage_encoding
             WHERE asset_generation_metadata.cache_revision < 9223372036854775807
               AND (
                 ($expected_cache IS NULL AND (
@@ -178,6 +192,7 @@ public sealed partial class LibraryRepository
         command.Parameters.AddWithValue("$expected_cache", (object?)expectedCacheRevision ?? DBNull.Value);
         command.Parameters.AddWithValue("$status", (int)document.Status);
         command.Parameters.Add("$document", SqliteType.Blob).Value = payload;
+        command.Parameters.AddWithValue("$encoding", storageEncoding);
         command.Parameters.AddWithValue("$parsed", DateTimeOffset.UtcNow.UtcDateTime.Ticks);
         int affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();

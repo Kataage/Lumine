@@ -591,6 +591,14 @@ public sealed class LibraryDatabase
                 parsed_at_utc_ticks INTEGER NOT NULL,
                 FOREIGN KEY(asset_id) REFERENCES assets(id) ON DELETE CASCADE
             );
+            """),
+        new(
+            12,
+            "generation-metadata-storage-encoding",
+            """
+            ALTER TABLE asset_generation_metadata
+                ADD COLUMN storage_encoding INTEGER NOT NULL DEFAULT 0
+                CHECK(storage_encoding IN (0, 1));
             """)
     ];
 

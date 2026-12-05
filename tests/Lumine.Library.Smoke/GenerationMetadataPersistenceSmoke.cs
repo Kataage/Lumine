@@ -146,7 +146,7 @@ internal static class GenerationMetadataPersistenceSmoke
         await using (var connection = await reopened.OpenConnectionAsync(CancellationToken.None))
         {
             await using var command = connection.CreateCommand();
-            command.CommandText = "DROP TABLE asset_generation_metadata; DELETE FROM schema_migrations WHERE version=11;";
+            command.CommandText = "DROP TABLE asset_generation_metadata; DELETE FROM schema_migrations WHERE version>=11;";
             await command.ExecuteNonQueryAsync();
         }
         await reopened.InitializeAsync();
@@ -157,6 +157,7 @@ internal static class GenerationMetadataPersistenceSmoke
             command.CommandText = "SELECT COUNT(*) FROM asset_generation_metadata";
             Require(Convert.ToInt64(await command.ExecuteScalarAsync()) == 0, "v10 migration adds empty cache");
         }
+        await GenerationStorageIntegrationSmoke.RunAsync(tempRoot);
         Console.WriteLine("[metadata-821-persistence] guarded storage, refresh CAS, concurrent winner, rollback, negative cache, revision, restart and migration passed");
     }
 }

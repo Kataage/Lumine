@@ -23,10 +23,15 @@ public readonly record struct TechnicalMetadataSingleWriteResult(
 public sealed partial class LibraryRepository
 {
     private readonly LibraryDatabase _database;
+    private readonly bool _experimentalGenerationCompression;
 
-    public LibraryRepository(LibraryDatabase database)
+    public LibraryRepository(LibraryDatabase database) : this(database, false) { }
+
+    // Explicit, assembly-internal experimental option. Normal product writes remain raw.
+    internal LibraryRepository(LibraryDatabase database, bool experimentalGenerationCompression)
     {
         _database = database ?? throw new ArgumentNullException(nameof(database));
+        _experimentalGenerationCompression = experimentalGenerationCompression;
     }
 
     public async Task<LibraryInfo> RegisterLibraryAsync(
