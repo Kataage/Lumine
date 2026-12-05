@@ -189,6 +189,8 @@ try
     wall.Stop();
     resources.Print("guarded_cached_readback", wall.Elapsed.TotalMilliseconds);
     Report("guarded_cached_readback", cached);
+    // Run after timed phases; storage diagnostics never affect recorded ingest/readback metrics.
+    await StorageEvidence.RunAsync(dbPath, token);
     Console.WriteLine($"[metadata-821-bench] PASS stored={count} readback={count} no_metadata={Enumerable.Range(0,count).Count(i=>fixtures[i%fixtures.Length].Positive is null)}");
 }
 finally
