@@ -43,3 +43,40 @@ Stage 2 head 1997b604bf2b5a8ff68b5575f628adf6db18571a, persistence run 475449124
 Mean ingest 8646.6765 ->7504.4675ms (-13.21%), readback 3003.859 ->3110.703ms (+3.56%), DB growth -76.90%, final DB 70152192 ->18919424B. Mean ingest CPU5671.875 ->5656.25ms; sampled peak WS40013824 ->38772736B (-3.10%); managed allocation 641264576 ->672978724B (+4.95%) ingest, 340254056 ->356638836B (+4.82%) readback. Foreground concurrent page64 mean of p95s .64585 ->.53005ms; not actual frame latency. COMMIT >=10ms 76 ->35, >=100ms 13 ->12; worst raw261.01460ms, packed464.07200ms, so tail frequency improves but worst stall does not reliably improve. 100k and full Core still running at preparation (Core Library and native lifecycle steps passed).
 
 Prepared follow-up builds on Stage3 unpushed commit. Shared managed/NativeAOT Image+Library test links existing integration test source and runs only after timed phases in original 4k raw trials, distinct catalog. Verify exact original serialized bytes from persisted compressed frame, SQL-trigger abort preserves frame/flag/revision, pre-cancelled refresh, mixed raw/compressed concurrent CAS with one winner, atomic winner encoding, compressed stale-source and deletion rejection. Codec byte boundary checks exactly 64MiB, declared above-limit and excess decoded output; this is not a 64MiB DTO acceptance claim. Large allocations outside all recorded timings, not production memory evidence. No new product code or default encoding change. Full App coordinator compressed product smoke still pending adoption; original Core product smoke currently raw by default. New tests not compiled/executed; keep current CI intact until completion. 
+
+## Stage 7 — measured adoption decision (2026-12-06 JST)
+
+Head 8e57ea8d3b7e56765f8638d779503cdc77226377: Core 47547972704 (75 passed, 3 conditional skipped) and persistence 47547972547 (all 3 jobs) success. All 20 trials passed; 488000 stores/readbacks, including 8 additional 4k trials. Managed and actual standalone NativeAOT integration markers confirmed exact persisted JSON, mixed CAS, rollback, cancellation, checksum rejection, negative bypass, v11 preservation, reopen, source change and deletion. Two 64MiB codec boundary trials exact 67108864 B ->671130 B, oversized header and excess decoded output rejected. Not a 64MiB DTO acceptance or process RSS claim.
+
+### Original 8-profile repeat, ABBA, 1000 pages
+
+Each cell lists raw1/packed1/packed2/raw2, all exact count/readback:
+| Count | Ingest wall ms | Readback wall ms | DB growth raw/packed B | COMMIT >=100ms raw1/packed1/packed2/raw2 |
+|---|---|---|---|---|
+|4000|4403.743/3803.250/3596.215/4194.266|1656.625/1675.241/1673.837/1643.589|26652672/6160384|6/5/1/4|
+|10000|9214.048/6256.510/6014.292/8208.746|1703.150/1770.913/1727.573/1575.849|66625536/15392768|29/16/13/34|
+|100000|80900.474/73428.229/72832.898/92139.583|30739.100/31909.714/31624.386/30510.149|666357760/153985024|51/42/41/89|
+
+100k prior ABBA run 47544912458: raw1/packed1/packed2/raw2 ingest 88982.060/83930.618/85972.209/90626.780ms; readback 40696.586/42984.002/41723.105/40945.171ms; same DB sizes; all passed. Mean ingest -5.40%, readback +3.75%; repeat mean ingest -15.48%, readback +3.73%. Worst COMMIT prior raw82.1838 vs packed186.2189ms, repeat raw1292.0846 vs packed949.7221ms, >=1s repeat raw2 vs packed0. Do not select only favorable trials. Mean raw versus packed peak WS varies by runner and process baseline; cumulative allocated bytes increased by ~5% in both phases in prior 100k trial. Actual UI frames not measured.
+
+### Varied 4k ABBA (job 145760848115)
+| Trial | ingest ms | readback ms | DB growth B | stored B | COMMIT >=10ms / >=100ms | max COMMIT ms | page64 p95 ms |
+|---|---:|---:|---:|---:|---|---:|---:|
+|raw1|5259.157|1700.369|35360768|31107317|17/14|160.76580|.77730|
+|packed1|4594.695|1781.216|12820480|9872274|9/8|185.10980|.82910|
+|packed2|4616.630|1798.137|12820480|9872357|9/9|173.38220|.81610|
+|raw2|5613.914|1702.285|35360768|31107317|16/15|178.07650|.82930|
+
+DB growth -63.7438%, ingest -15.2831%, readback +5.1930%; packed3500/4000 each. Both modes 100% complete. CPU mean raw3406.25 -> packed3343.75ms; managed alloc ingest316857232 ->343112996B, readback163988624 ->174948540B. Sampled WS raw47640576/47194112, packed46964736/46931968B. Foreground mean of p95s .80330 ->.82260ms (+2.4%). Synthetic varied text/workflow data still not a representative library; only 3 of 8 profiles varied, 32 variants, small images.
+
+### Controlled checkpoint intervention, packed varied 4k
+| Configured pages | Ingest ms (two trials) | >=10ms count | >=100ms count | Max ms (two trials) | Peak WAL B | PASSIVE post-ingest log/checkpointed frames | PASSIVE duration ms |
+|---|---|---:|---:|---|---:|---|---|
+|256|5381.214/4983.131|75|0|87.26800/79.00340|1079472|69/69 both|22.05470/21.89750|
+|1000|4594.695/4616.630|18|17|185.10980/173.38220|4132392|566/566 both|109.21950/98.62410|
+|4096|3494.427/4933.006|7|3|134.36820/634.07020|16887912|1381/1381 both|167.58250/258.52670|
+
+All busy=0, same DB growth12820480B, final WAL0. 256 more frequent stalls and slower ingestion; 4096 fewer but possible larger stall, ~4x WAL and foreground p95 .83150/1.46900ms versus 1000 .82910/.81610. Intervention supports checkpoint-related tradeoff; no per-COMMIT causal proof (PASSIVE actively runs after ingest). Retain product 1000-page default, synchronous and durability unchanged, no global writer policy change. Further scheduling/foreground priority belongs to later ingestion scope.
+
+### Decision and final validation
+Select existing LMZ1 ZLibStream Fastest framing and selective admission policy unchanged (>=1024 B input and whole frame saves >=max(128 B,12.5%)). Evidence: repeated original DB growth -76.89~76.90%, varied -63.74%, all trials exact count and checked typed values, exact serialized bytes in integration smoke, mean ingest faster across paired comparisons, mean readback increases modestly (varied +5.19%), cumulative allocations and tail risk openly retained. This is a retrospective engineering adoption judgment, not a new strict performance gate or predeclared SLA. No blanket worst-case improvement claim; no actual owner/library acceptance. Preserve v12 additive migration and dual read. Do not rewrite existing raw rows, force recompression, change parser versions or alter checkpoints. Normal repository constructor selects compressed writes, internal raw option retained for ABBA only. Expose read-only snapshot IsCompressed flag on cache entry (init property populated by repository from persisted encoding) so App smoke checks real storage after initial load, refresh and reopen without crossing SQLite architecture boundary. No new packages. Default-path final revision is not yet compiled or run; must pass final Core and NativeAOT persistence CI before merge. App product smoke uses original standard PNG, checks flag and original bytes; standalone tests inspect frame and checksum. Real-library/owner release gates remain separate.

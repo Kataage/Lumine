@@ -14,7 +14,7 @@ internal static class GenerationStorageIntegrationSmoke
         string dbPath=Path.Combine(root,"catalog.db");
         var db=new LibraryDatabase(dbPath);
         await db.InitializeAsync();
-        var rawRepo=new LibraryRepository(db);
+        var rawRepo=new LibraryRepository(db,false);
         var library=await rawRepo.RegisterLibraryAsync("Storage 823",root);
         var modified=new DateTimeOffset(2026,12,1,0,0,0,TimeSpan.Zero);
         const string relative="fixture.png";
@@ -43,7 +43,7 @@ internal static class GenerationStorageIntegrationSmoke
             return (reader.GetFieldValue<byte[]>(0),reader.GetInt64(1),reader.GetInt64(2));
         }
         var original=await ReadRow();
-        Require(original.Encoding==0&&original.Revision==1,"default raw");
+        Require(original.Encoding==0&&original.Revision==1,"explicit diagnostic raw");
 
         // Recreate exact v11 schema shape with a real retained raw row. Migration
         // must not rewrite payload, revision, or the preexisting library.
@@ -56,20 +56,20 @@ internal static class GenerationStorageIntegrationSmoke
         LibraryDatabase.ClearPools();
         db=new LibraryDatabase(dbPath);
         await db.InitializeAsync();
-        rawRepo=new LibraryRepository(db);
+        rawRepo=new LibraryRepository(db,false);
         var migrated=await ReadRow();
         Require(migrated.Encoding==0&&migrated.Revision==1&&migrated.Bytes.AsSpan().SequenceEqual(original.Bytes),"v11 row preserved byte for byte");
         Require((await rawRepo.GetLibraryAsync(library.Id))?.Name=="Storage 823","v11 library preserved");
         Require((await rawRepo.GetGenerationMetadataAsync(stamp))?.RawText.Single().Text==positive,"legacy raw read");
 
-        var candidate=new LibraryRepository(db,true);
+        var candidate=new LibraryRepository(db);
         Require(await candidate.RefreshGenerationMetadataAsync(doc,1),"compressed refresh");
         var packed=await ReadRow();
         Require(packed.Encoding==1&&packed.Revision==2&&packed.Bytes.Length<original.Bytes.Length,"compressed frame and CAS revision");
         Require(!await candidate.RefreshGenerationMetadataAsync(doc,1),"stale refresh refused");
         var read=await rawRepo.GetGenerationMetadataEntryAsync(stamp);
         Require(read?.CacheRevision==2&&read.Document.RawText.Single().Text==positive&&
-            read.Document.Stages.Single().SeedDecimal=="18446744073709551615","dual read by default repository");
+            read.Document.Stages.Single().SeedDecimal=="18446744073709551615","dual read by raw diagnostic repository");
 
         async Task ReplaceBytes(byte[] bytes)
         {
@@ -120,7 +120,7 @@ internal static class GenerationStorageIntegrationSmoke
         Require(cancelled.Encoding==1&&cancelled.Revision==2&&cancelled.Bytes.AsSpan().SequenceEqual(packed.Bytes),
             "cancellation preserves compressed row");
 
-        // Default writer can refresh a compressed row back to raw atomically.
+        // Explicit raw diagnostic writer can refresh a compressed row back to raw atomically.
         Require(await rawRepo.RefreshGenerationMetadataAsync(doc,2),"raw refresh after compressed");
         var restored=await ReadRow();
         Require(restored.Encoding==0&&restored.Revision==3&&restored.Bytes.AsSpan().SequenceEqual(original.Bytes),"raw restoration");
@@ -133,10 +133,10 @@ internal static class GenerationStorageIntegrationSmoke
         LibraryDatabase.ClearPools();
         db=new LibraryDatabase(dbPath);
         await db.InitializeAsync();
-        rawRepo=new LibraryRepository(db);
+        rawRepo=new LibraryRepository(db,false);
         var restart=await rawRepo.GetGenerationMetadataEntryAsync(stamp);
         Require(restart?.CacheRevision==5&&restart.Document.RawText.Single().Text==positive,"compressed restart");
-        candidate=new LibraryRepository(db,true);
+        candidate=new LibraryRepository(db);
         var race=await Task.WhenAll(
             Task.Run(()=>candidate.RefreshGenerationMetadataAsync(doc with {Issues=["packed winner"]},5)),
             Task.Run(()=>rawRepo.RefreshGenerationMetadataAsync(doc with {Issues=["raw winner"]},5)));

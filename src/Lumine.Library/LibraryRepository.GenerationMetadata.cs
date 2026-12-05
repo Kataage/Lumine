@@ -12,7 +12,11 @@ namespace Lumine.Library;
 internal partial class GenerationMetadataJsonContext : JsonSerializerContext { }
 
 // Optimistic refresh token is obtained with the document in one SQLite read snapshot.
-public sealed record GenerationMetadataCacheEntry(MetadataDocument Document, long CacheRevision);
+public sealed record GenerationMetadataCacheEntry(MetadataDocument Document, long CacheRevision)
+{
+    // Derived from the persisted encoding in the same read snapshot, not writer policy.
+    public bool IsCompressed { get; init; }
+}
 
 public sealed partial class LibraryRepository
 {
@@ -73,7 +77,8 @@ public sealed partial class LibraryRepository
         if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) return null;
         var payload = reader.GetFieldValue<byte[]>(0);
         cancellationToken.ThrowIfCancellationRequested();
-        payload = reader.GetInt64(3) switch
+        long storageEncoding = reader.GetInt64(3);
+        payload = storageEncoding switch
         {
             0 => payload,
             1 => GenerationMetadataStorageCodec.Decode(payload, cancellationToken),
@@ -88,7 +93,7 @@ public sealed partial class LibraryRepository
         cancellationToken.ThrowIfCancellationRequested();
         long cacheRevision = reader.GetInt64(2);
         if (cacheRevision <= 0) throw new InvalidDataException("Invalid generation cache revision.");
-        return new(document, cacheRevision);
+        return new(document, cacheRevision) { IsCompressed = storageEncoding == 1 };
     }
 
     // One atomic statement, with the source stamp checked inside the write transaction.
@@ -129,7 +134,7 @@ public sealed partial class LibraryRepository
         JsonSerializer.Serialize(buffer, document, GenerationMetadataJsonContext.Default.MetadataDocument);
         byte[] payload = buffer.ToArray();
         int storageEncoding = 0;
-        if (_experimentalGenerationCompression &&
+        if (_compressGenerationMetadata &&
             GenerationMetadataStorageCodec.TryEncode(payload, cancellationToken) is { } compressed)
         {
             payload = compressed;

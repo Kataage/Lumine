@@ -4,8 +4,7 @@ using System.Security.Cryptography;
 
 namespace Lumine.Library;
 
-// #823 experimental codec. Not used by the repository until end-to-end evidence
-// and a compatible schema migration are available. Encoding id is external to this frame.
+// #823 selected bounded codec. Encoding id is external to this frame.
 internal static class GenerationMetadataStorageCodec
 {
     internal const int HeaderSize = 40;
