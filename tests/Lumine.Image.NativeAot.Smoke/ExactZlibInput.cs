@@ -1,10 +1,12 @@
 namespace Lumine.Image.MetadataExperiment;
 
 // Candidate only. ZLibStream does not expose consumed input or StreamEnd publicly.
-// A single-byte non-seekable feeder prevents read-ahead swallowing trailing bytes.
-// The caller already bounds compressed bytes; this trades CPU for exact framing.
+// Hold back the final byte from every bulk read. .NET 10's zlib inflater asks for
+// input only before StreamEnd and with no input remaining. A valid member must
+// consume the last Adler byte; an earlier StreamEnd never requests that byte.
+// Single-byte mode is retained solely as the previously tested reference.
 // Deliberately throws instead of EOF when the inflater asks for missing input.
-internal sealed class ExactZlibInput(byte[] data,CancellationToken token) : Stream
+internal sealed class ExactZlibInput(byte[] data,CancellationToken token,bool singleByteReference=false) : Stream
 {
     private int consumed;
     internal int Consumed=>consumed;
@@ -28,8 +30,11 @@ internal sealed class ExactZlibInput(byte[] data,CancellationToken token) : Stre
         if(buffer.IsEmpty)return 0;
         if(consumed>=data.Length)
             throw new InvalidDataException("Truncated zlib member.");
-        buffer[0]=data[consumed++];
-        return 1;
+        int remaining=data.Length-consumed;
+        int count=singleByteReference || remaining==1 ? 1 : Math.Min(Math.Min(buffer.Length,8192),remaining-1);
+        data.AsSpan(consumed,count).CopyTo(buffer);
+        consumed+=count;
+        return count;
     }
     public override void Flush()=>throw new NotSupportedException();
     public override long Seek(long offset,SeekOrigin origin)=>throw new NotSupportedException();

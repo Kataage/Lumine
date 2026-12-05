@@ -20,7 +20,11 @@ internal static class BoundedPngTextReader
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly byte[] Signature = [137, 80, 78, 71, 13, 10, 26, 10];
 
-    internal static PngTextResult Read(Stream source, CancellationToken token = default)
+    internal static PngTextResult Read(Stream source, CancellationToken token = default) => ReadCore(source,token,false);
+
+    internal static PngTextResult ReadSingleByteReference(Stream source, CancellationToken token = default) => ReadCore(source,token,true);
+
+    private static PngTextResult ReadCore(Stream source, CancellationToken token, bool singleByteReference)
     {
         ArgumentNullException.ThrowIfNull(source);
         if (!source.CanRead || !source.CanSeek || source.Position != 0)
@@ -79,7 +83,7 @@ internal static class BoundedPngTextReader
                 throw new InvalidDataException("Metadata/header CRC mismatch.");
             if (kind == "IHDR") continue;
             PngTextEntry entry;
-            try { entry = Decode(kind, offset, seenIdat, payload, token); }
+            try { entry = Decode(kind, offset, seenIdat, payload, token, singleByteReference); }
             catch (DecoderFallbackException e) { throw new InvalidDataException("Invalid UTF-8 metadata.", e); }
             var size = StrictUtf8.GetByteCount(entry.Text) + StrictUtf8.GetByteCount(entry.Keyword)
                 + StrictUtf8.GetByteCount(entry.Language) + StrictUtf8.GetByteCount(entry.TranslatedKeyword);
@@ -91,7 +95,7 @@ internal static class BoundedPngTextReader
         throw new InvalidDataException("Chunk count limit exceeded or IEND missing.");
     }
 
-    private static PngTextEntry Decode(string kind, long offset, bool afterIdat, byte[] payload, CancellationToken token)
+    private static PngTextEntry Decode(string kind, long offset, bool afterIdat, byte[] payload, CancellationToken token, bool singleByteReference)
     {
         var keyEnd = Array.IndexOf(payload, (byte)0);
         if (keyEnd is < 1 or > 79)
@@ -115,7 +119,7 @@ internal static class BoundedPngTextReader
         {
             if (start >= payload.Length || payload[start++] != 0)
                 throw new InvalidDataException("Unsupported zTXt compression method.");
-            textBytes = Inflate(payload.AsSpan(start), token);
+            textBytes = Inflate(payload.AsSpan(start), token, singleByteReference);
         }
         else
         {
@@ -136,7 +140,7 @@ internal static class BoundedPngTextReader
             if (translatedEnd < 0) throw new InvalidDataException("Missing translated keyword separator.");
             translated = StrictUtf8.GetString(payload, start, translatedEnd - start);
             start = translatedEnd + 1;
-            textBytes = flag == 1 ? Inflate(payload.AsSpan(start), token) : payload[start..];
+            textBytes = flag == 1 ? Inflate(payload.AsSpan(start), token, singleByteReference) : payload[start..];
         }
         if (textBytes.Length > MaxDecodedText || Array.IndexOf(textBytes, (byte)0) >= 0)
             throw new InvalidDataException("Invalid or oversized text.");
@@ -144,12 +148,12 @@ internal static class BoundedPngTextReader
         return new(keyword, text, kind, offset, afterIdat, language, translated);
     }
 
-    private static byte[] Inflate(ReadOnlySpan<byte> encoded, CancellationToken token)
+    private static byte[] Inflate(ReadOnlySpan<byte> encoded, CancellationToken token, bool singleByteReference)
     {
         if (encoded.Length < 6 || (encoded[0] & 15) != 8 || (encoded[0] >> 4) > 7 ||
             ((encoded[0] << 8) | encoded[1]) % 31 != 0 || (encoded[1] & 32) != 0)
             throw new InvalidDataException("Invalid zlib header.");
-        using var input = new ExactZlibInput(encoded.ToArray(), token);
+        using var input = new ExactZlibInput(encoded.ToArray(), token, singleByteReference);
         using var zlib = new ZLibStream(input, CompressionMode.Decompress);
         using var output = new MemoryStream();
         Span<byte> buffer = stackalloc byte[8192];
@@ -164,9 +168,10 @@ internal static class BoundedPngTextReader
             output.Write(buffer[..n]);
             for (int i = 0; i < n; i++) { a = (a + buffer[i]) % 65521; b = (b + a) % 65521; }
         }
-        // .NET 10 ZLibStream returns when its inflater reaches StreamEnd. Deliver only
-        // one compressed byte per read so the last consumed byte is observable. A read
-        // beyond the supplied member throws, rather than allowing a truncated EOF.
+        // .NET 10 ZLibStream stops at StreamEnd for non-gzip. The feeder isolates
+        // the final byte: completion before the final byte is requested means extra
+        // input; a request beyond it throws. The independent Adler check is retained.
+        // Consumed counts delivered bytes, not internal zlib byte consumption.
         if (input.Consumed != encoded.Length ||
             BinaryPrimitives.ReadUInt32BigEndian(encoded[^4..]) != ((b << 16) | a))
             throw new InvalidDataException("Invalid zlib trailer or trailing member data.");

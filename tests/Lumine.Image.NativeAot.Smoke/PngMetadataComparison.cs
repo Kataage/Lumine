@@ -126,6 +126,53 @@ internal static class PngMetadataComparison
             catch(InvalidDataException) { }
         }
         Console.WriteLine("[metadata-818-zlib] truncated prefix rejection count="+validMember.Length);
+        // Differential framing tests on both sides of input/output buffer boundaries.
+        // A valid stream must match exactly; every trailing-byte and truncated case
+        // is independently rejected by both the new feeder and the previous reference.
+        int framingCases=0;
+        foreach(int size in new[]{1,8180,8181,8182,8191,8192,8193,16380,16381,16382,16384})
+        {
+            string literal=new('Q',size);
+            byte[] member=Compress(Encoding.ASCII.GetBytes(literal),CompressionLevel.NoCompression);
+            foreach(var variant in new[]{(Data:member,Valid:true),
+                (Data:Join(member,[member[^1]]),Valid:false),
+                (Data:Join(member,member[^4..]),Valid:false),
+                (Data:Join(member,member),Valid:false),
+                (Data:member[..^1],Valid:false),
+                (Data:member[..^2],Valid:false)})
+            {
+                byte[] wrapped=Png(smallPixels,[Z(variant.Data)],[]);
+                foreach(bool reference in new[]{false,true})
+                {
+                    using var input=new MemoryStream(wrapped,writable:false);
+                    if(variant.Valid)
+                    {
+                        var result=reference?BoundedPngTextReader.ReadSingleByteReference(input):BoundedPngTextReader.Read(input);
+                        Require(result.Entries.Single().Text==literal,"boundary literal "+size);
+                    }
+                    else
+                    {
+                        bool rejected=false;
+                        try { _=reference?BoundedPngTextReader.ReadSingleByteReference(input):BoundedPngTextReader.Read(input); }
+                        catch(InvalidDataException) { rejected=true; }
+                        Require(rejected,"boundary framing "+size+" reference="+reference);
+                    }
+                    framingCases++;
+                }
+            }
+        }
+        // The last byte must not appear in the preceding bulk read.
+        using(var feeder=new ExactZlibInput(new byte[]{1,2,3,4},default))
+        {
+            byte[] buffer=new byte[16];
+            Require(feeder.Read(buffer,0,buffer.Length)==3 && feeder.Consumed==3,"last-byte isolation");
+            Require(feeder.Read(buffer,0,buffer.Length)==1 && buffer[0]==4 && feeder.Consumed==4,"last-byte delivery");
+            bool rejected=false;
+            try { _=feeder.Read(buffer,0,buffer.Length); }
+            catch(InvalidDataException) { rejected=true; }
+            Require(rejected,"feeder must reject exhausted input");
+        }
+        Console.WriteLine("[metadata-818-zlib] differential boundary checks="+framingCases);
         // A moderately incompressible ASCII string exposes strict-feeder CPU overhead.
         // Report full strict extraction and buffered inflate-only diagnostics separately;
         // unlike operations, warm in-memory, not disk or native allocation.
@@ -138,7 +185,10 @@ internal static class PngMetadataComparison
         using(var verify=new MemoryStream(stressPng,writable:false))
             Require(BoundedPngTextReader.Read(verify).Entries.Single().Text==stress,"large strict zlib literal");
         Console.WriteLine("[metadata-818-zlib] stress compressed="+stressMember.Length+" decoded="+stress.Length);
+        using(var verify=new MemoryStream(stressPng,writable:false))
+            Require(BoundedPngTextReader.ReadSingleByteReference(verify).Entries.Single().Text==stress,"reference strict zlib literal");
         Measure("managed-strict-zlib","256KiB-ascii",()=>{using var f=new MemoryStream(stressPng,writable:false);_=BoundedPngTextReader.Read(f);});
+        Measure("managed-single-byte-reference","256KiB-ascii",()=>{using var f=new MemoryStream(stressPng,writable:false);_=BoundedPngTextReader.ReadSingleByteReference(f);});
         Measure("buffered-zlib-only","256KiB-ascii",()=>
         {
             using var input=new MemoryStream(stressMember,writable:false);
