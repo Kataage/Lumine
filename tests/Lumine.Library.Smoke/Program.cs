@@ -142,7 +142,8 @@ static async Task CreateFutureSchemaDatabaseAsync(string path)
             (8, 'tag-color-and-management-parity', 8),
             (9, 'publication-destination-and-account-profiles', 9),
             (10, 'lazy-exif-metadata', 10),
-            (11, 'future-schema', 11);
+            (11, 'asset-generation-metadata', 11),
+            (12, 'future-schema', 12);
         """;
     await command.ExecuteNonQueryAsync();
 }
@@ -193,7 +194,9 @@ try
 {
     var database = new LibraryDatabase(databasePath);
     await database.InitializeAsync();
-    Require(LibraryDatabase.SupportedSchemaVersion == 10, "Unexpected Library schema version.");
+    Require(LibraryDatabase.SupportedSchemaVersion == 11, "Unexpected Library schema version.");
+
+    await GenerationMetadataPersistenceSmoke.RunAsync(tempRoot);
 
     // An unsuccessful factory open must not transfer a partially owned
     // SQLite connection. A directory cannot be opened as a database file.
@@ -2867,7 +2870,7 @@ try
         await legacyConnection.OpenAsync();
         await using var migration = legacyConnection.CreateCommand();
         migration.CommandText = "SELECT MAX(version) FROM schema_migrations;";
-        Require(Convert.ToInt32(await migration.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 10, "v1 database did not migrate to v10.");
+        Require(Convert.ToInt32(await migration.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 11, "v1 database did not migrate to v11.");
 
         await using var asset = legacyConnection.CreateCommand();
         asset.CommandText = "SELECT id, source_revision, width, height, observed_generation FROM assets WHERE relative_path = 'legacy.jpg';";
@@ -2963,6 +2966,7 @@ try
             v8Connection.CreateCommand();
         downgrade.CommandText =
             """
+            DROP TABLE asset_generation_metadata;
             DROP TABLE asset_exif_metadata;
             DROP TRIGGER IF EXISTS libraries_ai_publication_defaults;
             DROP TABLE publication_accounts;

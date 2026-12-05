@@ -572,6 +572,24 @@ public sealed class LibraryDatabase
                 probed_at_utc_ticks INTEGER NOT NULL,
                 FOREIGN KEY(asset_id) REFERENCES assets(id) ON DELETE CASCADE
             );
+            """),
+        new(
+            11,
+            "asset-generation-metadata",
+            """
+            CREATE TABLE asset_generation_metadata (
+                asset_id INTEGER PRIMARY KEY,
+                source_revision INTEGER NOT NULL CHECK(source_revision > 0),
+                source_size INTEGER NOT NULL CHECK(source_size >= 0),
+                source_modified_utc_ticks INTEGER NOT NULL,
+                source_identity TEXT NOT NULL CHECK(length(source_identity) BETWEEN 18 AND 80),
+                contract_version INTEGER NOT NULL CHECK(contract_version > 0),
+                parser_version INTEGER NOT NULL CHECK(parser_version > 0),
+                status INTEGER NOT NULL CHECK(status BETWEEN 0 AND 5),
+                document BLOB NOT NULL CHECK(typeof(document) = 'blob' AND length(document) BETWEEN 1 AND 67108864),
+                parsed_at_utc_ticks INTEGER NOT NULL,
+                FOREIGN KEY(asset_id) REFERENCES assets(id) ON DELETE CASCADE
+            );
             """)
     ];
 
