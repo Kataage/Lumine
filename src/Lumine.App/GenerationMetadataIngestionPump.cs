@@ -17,9 +17,11 @@ internal readonly record struct GenerationIngestionSlice(
 // replaces a durable or unbounded per-asset queue. A deferred candidate is
 // revisited next sweep, never retried in a tight loop.
 internal sealed class GenerationMetadataIngestionPump(
-    LibraryRepository repository, GenerationMetadataCoordinator coordinator, long? libraryId = null)
+    LibraryRepository repository, GenerationMetadataCoordinator coordinator, long? libraryId = null,
+    bool adaptiveDiscovery = false)
 {
     internal const int SlicePageSize = 8;
+    internal const int SparseDiscoveryPageSize = LibraryRepository.MaxGenerationMetadataDiscoveryPageSize;
     internal static readonly TimeSpan SoftSliceBudget = TimeSpan.FromMilliseconds(100);
     internal static readonly TimeSpan BetweenSlices = TimeSpan.FromMilliseconds(25);
     internal static readonly TimeSpan PausedDelay = TimeSpan.FromSeconds(1);
@@ -28,6 +30,7 @@ internal sealed class GenerationMetadataIngestionPump(
     private readonly SemaphoreSlim _sliceGate = new(1, 1);
     private long? _horizon;
     private long _afterId;
+    private bool _wideNext;
 
     // The owner supplies a cheap thread-safe predicate. Do not start a new
     // file operation while foreground work is active. An in-flight synchronous
@@ -57,9 +60,15 @@ internal sealed class GenerationMetadataIngestionPump(
         if (!canRun()) return Result(GenerationIngestionSliceStatus.Paused);
         token.ThrowIfCancellationRequested();
         _horizon ??= await repository.GetGenerationMetadataDiscoveryHorizonAsync(token).ConfigureAwait(false);
+        // Opt-in comparison: only widen after a page with no in-scope work.
+        // On a candidate page fall back to eight rows next time; do not retain
+        // a page/queue across slices. Cursor stays at last processed candidate.
+        int pageSize = adaptiveDiscovery && _wideNext ? SparseDiscoveryPageSize : SlicePageSize;
         var page = await repository.DiscoverGenerationMetadataAsync(_afterId, _horizon.Value,
-            SlicePageSize, token).ConfigureAwait(false);
+            pageSize, token).ConfigureAwait(false);
         scanned = page.Scanned;
+        _wideNext = adaptiveDiscovery && !page.Items.Any(item =>
+            libraryId is null || item.Source.LibraryId == libraryId.Value);
         foreach (var item in page.Items)
         {
             token.ThrowIfCancellationRequested();
@@ -69,7 +78,8 @@ internal sealed class GenerationMetadataIngestionPump(
             if (!canRun()) return Result(GenerationIngestionSliceStatus.Paused);
             // Permit at least one candidate per active slice to guarantee
             // progress even when discovery itself exceeded the soft budget.
-            if (attempted > 0 && Stopwatch.GetElapsedTime(started) >= SoftSliceBudget)
+            if (attempted >= SlicePageSize ||
+                (attempted > 0 && Stopwatch.GetElapsedTime(started) >= SoftSliceBudget))
                 return Result(GenerationIngestionSliceStatus.Progress);
             GenerationMetadataLoadResult outcome;
             try
@@ -102,6 +112,7 @@ internal sealed class GenerationMetadataIngestionPump(
         var completed = Result(GenerationIngestionSliceStatus.SweepCompleted);
         _horizon = null;
         _afterId = 0;
+        _wideNext = false;
         return completed;
     }
 

@@ -278,6 +278,36 @@ internal static class GenerationMetadataCoordinatorSmoke
             var other=await pumpRepo.GetAssetAsync(otherLibrary.Id,"other.png")??throw new InvalidOperationException();
             Require((await pumpRepo.DiscoverGenerationMetadataAsync(other.Id-1,other.Id,1)).Items.Count==1,"inactive work remains eligible");
             Console.WriteLine("[metadata-825-scope] attached library scope preserves inactive candidates");
+
+            // Existing 12 current assets precede a dense tail of new files.
+            // A wide discovery page must not turn into a wide extraction slice.
+            for(int i=0;i<20;i++) await AddPumpFile($"adaptive-{i:D2}.png");
+            var adaptive=new GenerationMetadataIngestionPump(pumpRepo,new GenerationMetadataCoordinator(pumpRepo),
+                pumpLibrary.Id,adaptiveDiscovery:true);
+            var headPage=await adaptive.RunSliceAsync(()=>true);
+            Require(headPage.Scanned==8&&headPage.Attempted==0&&
+                headPage.Status==GenerationIngestionSliceStatus.Progress,"adaptive initial narrow page");
+            var widePage=await adaptive.RunSliceAsync(()=>true);
+            Require(widePage.Scanned>8&&widePage.Scanned<=128&&widePage.Attempted is >=1 and <=8&&
+                widePage.Stored==widePage.Attempted&&widePage.Status==GenerationIngestionSliceStatus.Progress,
+                "wide read bounded extraction");
+            long last=widePage.AfterId;
+            var pausedWide=await adaptive.RunSliceAsync(()=>false);
+            Require(pausedWide.AfterId==last&&pausedWide.Attempted==0,"wide cursor retained on pause");
+            int adaptiveStored=widePage.Stored;slices=0;
+            while(true)
+            {
+                var slice=await adaptive.RunSliceAsync(()=>true);
+                Require(slice.Scanned<=128&&slice.Attempted<=8&&slice.Deferred==0,"adaptive bounds");
+                adaptiveStored+=slice.Stored;
+                Require(++slices<30,"adaptive finite sweep");
+                if(slice.Status==GenerationIngestionSliceStatus.SweepCompleted)break;
+            }
+            Require(adaptiveStored==20,"wide page did not lose candidates");
+            var remaining=await pumpRepo.DiscoverGenerationMetadataAsync(0,await pumpRepo.GetGenerationMetadataDiscoveryHorizonAsync());
+            Require(remaining.Current==32&&remaining.Items.Count==1&&remaining.Items[0].Source.LibraryId==otherLibrary.Id,
+                "adaptive scope and all active rows current");
+            Console.WriteLine("[metadata-825-adaptive] sparse-to-dense wide discovery, eight-attempt cap, pause cursor and no lost candidates passed");
         }
         finally
         {

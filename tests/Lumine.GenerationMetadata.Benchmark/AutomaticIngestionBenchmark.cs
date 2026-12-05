@@ -149,7 +149,26 @@ internal static class AutomaticIngestionBenchmark
             }
             wall.Stop();resources.Print("825_current_pump_with_delay",wall.Elapsed.TotalMilliseconds);
             Require(currentScanned==count,"all current rows visited");
-            Console.WriteLine($"[metadata-825-bench] PASS stored={stored} readback={count} current_scanned={currentScanned} current_slices={currentSlices} current_attempted=0");
+            Console.WriteLine($"[metadata-825-bench] baseline_current_slices={currentSlices} baseline_current_wall_ms={wall.Elapsed.TotalMilliseconds:F3}");
+            // Compare against a sparse-discovery candidate on the same populated
+            // catalog, with identical delays. Keep original dense-ingest baseline.
+            pump=new GenerationMetadataIngestionPump(repo,coordinator,library.Id,adaptiveDiscovery:true);
+            resources=new Resources(process,dbPath);wall.Restart();
+            long adaptiveScanned=0,adaptiveSlices=0;
+            while(true)
+            {
+                var slice=await pump.RunSliceAsync(()=>true,token);
+                Require(slice.Scanned<=LibraryRepository.MaxGenerationMetadataDiscoveryPageSize &&
+                    slice.Attempted==0&&slice.Stored==0&&slice.MetadataBytesRead==0&&slice.Deferred==0,"adaptive no-op");
+                adaptiveScanned+=slice.Scanned;adaptiveSlices++;
+                if(adaptiveSlices%32==0)resources.Sample();
+                if(slice.Status==GenerationIngestionSliceStatus.SweepCompleted)break;
+                Require(slice.Status==GenerationIngestionSliceStatus.Progress,"adaptive progress");
+                await Task.Delay(GenerationMetadataIngestionPump.RecommendedDelay(slice.Status),token);
+            }
+            wall.Stop();resources.Print("825_adaptive_current_pump_with_delay",wall.Elapsed.TotalMilliseconds);
+            Require(adaptiveScanned==count&&adaptiveSlices<currentSlices,"adaptive current rows and fewer slices");
+            Console.WriteLine($"[metadata-825-bench] PASS stored={stored} readback={count} current_scanned={currentScanned} current_slices={currentSlices} adaptive_scanned={adaptiveScanned} adaptive_slices={adaptiveSlices} current_attempted=0");
         }
         finally{LibraryDatabase.ClearPools();Directory.Delete(root,true);}
     }
