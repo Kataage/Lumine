@@ -1,0 +1,56 @@
+name: generation-metadata-persistence-benchmark
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'src/Lumine.Core/**'
+      - 'src/Lumine.Image/**'
+      - 'src/Lumine.Library/**'
+      - 'tests/Lumine.GenerationMetadata.Benchmark/**'
+      - '.github/workflows/generation-metadata-persistence-benchmark.yml'
+      - 'Directory.*.props'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: generation-metadata-persistence-benchmark-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  persistence:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        count: [4000, 10000, 100000]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.401
+      - name: Publish NativeAOT persistence diagnostic
+        run: dotnet publish tests/Lumine.GenerationMetadata.Benchmark/Lumine.GenerationMetadata.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/generation-benchmark
+      - name: Measure guarded single-asset persistence and readback
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $PWD 'artifacts/generation-persistence-evidence'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          "revision=$env:GITHUB_SHA" | Set-Content (Join-Path $out 'revision.txt')
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | Out-String | Add-Content (Join-Path $out 'revision.txt')
+          Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory | Out-String | Add-Content (Join-Path $out 'revision.txt')
+          $exe = Join-Path $PWD 'artifacts/generation-benchmark/Lumine.GenerationMetadata.Benchmark.exe'
+          & $exe '${{ matrix.count }}' 2>&1 | Tee-Object -FilePath (Join-Path $out 'benchmark.log')
+          if ($LASTEXITCODE -ne 0) { throw "Persistence benchmark failed ($LASTEXITCODE)" }
+      - name: Retain diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: generation-persistence-${{ matrix.count }}-${{ github.run_id }}
+          path: artifacts/generation-persistence-evidence/
+          if-no-files-found: warn
+          retention-days: 14

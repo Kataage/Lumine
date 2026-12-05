@@ -1,0 +1,311 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using Lumine.Core;
+using Lumine.Core.GenerationMetadata;
+using Lumine.Image.GenerationMetadata;
+using Lumine.Library;
+
+// Standalone NativeAOT diagnostic; exact Image/Library assemblies, not the App coordinator.
+// Measures explicit guarded single-asset operations, never the existing technical-metadata gate.
+CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
+if (!OperatingSystem.IsWindows() || args.Length != 1 ||
+    !int.TryParse(args[0], out int count) || count is not (4000 or 10000 or 100000))
+    throw new ArgumentException("Expected 4000, 10000 or 100000 on Windows.");
+
+string root = Path.Combine(Path.GetTempPath(), "lumine-generation-bench-" + Guid.NewGuid().ToString("N"));
+string images = Path.Combine(root, "images");
+string dbPath = Path.Combine(root, "catalog", "library.db");
+Directory.CreateDirectory(images);
+using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(40));
+var token = timeout.Token;
+try
+{
+    var fixtures = Fixtures.Create();
+    var database = new LibraryDatabase(dbPath);
+    await database.InitializeAsync(token);
+    var repository = new LibraryRepository(database);
+    var library = await repository.RegisterLibraryAsync("Synthetic benchmark", images, token);
+    string Relative(int i) => $"set-{i / 1000:D3}/{i:D6}-{fixtures[i % fixtures.Length].Name}";
+    string Full(int i) => Path.Combine(images, Relative(i));
+    long sourceBytes = 0;
+    var setup = Stopwatch.StartNew();
+    for (int start = 0; start < count; start += LibraryRepository.MaxTechnicalMetadataBatchSize)
+    {
+        token.ThrowIfCancellationRequested();
+        int end = Math.Min(start + LibraryRepository.MaxTechnicalMetadataBatchSize, count);
+        var upserts = new List<AssetUpsert>(end - start);
+        for (int i = start; i < end; i++)
+        {
+            string path = Full(i);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var fixture = fixtures[i % fixtures.Length];
+            File.WriteAllBytes(path, fixture.Bytes);
+            var info = new FileInfo(path);
+            sourceBytes += info.Length;
+            upserts.Add(new AssetUpsert(Relative(i), info.Length, new DateTimeOffset(info.LastWriteTimeUtc)));
+        }
+        await repository.UpsertAssetsAsync(library.Id, upserts, token);
+        var batch = new List<TechnicalMetadataBatchItem>(end - start);
+        for (int i = start; i < end; i++)
+        {
+            var asset = await repository.GetAssetAsync(library.Id, Relative(i), token) ?? throw new InvalidOperationException("setup missing asset");
+            using var guard = GenerationMetadataReader.OpenReadGuard(Full(i));
+            var identity = FileSourceIdentityProbe.ReadFast(guard, token);
+            Require(identity is not null && identity.IsFastIdentity && identity.BytesHashed == 0, "setup requires fast identity");
+            string format = Path.GetExtension(Full(i)).ToLowerInvariant() switch { ".jpg" => "jpeg", ".webp" => "webp", _ => "png" };
+            batch.Add(new TechnicalMetadataBatchItem(asset.Id, asset.SourceRevision, asset.FileSize, asset.ModifiedAtUtc.UtcDateTime.Ticks,
+                new AssetTechnicalMetadata(8, 8, 8, 8, false, format, identity!.Value)));
+        }
+        Require((await repository.UpdateTechnicalMetadataBatchAsync(library.Id, batch, token)).All(x => x), "setup technical stamp");
+        if (start % 6400 == 0) Console.WriteLine($"[metadata-821-bench] setup={end}/{count}");
+    }
+    Require(await repository.CountAssetsAsync(library.Id, token) == count, "setup count");
+    await database.CheckpointAsync(token);
+    setup.Stop();
+    long baselineDb = Size(dbPath);
+    Console.WriteLine($"[metadata-821-bench] count={count} fixtures={fixtures.Length} source_bytes={sourceBytes} setup_ms={setup.Elapsed.TotalMilliseconds:F3} baseline_db={baselineDb} baseline_wal={Size(dbPath+"-wal")}");
+
+    async Task<SourceStamp> Stamp(int i)
+    {
+        var asset = await repository.GetAssetAsync(library.Id, Relative(i), token) ?? throw new InvalidOperationException("asset missing");
+        Require(asset.SourceIdentity is not null, "identity missing");
+        return new SourceStamp(library.Id, asset.Id, asset.SourceRevision, asset.FileSize, asset.ModifiedAtUtc.UtcDateTime.Ticks, asset.SourceIdentity);
+    }
+
+    // Warm up all fixture parsing paths, without writing the generation cache.
+    for (int i = 0; i < fixtures.Length; i++)
+    {
+        var stamp = await Stamp(i);
+        var read = GenerationMetadataReader.Read(Full(i), stamp, token);
+        Require(read.Outcome == MetadataReadOutcome.Ready && read.Document is not null, "warmup parse "+fixtures[i].Name);
+        CheckDocument(read.Document!, stamp, fixtures[i]);
+    }
+
+    // Representative foreground proxy: actual first 64-row catalog page query.
+    // Not Avalonia render/frame latency. Keep identical query and cadence.
+    var idle = new double[100];
+    for (int i = 0; i < idle.Length; i++)
+    {
+        long t = Stopwatch.GetTimestamp();
+        Require((await repository.GetAssetPageAsync(library.Id, 64, cancellationToken: token)).Items.Count == 64, "idle catalog page");
+        idle[i] = Stopwatch.GetElapsedTime(t).TotalMilliseconds;
+        await Task.Delay(20, token);
+    }
+    Report("foreground_idle_page64", idle);
+
+    var ingest = new double[count];
+    var parse = new double[count];
+    var save = new double[count];
+    var commit = new double[count];
+    var cached = new double[count];
+    var foreground = new List<double>(4096);
+    using var probeStop = new CancellationTokenSource();
+    using var process = Process.GetCurrentProcess();
+    GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+    var resources = new Resources(process, dbPath);
+    long extracted = 0;
+    var wall = Stopwatch.StartNew();
+    var probe = Task.Run(async () =>
+    {
+        while (!probeStop.IsCancellationRequested)
+        {
+            long t = Stopwatch.GetTimestamp();
+            Require((await repository.GetAssetPageAsync(library.Id, 64, cancellationToken: token)).Items.Count == 64, "concurrent catalog page");
+            if (foreground.Count < 100_000) foreground.Add(Stopwatch.GetElapsedTime(t).TotalMilliseconds);
+            try { await Task.Delay(20, probeStop.Token); }
+            catch (OperationCanceledException) when (probeStop.IsCancellationRequested) { break; }
+        }
+    });
+    try
+    {
+        for (int i = 0; i < count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            long begin = Stopwatch.GetTimestamp();
+            var stamp = await Stamp(i);
+            using var guard = GenerationMetadataReader.OpenReadGuard(Full(i));
+            long t = Stopwatch.GetTimestamp();
+            var read = GenerationMetadataReader.ReadGuarded(guard, stamp, token);
+            parse[i] = Stopwatch.GetElapsedTime(t).TotalMilliseconds;
+            Require(read.Outcome == MetadataReadOutcome.Ready && read.Document is not null, "guarded parse "+i);
+            CheckDocument(read.Document!, stamp, fixtures[i % fixtures.Length]);
+            extracted += read.MetadataBytesRead;
+            Require(GenerationMetadataReader.ValidateGuard(guard, stamp, token) is null, "precommit source guard");
+            t = Stopwatch.GetTimestamp();
+            var result = await repository.StoreGenerationMetadataMeasuredAsync(read.Document!, token);
+            save[i] = Stopwatch.GetElapsedTime(t).TotalMilliseconds;
+            Require(result.Stored, "guarded store "+i);
+            commit[i] = TimeSpan.FromTicks(result.CommitTicks).TotalMilliseconds;
+            ingest[i] = Stopwatch.GetElapsedTime(begin).TotalMilliseconds;
+            if ((i & 255) == 0 || i == count - 1) resources.Sample();
+            if ((i + 1) % 10000 == 0) Console.WriteLine($"[metadata-821-bench] stored={i+1}/{count}");
+        }
+    }
+    finally
+    {
+        probeStop.Cancel();
+        await probe;
+    }
+    wall.Stop();
+    resources.Sample();
+    resources.Print("ingest_with_page_probe", wall.Elapsed.TotalMilliseconds);
+    Report("full_guarded_ingest", ingest);
+    Report("reader_extraction_normalization", parse);
+    Report("sqlite_save_including_serialization", save);
+    Report("sqlite_commit_only", commit);
+    Require(foreground.Count > 0, "foreground probe did not execute");
+    Report("foreground_concurrent_page64", foreground.ToArray());
+    Console.WriteLine($"[metadata-821-bench] extracted_metadata_stream_bytes={extracted} (not physical I/O)");
+
+    // Checkpoint growth before cached readback. A fresh repository/pool, OS cache not reset.
+    await database.CheckpointAsync(token);
+    long checkpointed = Size(dbPath);
+    Console.WriteLine($"[metadata-821-bench] checkpointed_db={checkpointed} db_growth={checkpointed-baselineDb} wal_after_checkpoint={Size(dbPath+"-wal")}");
+    LibraryDatabase.ClearPools();
+    database = new LibraryDatabase(dbPath);
+    await database.InitializeAsync(token);
+    repository = new LibraryRepository(database);
+    GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+    resources = new Resources(process, dbPath);
+    wall.Restart();
+    for (int i = 0; i < count; i++)
+    {
+        token.ThrowIfCancellationRequested();
+        long t = Stopwatch.GetTimestamp();
+        var stamp = await Stamp(i);
+        using var guard = GenerationMetadataReader.OpenReadGuard(Full(i));
+        Require(GenerationMetadataReader.ValidateGuard(guard, stamp, token) is null, "cache before guard");
+        var entry = await repository.GetGenerationMetadataEntryAsync(stamp, token);
+        Require(entry is not null && entry.CacheRevision == 1, "cache token/readback");
+        CheckDocument(entry!.Document, stamp, fixtures[i % fixtures.Length]);
+        Require(GenerationMetadataReader.ValidateGuard(guard, stamp, token) is null, "cache after guard");
+        cached[i] = Stopwatch.GetElapsedTime(t).TotalMilliseconds;
+        if ((i & 255) == 0 || i == count - 1) resources.Sample();
+    }
+    wall.Stop();
+    resources.Print("guarded_cached_readback", wall.Elapsed.TotalMilliseconds);
+    Report("guarded_cached_readback", cached);
+    Console.WriteLine($"[metadata-821-bench] PASS stored={count} readback={count} no_metadata={Enumerable.Range(0,count).Count(i=>fixtures[i%fixtures.Length].Positive is null)}");
+}
+finally
+{
+    LibraryDatabase.ClearPools();
+    Directory.Delete(root, recursive: true);
+}
+
+static long Size(string path) => File.Exists(path) ? new FileInfo(path).Length : 0L;
+static void Require(bool ok, string detail) { if (!ok) throw new InvalidOperationException("Metadata benchmark: " + detail); }
+static void CheckDocument(MetadataDocument doc, SourceStamp stamp, Fixture fixture)
+{
+    Require(doc.IsCurrent(stamp, GenerationMetadataVersions.ParserVersion), "source stamp");
+    if (fixture.Positive is null)
+    {
+        Require(doc.Status == MetadataStatus.Missing && doc.Stages.Count == 0 && doc.RawText.Count == 0, "negative cache");
+        return;
+    }
+    Require(doc.Status is MetadataStatus.Recognized or MetadataStatus.Partial, "recognized evidence "+fixture.Name);
+    var stage = doc.Stages.Single();
+    Require(stage.SeedDecimal == "18446744073709551615" && stage.Prompts.Any(p => p.Role == "positive" && p.Text == fixture.Positive) &&
+        stage.Prompts.Any(p => p.Role == "negative" && p.Text == "blur"), "exact typed values "+fixture.Name);
+    Require(doc.RawText.Count > 0, "raw evidence");
+}
+static void Report(string mode, double[] times)
+{
+    Array.Sort(times);
+    double P(double p) => times[Math.Clamp((int)Math.Ceiling(p * times.Length) - 1, 0, times.Length - 1)];
+    Console.WriteLine($"[metadata-821-bench] mode={mode} n={times.Length} mean_ms={times.Average():F5} p50_ms={P(.50):F5} p95_ms={P(.95):F5} p99_ms={P(.99):F5} max_ms={times[^1]:F5}");
+}
+
+internal sealed record Fixture(string Name, byte[] Bytes, string? Positive);
+internal static class Fixtures
+{
+    // Exact codec-valid #818 synthetic inputs. Hash validation is fixture setup only.
+    private static readonly (string Name,string Sha256,string Base64)[] Encoded =
+    [
+        ("baseline.jpg", "e37faa6f3d68a57517eb27918f9b013e6111158e1ad35eb6316e9b55d16ae0af", "/9j/4AAQSkZJRgABAQAAAQABAAD/4QEgRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAZKGAAEAAADsAAAALAAAAABVTklDT0RFAGXlZyyKngAsACAAcABvAHIAdAByAGEAaQB0AAoATgBlAGcAYQB0AGkAdgBlACAAcAByAG8AbQBwAHQAOgAgAGIAbAB1AHIACgBTAHQAZQBwAHMAOgAgADIANQAsACAAUwBhAG0AcABsAGUAcgA6ACAARQB1AGwAZQByACwAIABDAEYARwAgAHMAYwBhAGwAZQA6ACAANwAsACAAUwBlAGUAZAA6ACAAMQA4ADQANAA2ADcANAA0ADAANwAzADcAMAA5ADUANQAxADYAMQA1ACwAIABTAGkAegBlADoAIAA4AHgAOP/bAEMAAwICAwICAwMDAwQDAwQFCAUFBAQFCgcHBggMCgwMCwoLCw0OEhANDhEOCwsQFhARExQVFRUMDxcYFhQYEhQVFP/bAEMBAwQEBQQFCQUFCRQNCw0UFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFP/AABEIAAgACAMBIgACEQEDEQH/xAAfAAABBQEBAQEBAQAAAAAAAAAAAQIDBAUGBwgJCgv/xAC1EAACAQMDAgQDBQUEBAAAAX0BAgMABBEFEiExQQYTUWEHInEUMoGRoQgjQrHBFVLR8CQzYnKCCQoWFxgZGiUmJygpKjQ1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4eLj5OXm5+jp6vHy8/T19vf4+fr/xAAfAQADAQEBAQEBAQEBAAAAAAAAAQIDBAUGBwgJCgv/xAC1EQACAQIEBAMEBwUEBAABAncAAQIDEQQFITEGEkFRB2FxEyIygQgUQpGhscEJIzNS8BVictEKFiQ04SXxFxgZGiYnKCkqNTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqCg4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2dri4+Tl5ufo6ery8/T19vf4+fr/2gAMAwEAAhEDEQA/APkqiiivzQ/Sz//Z"),
+        ("progressive.jpg", "276d7b155794cd1cc7650cbf3f9256f5ffd0f2ca88657c0bd53d12226114a2b0", "/9j/4AAQSkZJRgABAQAAAQABAAD/4QEgRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAZKGAAEAAADsAAAALAAAAABVTklDT0RFAGXlZyyKngAsACAAcABvAHIAdAByAGEAaQB0AAoATgBlAGcAYQB0AGkAdgBlACAAcAByAG8AbQBwAHQAOgAgAGIAbAB1AHIACgBTAHQAZQBwAHMAOgAgADIANQAsACAAUwBhAG0AcABsAGUAcgA6ACAARQB1AGwAZQByACwAIABDAEYARwAgAHMAYwBhAGwAZQA6ACAANwAsACAAUwBlAGUAZAA6ACAAMQA4ADQANAA2ADcANAA0ADAANwAzADcAMAA5ADUANQAxADYAMQA1ACwAIABTAGkAegBlADoAIAA4AHgAOP/bAEMAAwICAwICAwMDAwQDAwQFCAUFBAQFCgcHBggMCgwMCwoLCw0OEhANDhEOCwsQFhARExQVFRUMDxcYFhQYEhQVFP/bAEMBAwQEBQQFCQUFCRQNCw0UFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFP/CABEIAAgACAMBIgACEQEDEQH/xAAVAAEBAAAAAAAAAAAAAAAAAAAAB//EABQBAQAAAAAAAAAAAAAAAAAAAAb/2gAMAwEAAhADEAAAAZIDKX//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAEFAn//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/AX//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/AX//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAY/An//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/IX//2gAMAwEAAgADAAAAEP8A/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPxB//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPxB//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxB//9k="),
+        ("static.webp", "809a51a82710b44e48c37c5f3e75d58c8d52be3067ff7e346b46cb13afc919d6", "UklGRioDAABXRUJQVlA4WAoAAAAIAAAABwAABwAAVlA4TBEAAAAvB8ABAAdQmZJVof+BiOh/AABFWElG8gIAAE1NACoAAAAIAAIBDwACAAAAFgAAACYBEAACAAACtQAAADwAAAAAd29ya2Zsb3c6eyJub2RlcyI6W119AHByb21wdDp7ImNrIjp7ImNsYXNzX3R5cGUiOiJDaGVja3BvaW50TG9hZGVyU2ltcGxlIiwiaW5wdXRzIjp7ImNrcHRfbmFtZSI6InRlc3Quc2FmZXRlbnNvcnMifX0sInAiOnsiY2xhc3NfdHlwZSI6IkNMSVBUZXh0RW5jb2RlIiwiaW5wdXRzIjp7InRleHQiOiJcdTY1ZTVcdTY3MmNcdThhOWUiLCJjbGlwIjpbImNrIiwxXX19LCJuIjp7ImNsYXNzX3R5cGUiOiJDTElQVGV4dEVuY29kZSIsImlucHV0cyI6eyJ0ZXh0IjoiYmx1ciIsImNsaXAiOlsiY2siLDFdfX0sImwiOnsiY2xhc3NfdHlwZSI6IkVtcHR5TGF0ZW50SW1hZ2UiLCJpbnB1dHMiOnsid2lkdGgiOjgsImhlaWdodCI6OH19LCJzIjp7ImNsYXNzX3R5cGUiOiJLU2FtcGxlciIsImlucHV0cyI6eyJtb2RlbCI6WyJjayIsMF0sInBvc2l0aXZlIjpbInAiLDBdLCJuZWdhdGl2ZSI6WyJuIiwwXSwibGF0ZW50X2ltYWdlIjpbImwiLDBdLCJzZWVkIjoxODQ0Njc0NDA3MzcwOTU1MTYxNSwic3RlcHMiOjI1LCJjZmciOjcsInNhbXBsZXJfbmFtZSI6ImV1bGVyIiwic2NoZWR1bGVyIjoibm9ybWFsIiwiZGVub2lzZSI6MX19LCJkIjp7ImNsYXNzX3R5cGUiOiJWQUVEZWNvZGUiLCJpbnB1dHMiOnsic2FtcGxlcyI6WyJzIiwwXSwidmFlIjpbImNrIiwyXX19LCJzYXZlIjp7ImNsYXNzX3R5cGUiOiJTYXZlSW1hZ2UiLCJpbnB1dHMiOnsiaW1hZ2VzIjpbImQiLDBdfX19AAA="),
+        ("animated.webp", "a685925c6983b254cadadf844232cedb2d9007c408da572a5d844515504c8574", "UklGRogDAABXRUJQVlA4WAoAAAAKAAAABwAABwAAQU5JTQYAAAAAAAAAAABBTk1GKgAAAAAAAAAAAAcAAAcAAGQAAAJWUDhMEQAAAC8HwAEAB1CZklWh/4GI6H8AAEFOTUYqAAAAAAAAAAAABwAABwAAZAAAAFZQOEwRAAAALwfAAQAHULIqVKb/gYjofwAARVhJRvgCAABFeGlmAABNTQAqAAAACAACAQ8AAgAAABYAAAAmARAAAgAAArUAAAA8AAAAAHdvcmtmbG93Onsibm9kZXMiOltdfQBwcm9tcHQ6eyJjayI6eyJjbGFzc190eXBlIjoiQ2hlY2twb2ludExvYWRlclNpbXBsZSIsImlucHV0cyI6eyJja3B0X25hbWUiOiJ0ZXN0LnNhZmV0ZW5zb3JzIn19LCJwIjp7ImNsYXNzX3R5cGUiOiJDTElQVGV4dEVuY29kZSIsImlucHV0cyI6eyJ0ZXh0IjoiXHU2NWU1XHU2NzJjXHU4YTllIiwiY2xpcCI6WyJjayIsMV19fSwibiI6eyJjbGFzc190eXBlIjoiQ0xJUFRleHRFbmNvZGUiLCJpbnB1dHMiOnsidGV4dCI6ImJsdXIiLCJjbGlwIjpbImNrIiwxXX19LCJsIjp7ImNsYXNzX3R5cGUiOiJFbXB0eUxhdGVudEltYWdlIiwiaW5wdXRzIjp7IndpZHRoIjo4LCJoZWlnaHQiOjh9fSwicyI6eyJjbGFzc190eXBlIjoiS1NhbXBsZXIiLCJpbnB1dHMiOnsibW9kZWwiOlsiY2siLDBdLCJwb3NpdGl2ZSI6WyJwIiwwXSwibmVnYXRpdmUiOlsibiIsMF0sImxhdGVudF9pbWFnZSI6WyJsIiwwXSwic2VlZCI6MTg0NDY3NDQwNzM3MDk1NTE2MTUsInN0ZXBzIjoyNSwiY2ZnIjo3LCJzYW1wbGVyX25hbWUiOiJldWxlciIsInNjaGVkdWxlciI6Im5vcm1hbCIsImRlbm9pc2UiOjF9fSwiZCI6eyJjbGFzc190eXBlIjoiVkFFRGVjb2RlIiwiaW5wdXRzIjp7InNhbXBsZXMiOlsicyIsMF0sInZhZSI6WyJjayIsMl19fSwic2F2ZSI6eyJjbGFzc190eXBlIjoiU2F2ZUltYWdlIiwiaW5wdXRzIjp7ImltYWdlcyI6WyJkIiwwXX19fQAA"),
+        ("animated.png", "87487cf3a1184b8ac01675da44e8acd2a64f2331a58ddd5417616413aa103bcd", "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAAIAAAACAAAAAAAAAAAAAEACgAA8k66YgAAABRJREFUeJxjTDHiYsAGmLCKDloJAIMiALCdsv1gAAAAGmZjVEwAAAABAAAACAAAAAgAAAAAAAAAAAABAAoAAGk9ULYAAAAYZmRBVAAAAAJ4nGPkSjFiwAaYsIoOWgkAgqAAsDzk9SUAAAK0Y29tZnByb21wdAB7ImNrIjp7ImNsYXNzX3R5cGUiOiJDaGVja3BvaW50TG9hZGVyU2ltcGxlIiwiaW5wdXRzIjp7ImNrcHRfbmFtZSI6InRlc3Quc2FmZXRlbnNvcnMifX0sInAiOnsiY2xhc3NfdHlwZSI6IkNMSVBUZXh0RW5jb2RlIiwiaW5wdXRzIjp7InRleHQiOiJcdTY1ZTVcdTY3MmNcdThhOWUiLCJjbGlwIjpbImNrIiwxXX19LCJuIjp7ImNsYXNzX3R5cGUiOiJDTElQVGV4dEVuY29kZSIsImlucHV0cyI6eyJ0ZXh0IjoiYmx1ciIsImNsaXAiOlsiY2siLDFdfX0sImwiOnsiY2xhc3NfdHlwZSI6IkVtcHR5TGF0ZW50SW1hZ2UiLCJpbnB1dHMiOnsid2lkdGgiOjgsImhlaWdodCI6OH19LCJzIjp7ImNsYXNzX3R5cGUiOiJLU2FtcGxlciIsImlucHV0cyI6eyJtb2RlbCI6WyJjayIsMF0sInBvc2l0aXZlIjpbInAiLDBdLCJuZWdhdGl2ZSI6WyJuIiwwXSwibGF0ZW50X2ltYWdlIjpbImwiLDBdLCJzZWVkIjoxODQ0Njc0NDA3MzcwOTU1MTYxNSwic3RlcHMiOjI1LCJjZmciOjcsInNhbXBsZXJfbmFtZSI6ImV1bGVyIiwic2NoZWR1bGVyIjoibm9ybWFsIiwiZGVub2lzZSI6MX19LCJkIjp7ImNsYXNzX3R5cGUiOiJWQUVEZWNvZGUiLCJpbnB1dHMiOnsic2FtcGxlcyI6WyJzIiwwXSwidmFlIjpbImNrIiwyXX19LCJzYXZlIjp7ImNsYXNzX3R5cGUiOiJTYXZlSW1hZ2UiLCJpbnB1dHMiOnsiaW1hZ2VzIjpbImQiLDBdfX19iEFaYAAAABVjb21md29ya2Zsb3cAeyJub2RlcyI6W119NUyFBgAAAABJRU5ErkJggg=="),
+        ("standard.png", "b621dfa3adc6f573c61a2a32c203d56fc7c8f23d5e4e3d6779296e5706d6d6c2", "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAimlUWHRwYXJhbWV0ZXJzAAEAAAB4nHs2femzOWterJqno1CQX1RSlJhZwuWXmp5YklmWqlBQlJ9bUGKlkJRTWsQVXJJaUGylYGSqoxCcmFuQk1pkpeBaCqR0FJzd3BWKkxNzUq0UzIGyqakpVgqGFiYmZuYmJgbmxuYGlqamhmaGIJ2ZVUBFFhUWAOCRJ91BXAbqAAAAFElEQVR4nGNMMeJiwAaYsIoOWgkAgyIAsJ2y/WAAAAAASUVORK5CYII=")
+    ];
+    internal static Fixture[] Create()
+    {
+        var result = new List<Fixture>();
+        foreach (var f in Encoded)
+        {
+            byte[] bytes = Convert.FromBase64String(f.Base64);
+            if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(f.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Fixture hash mismatch.");
+            result.Add(new(f.Name, bytes, f.Name.EndsWith(".jpg", StringComparison.Ordinal) || f.Name == "standard.png" ? "日本語, portrait" : "日本語"));
+        }
+        // Strip the text chunk, retaining exactly the original valid image chunks.
+        byte[] source = result.Single(x => x.Name == "standard.png").Bytes;
+        using var clean = new MemoryStream();
+        clean.Write(source.AsSpan(0,8));
+        for (int pos = 8; pos < source.Length;)
+        {
+            int length = checked((int)BinaryPrimitives.ReadUInt32BigEndian(source.AsSpan(pos,4)));
+            int size = checked(length + 12);
+            if (!source.AsSpan(pos+4,4).SequenceEqual("iTXt"u8)) clean.Write(source.AsSpan(pos,size));
+            pos += size;
+        }
+        byte[] empty = clean.ToArray();
+        result.Add(new("missing.png", empty, null));
+        string positive = "portrait, " + new string('x',4096);
+        byte[] payload = Encoding.ASCII.GetBytes("parameters\0"+positive+"\nNegative prompt: blur\nSteps: 25, Sampler: Euler, CFG scale: 7, Seed: 18446744073709551615, Size: 8x8");
+        // Insert a CRC-valid tEXt chunk immediately before IEND.
+        using var large = new MemoryStream();
+        large.Write(empty.AsSpan(0,empty.Length-12));
+        Span<byte> word = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(word,(uint)payload.Length); large.Write(word);
+        large.Write("tEXt"u8); large.Write(payload);
+        uint crc = 0xffffffff;
+        foreach (byte value in "tEXt"u8) crc = Crc(crc,value);
+        foreach (byte value in payload) crc = Crc(crc,value);
+        BinaryPrimitives.WriteUInt32BigEndian(word,~crc); large.Write(word);
+        large.Write(empty.AsSpan(empty.Length-12));
+        result.Add(new("large-text.png",large.ToArray(),positive));
+        return result.ToArray();
+    }
+    private static uint Crc(uint c,byte value)
+    {
+        c ^= value;
+        for(int i=0;i<8;i++) c=(c&1)!=0 ? (c>>1)^0xedb88320u : c>>1;
+        return c;
+    }
+}
+internal sealed class Resources
+{
+    private readonly Process process;
+    private readonly string db;
+    private readonly long allocated;
+    private readonly TimeSpan cpu;
+    private readonly long baselineWs, baselinePrivate;
+    private long peakWs, peakPrivate, peakWal;
+    internal Resources(Process process, string db)
+    {
+        this.process = process; this.db = db;
+        process.Refresh();
+        peakWs = baselineWs = process.WorkingSet64;
+        peakPrivate = baselinePrivate = process.PrivateMemorySize64;
+        allocated = GC.GetTotalAllocatedBytes(true); cpu = process.TotalProcessorTime;
+        Sample();
+    }
+    internal void Sample()
+    {
+        process.Refresh();
+        peakWs = Math.Max(peakWs, process.WorkingSet64);
+        peakPrivate = Math.Max(peakPrivate, process.PrivateMemorySize64);
+        peakWal = Math.Max(peakWal, File.Exists(db+"-wal") ? new FileInfo(db+"-wal").Length : 0);
+    }
+    internal void Print(string mode,double wallMs)
+    {
+        Sample();
+        Console.WriteLine($"[metadata-821-bench] resources={mode} wall_ms={wallMs:F3} cpu_ms={(process.TotalProcessorTime-cpu).TotalMilliseconds:F3} managed_alloc_bytes={GC.GetTotalAllocatedBytes(true)-allocated} baseline_ws={baselineWs} sampled_peak_ws={peakWs} lifetime_peak_ws={process.PeakWorkingSet64} baseline_private={baselinePrivate} sampled_peak_private={peakPrivate} sampled_peak_wal={peakWal} db_bytes={new FileInfo(db).Length}");
+    }
+}

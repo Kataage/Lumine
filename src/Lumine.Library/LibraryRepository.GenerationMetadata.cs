@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Lumine.Core;
@@ -92,6 +93,16 @@ public sealed partial class LibraryRepository
         MetadataDocument document, CancellationToken cancellationToken = default) =>
         StoreGenerationMetadataCoreAsync(document, null, cancellationToken);
 
+    // Diagnostic observer measures the actual successful COMMIT, not total save time.
+    public async Task<(bool Stored, long CommitTicks)> StoreGenerationMetadataMeasuredAsync(
+        MetadataDocument document, CancellationToken cancellationToken = default)
+    {
+        long ticks = 0;
+        bool stored = await StoreGenerationMetadataCoreAsync(document, null, cancellationToken,
+            elapsed => ticks = elapsed).ConfigureAwait(false);
+        return (stored, ticks);
+    }
+
     // Refresh only the exact row observed before parsing. No delete-first invalidation,
     // no overwrite by an older request, and no insert if the observed cache disappeared.
     public Task<bool> RefreshGenerationMetadataAsync(MetadataDocument document, long expectedCacheRevision,
@@ -102,7 +113,7 @@ public sealed partial class LibraryRepository
     }
 
     private async Task<bool> StoreGenerationMetadataCoreAsync(MetadataDocument document,
-        long? expectedCacheRevision, CancellationToken cancellationToken)
+        long? expectedCacheRevision, CancellationToken cancellationToken, Action<long>? commitObserver = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         cancellationToken.ThrowIfCancellationRequested();
@@ -175,7 +186,9 @@ public sealed partial class LibraryRepository
             transaction.Rollback();
             return false;
         }
+        long started = commitObserver is null ? 0 : Stopwatch.GetTimestamp();
         transaction.Commit();
+        if (commitObserver is not null) commitObserver(Stopwatch.GetElapsedTime(started).Ticks);
         return true;
     }
 
