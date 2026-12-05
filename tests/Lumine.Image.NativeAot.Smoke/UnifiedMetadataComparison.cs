@@ -41,6 +41,35 @@ internal static class UnifiedMetadataComparison
         Require(malformed.Status==MetadataStatus.Invalid && malformed.Stages.Count==0 && malformed.RawText.Single().Text=="{","invalid raw");
         var graph=UnifiedMetadataCandidate.Build(stamp,"png",[E("workflow","{}")]);
         Require(graph.Status==MetadataStatus.Missing && graph.Family==MetadataFamily.ComfyGraph && graph.Stages.Count==0,"UI graph only");
+        // Use the independently authored standard graph fixture from the existing graph test.
+        const string api = """
+            {"ck":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":"base.safetensors"}},
+             "p":{"class_type":"CLIPTextEncode","inputs":{"text":"portrait","clip":["ck",1]}},
+             "n":{"class_type":"CLIPTextEncode","inputs":{"text":"blur","clip":["ck",1]}},
+             "l":{"class_type":"EmptyLatentImage","inputs":{"width":512,"height":512}},
+             "s":{"class_type":"KSampler","inputs":{"model":["ck",0],"positive":["p",0],"negative":["n",0],"latent_image":["l",0],"seed":42,"steps":25,"cfg":7,"sampler_name":"euler","scheduler":"normal","denoise":1}},
+             "d":{"class_type":"VAEDecode","inputs":{"samples":["s",0],"vae":["ck",2]}},
+             "save":{"class_type":"SaveImage","inputs":{"images":["d",0]}}}
+            """;
+        var complete=UnifiedMetadataCandidate.Build(stamp,"png",[E("prompt",api)]);
+        Require(complete.Status==MetadataStatus.Recognized &&
+            complete.Stages.Single().Scope==ProjectionScope.OutputCandidate &&
+            complete.Stages.Single().Prompts.Single(v=>v.Role=="positive").Origin.NodeId=="p","connected candidate");
+        var partial=UnifiedMetadataCandidate.Build(stamp,"webp",[E("prompt",api)],null,["unparsed field"]);
+        Require(partial.Status==MetadataStatus.Partial &&
+            partial.Stages.Single().Scope==ProjectionScope.StageCandidate,"incomplete extraction cannot promote output");
+        var noSave=api.Replace("\"class_type\":\"SaveImage\"","\"class_type\":\"UnknownSave\"",StringComparison.Ordinal);
+        var disconnected=UnifiedMetadataCandidate.Build(stamp,"png",[E("prompt",noSave)]);
+        Require(disconnected.Status==MetadataStatus.Partial &&
+            disconnected.Stages.Single().Scope==ProjectionScope.Unassociated,"unassociated sampler");
+        var multi=api.TrimEnd()[..^1]+",\"save2\":{\"class_type\":\"SaveImage\",\"inputs\":{\"images\":[\"d\",0]}}}";
+        Require(UnifiedMetadataCandidate.Build(stamp,"png",[E("prompt",multi)]).Stages.Single().Scope==ProjectionScope.StageCandidate,"multiple output ambiguity");
+        try
+        {
+            _=UnifiedMetadataCandidate.Build(stamp,"png",[E("Comment",new string('x',BoundedPngTextReader.MaxTotalText))]);
+            throw new InvalidOperationException("Raw text limit ignored.");
+        }
+        catch(InvalidDataException){}
         Console.WriteLine("[metadata-818-unified] candidate contract assertions passed");
     }
 }

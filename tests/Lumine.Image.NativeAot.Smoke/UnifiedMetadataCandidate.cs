@@ -39,6 +39,27 @@ internal static class UnifiedMetadataCandidate
         ArgumentNullException.ThrowIfNull(source);
         if(source.LibraryId<=0 || source.AssetId<=0 || source.Revision<=0 || source.Size<0)
             throw new ArgumentOutOfRangeException(nameof(source));
+        ArgumentNullException.ThrowIfNull(entries);
+        if(entries.Count>BoundedPngTextReader.MaxChunks ||
+            (exif?.Count??0)>BoundedPngTextReader.MaxChunks ||
+            (extractionIssues?.Count??0)>BoundedPngTextReader.MaxChunks)
+            throw new InvalidDataException("Unified metadata entry count exceeded.");
+        long rawTextBytes=0,rawExifBytes=0;
+        foreach(var e in entries)
+        {
+            token.ThrowIfCancellationRequested();
+            rawTextBytes+=(long)Encoding.UTF8.GetByteCount(e.Keyword)+Encoding.UTF8.GetByteCount(e.Text)
+                +Encoding.UTF8.GetByteCount(e.Language)+Encoding.UTF8.GetByteCount(e.TranslatedKeyword);
+            if(rawTextBytes>BoundedPngTextReader.MaxTotalText)
+                throw new InvalidDataException("Unified raw text budget exceeded.");
+        }
+        foreach(var field in exif??[])
+        {
+            token.ThrowIfCancellationRequested();
+            rawExifBytes+=field.Bytes.LongLength;
+            if(rawExifBytes>BoundedPngTextReader.MaxEncodedTotal)
+                throw new InvalidDataException("Unified raw EXIF budget exceeded.");
+        }
         var raw=entries.ToArray();
         // Own selected EXIF bytes. No file handles, source paths or mutable caller buffers retained.
         var rawExif=(exif??[]).Select(f=>f with {Bytes=f.Bytes.ToArray()}).ToArray();
@@ -68,7 +89,7 @@ internal static class UnifiedMetadataCandidate
                 // Even a single SaveImage output is a graph candidate, not execution evidence.
                 bool linked=outputs.Any(o=>!o.Partial && o.StageIds.Contains(s.NodeId));
                 var scope=!linked?ProjectionScope.Unassociated:
-                    outputs.Count==1 && status==MetadataStatus.Recognized?ProjectionScope.OutputCandidate:ProjectionScope.StageCandidate;
+                    outputs.Count==1 && status==MetadataStatus.Recognized && issues.Count==0?ProjectionScope.OutputCandidate:ProjectionScope.StageCandidate;
                 var prompts=s.Positive.Select(p=>new PromptValue("positive",p.Text,P(p.NodeId,"positive")))
                     .Concat(s.Negative.Select(p=>new PromptValue("negative",p.Text,P(p.NodeId,"negative")))).ToArray();
                 var models=s.Models.Select(m=>new ModelValue(m.Name,m.Role,null,P(m.NodeId,m.Role))).ToArray();
