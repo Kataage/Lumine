@@ -155,6 +155,8 @@ static void WriteBmp24(
     File.WriteAllBytes(path, bytes);
 }
 
+GenerationMetadataCoordinatorSmoke.RunAsync().GetAwaiter().GetResult();
+
 const string VisualOutputPrefix =
     "--visual-output=";
 var visualOutputArgument =

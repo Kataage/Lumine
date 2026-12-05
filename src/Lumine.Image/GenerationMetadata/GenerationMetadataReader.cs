@@ -1,13 +1,10 @@
 using Lumine.Core;
-
 using Lumine.Core.GenerationMetadata;
 
 namespace Lumine.Image.GenerationMetadata;
 
 public static class GenerationMetadataReader
 {
-    // The path must come from the caller's catalog, never from embedded metadata.
-    // Product callers cannot inject a provider that performs an implicit full hash.
     public static SourceReadResult Read(string path,SourceStamp expected,CancellationToken token=default) =>
         ReadWithIdentity(path,expected,FileSourceIdentityProbe.ReadFast,token);
 
@@ -17,40 +14,86 @@ public static class GenerationMetadataReader
     {
         token.ThrowIfCancellationRequested();
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        ArgumentNullException.ThrowIfNull(expected);
+        ValidateArguments(expected);
         ArgumentNullException.ThrowIfNull(fastIdentity);
+        if(!HasFastStamp(expected))
+            return Fail(MetadataReadOutcome.IdentityUnavailable,"No supported fast identity in catalog.");
+        try
+        {
+            using var source=OpenReadGuard(path);
+            return ReadOpened(source,expected,fastIdentity,token);
+        }
+        catch(FileNotFoundException){return Fail(MetadataReadOutcome.SourceChanged,"Source missing.");}
+        catch(DirectoryNotFoundException){return Fail(MetadataReadOutcome.SourceChanged,"Source directory missing.");}
+        catch(IOException){return Fail(MetadataReadOutcome.IoFailure,"Source I/O failure.");}
+        catch(UnauthorizedAccessException){return Fail(MetadataReadOutcome.IoFailure,"Source access denied.");}
+    }
+
+    // Only the catalog path is used. On Windows this denies ordinary write/delete
+    // while the caller owns the handle. Never open a path found inside metadata.
+    public static FileStream OpenReadGuard(string path) =>
+        new(Path.GetFullPath(path),FileMode.Open,FileAccess.Read,FileShare.Read,
+            bufferSize:1,FileOptions.RandomAccess);
+
+    public static SourceReadResult ReadGuarded(FileStream source,SourceStamp expected,CancellationToken token=default) =>
+        ReadOpened(source,expected,FileSourceIdentityProbe.ReadFast,token);
+
+    // Caller owns the read guard from OpenReadGuard and must keep it through commit.
+    public static MetadataReadOutcome? ValidateGuard(FileStream source,SourceStamp expected,CancellationToken token=default)
+    {
+        ValidateArguments(expected);
+        token.ThrowIfCancellationRequested();
+        if(!HasFastStamp(expected))return MetadataReadOutcome.IdentityUnavailable;
+        try{return CheckSource(source,expected,FileSourceIdentityProbe.ReadFast,token);}
+        catch(FileNotFoundException){return MetadataReadOutcome.SourceChanged;}
+        catch(DirectoryNotFoundException){return MetadataReadOutcome.SourceChanged;}
+        catch(IOException){return MetadataReadOutcome.IoFailure;}
+        catch(UnauthorizedAccessException){return MetadataReadOutcome.IoFailure;}
+    }
+
+    private static void ValidateArguments(SourceStamp expected)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
         if(expected.LibraryId<=0 || expected.AssetId<=0 || expected.Revision<=0 || expected.Size<0)
             throw new ArgumentOutOfRangeException(nameof(expected));
-        if(!FileSourceIdentityProbe.IsValid(expected.Identity) ||
-            FileSourceIdentityProbe.GetKind(expected.Identity!)==FileSourceIdentityKind.Sha256)
-            return Fail(MetadataReadOutcome.IdentityUnavailable,"No supported fast identity in catalog.");
+    }
+
+    private static bool HasFastStamp(SourceStamp expected) =>
+        FileSourceIdentityProbe.IsValid(expected.Identity) &&
+        FileSourceIdentityProbe.GetKind(expected.Identity!)!=FileSourceIdentityKind.Sha256;
+
+    private static MetadataReadOutcome? CheckSource(FileStream source,SourceStamp expected,
+        Func<FileStream,CancellationToken,FileSourceIdentity?> fastIdentity,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var info=new FileInfo(source.Name);
+        info.Refresh();
+        if(!info.Exists || info.Length!=expected.Size || source.Length!=expected.Size ||
+            info.LastWriteTimeUtc.Ticks!=expected.ModifiedUtcTicks ||
+            File.GetLastWriteTimeUtc(source.SafeFileHandle).Ticks!=expected.ModifiedUtcTicks)
+            return MetadataReadOutcome.SourceChanged;
+        var identity=fastIdentity(source,token);
+        if(identity is null || identity.UsedFullHash || identity.BytesHashed!=0 ||
+            !FileSourceIdentityProbe.IsValid(identity.Value) || !identity.IsFastIdentity)
+            return MetadataReadOutcome.IdentityUnavailable;
+        if(!string.Equals(FileSourceIdentityProbe.Normalize(expected.Identity!),
+            FileSourceIdentityProbe.Normalize(identity.Value),StringComparison.Ordinal))
+            return MetadataReadOutcome.SourceChanged;
+        return null;
+    }
+
+    private static SourceReadResult ReadOpened(FileStream source,SourceStamp expected,
+        Func<FileStream,CancellationToken,FileSourceIdentity?> fastIdentity,CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        token.ThrowIfCancellationRequested();
+        ValidateArguments(expected);
+        if(!HasFastStamp(expected))return Fail(MetadataReadOutcome.IdentityUnavailable,"No supported fast identity in catalog.");
         long read=0;
         try
         {
-            string fullPath=Path.GetFullPath(path);
-            // Share.Read denies ordinary concurrent write/delete on Windows. The same handle
-            // supplies bytes and identity; no paths derived from metadata are ever opened.
-            using var source=new FileStream(fullPath,FileMode.Open,FileAccess.Read,FileShare.Read,
-                bufferSize:1,FileOptions.RandomAccess);
-            MetadataReadOutcome? Check()
-            {
-                token.ThrowIfCancellationRequested();
-                var info=new FileInfo(fullPath);
-                info.Refresh();
-                if(!info.Exists || info.Length!=expected.Size || source.Length!=expected.Size ||
-                    info.LastWriteTimeUtc.Ticks!=expected.ModifiedUtcTicks ||
-                    File.GetLastWriteTimeUtc(source.SafeFileHandle).Ticks!=expected.ModifiedUtcTicks)
-                    return MetadataReadOutcome.SourceChanged;
-                var identity=fastIdentity(source,token);
-                if(identity is null || identity.UsedFullHash || identity.BytesHashed!=0 ||
-                    !FileSourceIdentityProbe.IsValid(identity.Value) || !identity.IsFastIdentity)
-                    return MetadataReadOutcome.IdentityUnavailable;
-                if(!string.Equals(FileSourceIdentityProbe.Normalize(expected.Identity!),
-                    FileSourceIdentityProbe.Normalize(identity.Value),StringComparison.Ordinal))
-                    return MetadataReadOutcome.SourceChanged;
-                return null;
-            }
-            if(Check() is { } before)return Fail(before,"Source validation before extraction.");
+            if(CheckSource(source,expected,fastIdentity,token) is { } before)
+                return Fail(before,"Source validation before extraction.");
             source.Position=0;
             Span<byte> header=stackalloc byte[12];
             int count=0;
@@ -76,7 +119,7 @@ public static class GenerationMetadataReader
                 document=UnifiedMetadataCandidate.Build(expected,exif.Format,exif.Entries,exif.RawFields,exif.Issues,token);
             }
             else return Fail(MetadataReadOutcome.UnsupportedContainer,"No supported container signature.",read);
-            if(Check() is { } after)return Fail(after,"Source validation after extraction.",read);
+            if(CheckSource(source,expected,fastIdentity,token) is { } after)return Fail(after,"Source validation after extraction.",read);
             return new(MetadataReadOutcome.Ready,document,read,null);
         }
         catch(FileNotFoundException){return Fail(MetadataReadOutcome.SourceChanged,"Source missing.",read);}
