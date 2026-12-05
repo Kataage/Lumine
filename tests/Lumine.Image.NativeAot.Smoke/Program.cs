@@ -220,6 +220,12 @@ static async Task VerifyNonDefaultStripeFallsBackToRandomAsync(
         $"NativeAOT large plain PNG non-default stripe: Adaptive->Random fallback, digest={adaptiveDigest}");
 }
 
+if (args.Length != 0 && args[0] == "--metadata-diagnostics")
+{
+    Lumine.Image.MetadataExperiment.MetadataResourceComparison.Run(args);
+    return;
+}
+
 Require(
     FullResolutionDecoder.ProductionAccessPolicy
         == FullResolutionAccessPolicy.Adaptive,
@@ -499,6 +505,16 @@ try
                 StringComparison.Ordinal),
             "NativeAOT BMP thumbnail fallback failed.");
     }
+
+    Lumine.Image.MetadataExperiment.PngMetadataComparison.Run(root);
+    Lumine.Image.MetadataExperiment.ComfyGraphComparison.Run();
+    Lumine.Image.MetadataExperiment.FlatMetadataComparison.Run();
+    Lumine.Image.MetadataExperiment.ExifContainerComparison.Run();
+    Lumine.Image.MetadataExperiment.EncodedMetadataComparison.Run();
+    Lumine.Image.MetadataExperiment.UnifiedMetadataComparison.Run();
+    Lumine.Image.MetadataExperiment.OfficialComfyWorkflowComparison.Run();
+    Lumine.Image.MetadataExperiment.PublishedFlatMetadataComparison.Run();
+    Lumine.Image.MetadataExperiment.MetadataSourceComparison.Run(root);
 
     Console.WriteLine(
         "NativeAOT Image smoke passed.");
