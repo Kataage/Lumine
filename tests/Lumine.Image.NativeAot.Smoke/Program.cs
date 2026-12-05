@@ -501,6 +501,7 @@ try
     }
 
     Lumine.Image.MetadataExperiment.PngMetadataComparison.Run(root);
+    Lumine.Image.MetadataExperiment.ComfyGraphComparison.Run();
 
     Console.WriteLine(
         "NativeAOT Image smoke passed.");
