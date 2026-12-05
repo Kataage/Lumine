@@ -17,7 +17,7 @@ internal readonly record struct GenerationIngestionSlice(
 // replaces a durable or unbounded per-asset queue. A deferred candidate is
 // revisited next sweep, never retried in a tight loop.
 internal sealed class GenerationMetadataIngestionPump(
-    LibraryRepository repository, GenerationMetadataCoordinator coordinator)
+    LibraryRepository repository, GenerationMetadataCoordinator coordinator, long? libraryId = null)
 {
     internal const int SlicePageSize = 8;
     internal static readonly TimeSpan SoftSliceBudget = TimeSpan.FromMilliseconds(100);
@@ -63,6 +63,9 @@ internal sealed class GenerationMetadataIngestionPump(
         foreach (var item in page.Items)
         {
             token.ThrowIfCancellationRequested();
+            // The product preview processes only the attached runtime's synced
+            // library. The fixed global ID horizon still bounds discovery work.
+            if (libraryId is { } scope && item.Source.LibraryId != scope) continue;
             if (!canRun()) return Result(GenerationIngestionSliceStatus.Paused);
             // Permit at least one candidate per active slice to guarantee
             // progress even when discovery itself exceeded the soft budget.

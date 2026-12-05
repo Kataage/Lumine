@@ -257,6 +257,27 @@ internal static class GenerationMetadataCoordinatorSmoke
             Require(GenerationMetadataIngestionPump.RecommendedDelay(GenerationIngestionSliceStatus.SweepCompleted)>TimeSpan.Zero&&
                 GenerationMetadataIngestionPump.RecommendedDelay(GenerationIngestionSliceStatus.Busy)>TimeSpan.Zero,"bounded retry delay");
             Console.WriteLine("[metadata-825-pump] bounded slices, pause/resume cursor, deferred lock, finite horizon, restart and cancellation passed");
+
+            string otherRoot=Path.Combine(root,"other-pump");
+            Directory.CreateDirectory(otherRoot);
+            var otherLibrary=await pumpRepo.RegisterLibraryAsync("Other",otherRoot);
+            string otherPath=Path.Combine(otherRoot,"other.png");
+            File.WriteAllBytes(otherPath,png);
+            var otherInfo=new FileInfo(otherPath);
+            await pumpRepo.UpsertAssetsAsync(otherLibrary.Id,[new AssetUpsert("other.png",otherInfo.Length,new DateTimeOffset(otherInfo.LastWriteTimeUtc))]);
+            var scoped=new GenerationMetadataIngestionPump(pumpRepo,new GenerationMetadataCoordinator(pumpRepo),pumpLibrary.Id);
+            int scopedStored=0;slices=0;
+            while(true)
+            {
+                var slice=await scoped.RunSliceAsync(()=>true);
+                scopedStored+=slice.Stored;
+                Require(++slices<20,"finite scoped sweep");
+                if(slice.Status==GenerationIngestionSliceStatus.SweepCompleted)break;
+            }
+            Require(scopedStored==0,"inactive library untouched");
+            var other=await pumpRepo.GetAssetAsync(otherLibrary.Id,"other.png")??throw new InvalidOperationException();
+            Require((await pumpRepo.DiscoverGenerationMetadataAsync(other.Id-1,other.Id,1)).Items.Count==1,"inactive work remains eligible");
+            Console.WriteLine("[metadata-825-scope] attached library scope preserves inactive candidates");
         }
         finally
         {

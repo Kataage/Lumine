@@ -8,7 +8,7 @@ namespace Lumine.App;
 // library and app data. This executes the actual compiled App -> Image -> Library path.
 internal static class GenerationMetadataRuntimeSmoke
 {
-    internal static async Task RunAsync(AppEventLog log, CancellationToken token)
+    internal static async Task RunAsync(AppEventLog log, CoreResourcePolicy resourcePolicy, CancellationToken token)
     {
         string root = Path.Combine(Path.GetTempPath(), "lumine-metadata-aot-" + Guid.NewGuid().ToString("N"));
         string libraryPath = Path.Combine(root, "images");
@@ -117,6 +117,24 @@ internal static class GenerationMetadataRuntimeSmoke
             Require((await File.ReadAllBytesAsync(unvisitedPath, token).ConfigureAwait(false)).SequenceEqual(png),
                 "AOT automatic source unchanged");
             log.Write("product-smoke", "[metadata-825-aot] worker foreground pause, automatic independent compressed store, cache read and joined shutdown passed.");
+
+            // Real CoreViewerRuntime lifetime on an isolated app-data catalog,
+            // not the caller's product-smoke library. Both starts must acquire
+            // the same process-wide owner lease; repeated starts are refused.
+            var runtimePaths = AppDataPaths.FromRoot(Path.Combine(root, "runtime-data"));
+            for (int iteration = 0; iteration < 2; iteration++)
+            {
+                var runtime = await CoreViewerRuntime.OpenAsync(libraryPath, runtimePaths, resourcePolicy,
+                    cancellationToken: token).ConfigureAwait(false);
+                await using (runtime)
+                {
+                    Require(runtime.TryStartGenerationIngestion(), "AOT runtime owner acquired");
+                    Require(!runtime.TryStartGenerationIngestion(), "AOT duplicate owner refused");
+                    runtime.MarkGenerationForegroundActivity();
+                }
+                Require(!runtime.TryStartGenerationIngestion(), "AOT disposed runtime cannot restart");
+            }
+            log.Write("product-smoke", "[metadata-825-owner] actual Core Viewer ownership, duplicate start refusal, joined teardown and lease reacquisition passed.");
         }
         finally
         {

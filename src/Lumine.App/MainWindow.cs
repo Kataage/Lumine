@@ -514,6 +514,16 @@ public sealed class MainWindow : Window
         Opened += OnOpened;
         Closing += OnClosing;
         KeyDown += OnMainWindowKeyDown;
+        // Tunneling sees consumed child input without changing its routing.
+        AddHandler(InputElement.PointerPressedEvent,
+            (_, _) => _runtime?.MarkGenerationForegroundActivity(),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(InputElement.PointerWheelChangedEvent,
+            (_, _) => _runtime?.MarkGenerationForegroundActivity(),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(InputElement.KeyDownEvent,
+            (_, _) => _runtime?.MarkGenerationForegroundActivity(),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
     }
 
     internal CoreViewerRuntime? CurrentRuntime =>
@@ -4291,6 +4301,17 @@ public sealed class MainWindow : Window
             _host?.Log.Write(
                 "library",
                 $"Opened {_runtime.LibraryRoot} with {_runtime.AssetCount:N0} assets.");
+
+            // Explicit diagnostic opt-in only; do not activate for superseded
+            // local runtimes or before the Viewer is attached.
+            if (string.Equals(Environment.GetEnvironmentVariable("LUMINE_GENERATION_INGESTION_PREVIEW"),
+                    "1", StringComparison.Ordinal))
+            {
+                bool started = _runtime.TryStartGenerationIngestion();
+                _host?.Log.Write("generation", started
+                    ? "Generation ingestion preview started."
+                    : "Generation ingestion preview not started: another owner or runtime closing.");
+            }
         }
         catch (OperationCanceledException)
             when (operationToken.IsCancellationRequested)
