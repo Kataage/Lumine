@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
 using Lumine.Core.GenerationMetadata;
@@ -82,6 +83,7 @@ internal static class GenerationMetadataDocumentValidation
     {
         if (value is double n && !double.IsFinite(n)) Fail("Non-finite generation value.");
     }
+    [DoesNotReturn]
     private static void Fail(string message) => throw new InvalidDataException(message);
 
     private sealed class Budget(CancellationToken token)
@@ -120,10 +122,10 @@ internal static class GenerationMetadataDocumentValidation
 
         internal void Items<T>(IReadOnlyList<T>? list, int limit, Action<T> visit) where T : class
         {
-            if (list is null || list.Count < 0 || list.Count > limit)
-                throw new InvalidDataException("Invalid generation metadata collection.");
+            if (list is null) Fail("Null generation metadata collection.");
             // Bound the loop to the observed count, even for custom collection implementations.
             int count = list.Count;
+            if (count < 0 || count > limit) Fail("Invalid generation metadata collection size.");
             for (int i = 0; i < count; i++)
             {
                 Charge(0);
