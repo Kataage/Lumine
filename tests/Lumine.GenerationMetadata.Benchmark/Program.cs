@@ -103,6 +103,7 @@ try
     var commit = new double[count];
     var cached = new double[count];
     var foreground = new List<double>(4096);
+    var slowCommits = new List<(int Index, string Profile, double Milliseconds, long WalBytesAfter)>(64);
     using var probeStop = new CancellationTokenSource();
     using var process = Process.GetCurrentProcess();
     GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
@@ -141,6 +142,9 @@ try
             Require(result.Stored, "guarded store "+i);
             commit[i] = TimeSpan.FromTicks(result.CommitTicks).TotalMilliseconds;
             ingest[i] = Stopwatch.GetElapsedTime(begin).TotalMilliseconds;
+            // Collect only exceptional samples after timing. WAL length alone does not establish checkpoint causality.
+            if (commit[i] >= 10 && slowCommits.Count < 64)
+                slowCommits.Add((i, fixtures[i % fixtures.Length].Name, commit[i], Size(dbPath + "-wal")));
             if ((i & 255) == 0 || i == count - 1) resources.Sample();
             if ((i + 1) % 10000 == 0) Console.WriteLine($"[metadata-821-bench] stored={i+1}/{count}");
         }
@@ -156,6 +160,9 @@ try
     Report("full_guarded_ingest", ingest);
     Report("reader_extraction_normalization", parse);
     Report("sqlite_save_including_serialization", save);
+    Console.WriteLine($"[metadata-821-tail] n={count} ge_1ms={commit.Count(x=>x>=1)} ge_10ms={commit.Count(x=>x>=10)} ge_100ms={commit.Count(x=>x>=100)} ge_1000ms={commit.Count(x=>x>=1000)}");
+    foreach (var slow in slowCommits)
+        Console.WriteLine($"[metadata-821-tail] index={slow.Index} profile={slow.Profile} commit_ms={slow.Milliseconds:F5} wal_bytes_after={slow.WalBytesAfter}");
     Report("sqlite_commit_only", commit);
     Require(foreground.Count > 0, "foreground probe did not execute");
     Report("foreground_concurrent_page64", foreground.ToArray());
@@ -190,7 +197,7 @@ try
     resources.Print("guarded_cached_readback", wall.Elapsed.TotalMilliseconds);
     Report("guarded_cached_readback", cached);
     // Run after timed phases; storage diagnostics never affect recorded ingest/readback metrics.
-    await StorageEvidence.RunAsync(dbPath, token);
+    await StorageEvidence.RunAsync(dbPath, count, fixtures.Select(f=>f.Name).ToArray(), token);
     Console.WriteLine($"[metadata-821-bench] PASS stored={count} readback={count} no_metadata={Enumerable.Range(0,count).Count(i=>fixtures[i%fixtures.Length].Positive is null)}");
 }
 finally
