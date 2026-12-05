@@ -68,7 +68,8 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
         FileStream guard;
         try
         {
-            if (new DriveInfo(Path.GetPathRoot(path)!).DriveType != DriveType.Fixed)
+            if (path.StartsWith(@"\\", StringComparison.Ordinal) ||
+                new DriveInfo(Path.GetPathRoot(path)!).DriveType != DriveType.Fixed)
                 return Failure(GenerationMetadataLoadStatus.IdentityUnavailable);
             // Reject reparse points along the path for now, including a redirected library root.
             for (string? part = path; part is not null; part = Path.GetDirectoryName(part))
