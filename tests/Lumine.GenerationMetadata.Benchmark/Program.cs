@@ -12,6 +12,11 @@ using Lumine.Library;
 // Measures explicit guarded single-asset operations, never the existing technical-metadata gate.
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
+if (args.Length == 2 && args[1] == "ingestion")
+{
+    await AutomaticIngestionBenchmark.RunAsync(args[0]);
+    return;
+}
 if (!OperatingSystem.IsWindows() || args.Length is < 1 or > 4 ||
     !int.TryParse(args[0], out int count) || count is not (4000 or 10000 or 100000) ||
     (args.Length >= 2 && args[1] is not ("raw" or "compressed")) ||

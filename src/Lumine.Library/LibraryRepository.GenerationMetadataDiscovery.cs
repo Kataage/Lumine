@@ -22,34 +22,8 @@ public sealed partial class LibraryRepository
 {
     public const int MaxGenerationMetadataDiscoveryPageSize = 128;
 
-    // Fixed sweep horizon. New IDs and changes to already visited IDs are
-    // rediscovered in the next sweep. No long-lived read transaction or queue.
-    public async Task<long> GetGenerationMetadataDiscoveryHorizonAsync(CancellationToken token = default)
-    {
-        token.ThrowIfCancellationRequested();
-        await using var connection = await _database.OpenConnectionAsync(token).ConfigureAwait(false);
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT COALESCE(MAX(id), 0) FROM assets;";
-        return Convert.ToInt64(await command.ExecuteScalarAsync(token).ConfigureAwait(false),
-            System.Globalization.CultureInfo.InvariantCulture);
-    }
-
-    // Bound the *visited* asset rows, not just the returned missing rows.
-    // PK keyset range and one-to-one PK joins; no JSON BLOB read, no file I/O.
-    // Current means envelope-current only: this is not a cache integrity audit.
-    public async Task<GenerationMetadataDiscoveryPage> DiscoverGenerationMetadataAsync(
-        long afterId, long throughId, int limit = MaxGenerationMetadataDiscoveryPageSize,
-        CancellationToken token = default)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(afterId);
-        ArgumentOutOfRangeException.ThrowIfLessThan(throughId, afterId);
-        if (limit is < 1 or > MaxGenerationMetadataDiscoveryPageSize)
-            throw new ArgumentOutOfRangeException(nameof(limit));
-        token.ThrowIfCancellationRequested();
-        if (afterId == throughId) return new(throughId, true, 0, 0, 0, 0, 0, []);
-        await using var connection = await _database.OpenConnectionAsync(token).ConfigureAwait(false);
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
+    // Shared with NativeAOT diagnostic EXPLAIN; no alternate query to benchmark.
+    internal const string GenerationMetadataDiscoverySql = """
             SELECT a.id, a.library_id, a.relative_path, a.extension,
                    a.source_revision, a.file_size, a.modified_at_utc_ticks,
                    COALESCE(t.source_identity, CASE WHEN g.source_revision = a.source_revision
@@ -81,6 +55,35 @@ public sealed partial class LibraryRepository
             ORDER BY a.id
             LIMIT $limit;
             """;
+
+    // Fixed sweep horizon. New IDs and changes to already visited IDs are
+    // rediscovered in the next sweep. No long-lived read transaction or queue.
+    public async Task<long> GetGenerationMetadataDiscoveryHorizonAsync(CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        await using var connection = await _database.OpenConnectionAsync(token).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COALESCE(MAX(id), 0) FROM assets;";
+        return Convert.ToInt64(await command.ExecuteScalarAsync(token).ConfigureAwait(false),
+            System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    // Bound the *visited* asset rows, not just the returned missing rows.
+    // PK keyset range and one-to-one PK joins; no JSON BLOB read, no file I/O.
+    // Current means envelope-current only: this is not a cache integrity audit.
+    public async Task<GenerationMetadataDiscoveryPage> DiscoverGenerationMetadataAsync(
+        long afterId, long throughId, int limit = MaxGenerationMetadataDiscoveryPageSize,
+        CancellationToken token = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(afterId);
+        ArgumentOutOfRangeException.ThrowIfLessThan(throughId, afterId);
+        if (limit is < 1 or > MaxGenerationMetadataDiscoveryPageSize)
+            throw new ArgumentOutOfRangeException(nameof(limit));
+        token.ThrowIfCancellationRequested();
+        if (afterId == throughId) return new(throughId, true, 0, 0, 0, 0, 0, []);
+        await using var connection = await _database.OpenConnectionAsync(token).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = GenerationMetadataDiscoverySql;
         command.Parameters.AddWithValue("$after", afterId);
         command.Parameters.AddWithValue("$through", throughId);
         command.Parameters.AddWithValue("$limit", limit);
