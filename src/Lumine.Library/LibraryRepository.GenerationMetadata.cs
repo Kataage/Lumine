@@ -55,8 +55,20 @@ public sealed partial class LibraryRepository
         SourceStamp source, CancellationToken cancellationToken = default) =>
         (await GetGenerationMetadataEntryAsync(source, cancellationToken).ConfigureAwait(false))?.Document;
 
-    public async Task<GenerationMetadataCacheEntry?> GetGenerationMetadataEntryAsync(
-        SourceStamp source, CancellationToken cancellationToken = default)
+    public Task<GenerationMetadataCacheEntry?> GetGenerationMetadataEntryAsync(
+        SourceStamp source, CancellationToken cancellationToken = default) =>
+        GetGenerationMetadataEntryCoreAsync(source, null, cancellationToken);
+
+    // Independent read/refresh uses the same path and enabled-state guard as its write.
+    public Task<GenerationMetadataCacheEntry?> GetDiscoveredGenerationMetadataEntryAsync(
+        SourceStamp source, string expectedRelativePath, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedRelativePath);
+        return GetGenerationMetadataEntryCoreAsync(source, expectedRelativePath, cancellationToken);
+    }
+
+    private async Task<GenerationMetadataCacheEntry?> GetGenerationMetadataEntryCoreAsync(
+        SourceStamp source, string? discoveredPath, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!IsFastGenerationStamp(source)) return null;
@@ -72,9 +84,14 @@ public sealed partial class LibraryRepository
               AND (t.asset_id IS NULL OR t.source_identity = $identity)
               AND g.source_size = $size AND g.source_modified_utc_ticks = $modified
               AND g.source_identity = $identity AND g.contract_version = $contract AND g.parser_version = $parser
+              AND ($discovered_path IS NULL OR (
+                  a.relative_path = $discovered_path COLLATE BINARY
+                  AND a.extension IN ('png','jpg','jpeg','webp')
+                  AND EXISTS (SELECT 1 FROM libraries AS l WHERE l.id = a.library_id AND l.is_enabled = 1)))
               AND length(g.document) BETWEEN 1 AND 67108864;
             """;
         BindGenerationStamp(command, source);
+        command.Parameters.AddWithValue("$discovered_path", (object?)discoveredPath ?? DBNull.Value);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) return null;
         var payload = reader.GetFieldValue<byte[]>(0);
@@ -118,6 +135,15 @@ public sealed partial class LibraryRepository
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedRelativePath);
         return StoreGenerationMetadataCoreAsync(document, null, cancellationToken,
+            discoveredPath: expectedRelativePath);
+    }
+
+    public Task<bool> RefreshDiscoveredGenerationMetadataAsync(MetadataDocument document,
+        string expectedRelativePath, long expectedCacheRevision, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedRelativePath);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(expectedCacheRevision);
+        return StoreGenerationMetadataCoreAsync(document, expectedCacheRevision, cancellationToken,
             discoveredPath: expectedRelativePath);
     }
 

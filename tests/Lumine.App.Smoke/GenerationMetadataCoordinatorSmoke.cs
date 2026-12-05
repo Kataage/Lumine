@@ -151,6 +151,52 @@ internal static class GenerationMetadataCoordinatorSmoke
             catch (OperationCanceledException) { }
             Require((await service.LoadDiscoveredAsync(cancelCandidate)).Status == GenerationMetadataLoadStatus.Stored, "cancel did not poison gate");
             Console.WriteLine("[metadata-825-coordinator] real unvisited extraction, compressed save, stable negative skip, changed/disabled/deleted/locked source and cancellation passed");
+
+            var explicitCached = await service.LoadAsync(library.Id, "unvisited.png");
+            Require(explicitCached.Status == GenerationMetadataLoadStatus.Cached && explicitCached.MetadataBytesRead == 0 &&
+                explicitCached.Document?.Source == document.Source, "independent explicit cache read");
+            var explicitRefresh = await service.RefreshAsync(library.Id, "unvisited.png");
+            Require(explicitRefresh.Status == GenerationMetadataLoadStatus.Refreshed && explicitRefresh.MetadataBytesRead > 0 &&
+                explicitRefresh.Document?.Source == document.Source, "independent explicit refresh");
+            var revision = await repository.GetDiscoveredGenerationMetadataEntryAsync(document.Source, "unvisited.png");
+            Require(revision?.CacheRevision == 2, "independent refresh CAS token");
+            Require(!await repository.RefreshDiscoveredGenerationMetadataAsync(document,"unvisited.png",1), "stale independent refresh");
+            Require(await repository.SetLibraryEnabledAsync(library.Id,false), "disable independent library");
+            Require((await service.LoadAsync(library.Id,"unvisited.png")).Document is null &&
+                await repository.GetDiscoveredGenerationMetadataEntryAsync(document.Source,"unvisited.png") is null &&
+                !await repository.RefreshDiscoveredGenerationMetadataAsync(document,"unvisited.png",2), "disabled read and refresh");
+            Require(await repository.SetLibraryEnabledAsync(library.Id,true), "enable independent library");
+
+            // Simulate missed watcher event: rewrite content while keeping stat.
+            // Reconciler must use generation-only fast identity, without needing
+            // a technical row. Change the container signature to an unsupported
+            // one without changing size or modification time.
+            string independentPath = Path.Combine(root,"unvisited.png");
+            DateTime oldTime = File.GetLastWriteTimeUtc(independentPath);
+            byte[] replacementBytes = new byte[png.Length];
+            replacementBytes[0] = 42;
+            File.WriteAllBytes(independentPath,replacementBytes);
+            File.SetLastWriteTimeUtc(independentPath,oldTime);
+            var stat = new FileInfo(independentPath);
+            Require(stat.Length == document.Source.Size && stat.LastWriteTimeUtc.Ticks == document.Source.ModifiedUtcTicks,
+                "same stat fixture");
+            using (var handle = new FileStream(independentPath,FileMode.Open,FileAccess.Read,FileShare.Read))
+            {
+                var changedIdentity = FileSourceIdentityProbe.ReadFast(handle);
+                Require(changedIdentity is not null && changedIdentity.BytesHashed == 0 &&
+                    changedIdentity.Value != document.Source.Identity, "same-stat changed fast identity");
+            }
+            Require((await service.LoadAsync(library.Id,"unvisited.png")).Document is null, "same-stat old cache hidden before reconcile");
+            var reconciled = await new LibraryReconciler(repository).ReconcileAsync(library.Id);
+            Require(reconciled.Completed,"actual reconcile");
+            var revised = await repository.GetAssetAsync(library.Id,"unvisited.png") ?? throw new InvalidOperationException();
+            Require(revised.SourceRevision > document.Source.Revision && revised.SourceIdentity is null,"independent source revision advanced");
+            Require(await repository.GetGenerationMetadataAsync(document.Source) is null,"old independent cache no longer current");
+            var next = (await repository.DiscoverGenerationMetadataAsync(revised.Id-1,revised.Id,1)).Items.Single();
+            var reparsed = await service.LoadDiscoveredAsync(next);
+            Require(reparsed.Status == GenerationMetadataLoadStatus.Stored && reparsed.Document?.Status == MetadataStatus.Unsupported,
+                "same-stat change reprocessed");
+            Console.WriteLine("[metadata-825-reconcile] independent explicit cache/refresh, enabled CAS and same-stat reconciliation passed");
         }
         finally
         {

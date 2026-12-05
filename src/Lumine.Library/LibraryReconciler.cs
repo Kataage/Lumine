@@ -267,9 +267,31 @@ public sealed class LibraryReconciler
 
             try
             {
-                var currentIdentity = FileSourceIdentityProbe.Read(
-                    fullPath,
-                    cancellationToken);
+                // Generation-only evidence must never cause a whole-file fallback
+                // hash during reconciliation. Keep the existing technical path intact.
+                FileSourceIdentity currentIdentity;
+                if (previous.GenerationOnly)
+                {
+                    if (!OperatingSystem.IsWindows() ||
+                        fullPath.StartsWith(@"\\", StringComparison.Ordinal) ||
+                        new DriveInfo(Path.GetPathRoot(fullPath)!).DriveType != DriveType.Fixed)
+                        throw new IOException("Generation-only source is not on a supported local volume.");
+                    for (string? part = fullPath; part is not null; part = Path.GetDirectoryName(part))
+                    {
+                        if ((File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0)
+                            throw new IOException("Generation-only source uses a reparse point.");
+                    }
+                    using var guard = new FileStream(fullPath, FileMode.Open, FileAccess.Read,
+                        FileShare.Read, bufferSize: 1, FileOptions.RandomAccess);
+                    currentIdentity = FileSourceIdentityProbe.ReadFast(guard, cancellationToken)
+                        ?? throw new IOException("Generation-only fast identity unavailable.");
+                    if (currentIdentity.UsedFullHash || currentIdentity.BytesHashed != 0)
+                        throw new IOException("Generation-only identity must be fast.");
+                }
+                else
+                {
+                    currentIdentity = FileSourceIdentityProbe.Read(fullPath, cancellationToken);
+                }
                 var info = new FileInfo(fullPath);
                 info.Refresh();
 

@@ -83,7 +83,22 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
              (asset.SourceIdentity is not null &&
               !string.Equals(asset.SourceIdentity, discovered.Source.Identity, StringComparison.Ordinal))))
             return Failure(GenerationMetadataLoadStatus.SourceChanged);
-        if (discovered is null &&
+        bool independent = discovered is null && asset.SourceIdentity is null;
+        if (independent)
+        {
+            // A single-row preflight establishes enabled/format eligibility even
+            // when the existing independent envelope is already current.
+            var eligibility = await repository.DiscoverGenerationMetadataAsync(asset.Id - 1, asset.Id, 1, token)
+                .ConfigureAwait(false);
+            if (eligibility.Current != 1 && (eligibility.Items.Count != 1 ||
+                eligibility.Items[0].Source.LibraryId != libraryId ||
+                eligibility.Items[0].Source.Revision != asset.SourceRevision ||
+                eligibility.Items[0].Source.Size != asset.FileSize ||
+                eligibility.Items[0].Source.ModifiedUtcTicks != asset.ModifiedAtUtc.UtcDateTime.Ticks ||
+                !string.Equals(eligibility.Items[0].RelativePath, asset.RelativePath, StringComparison.Ordinal)))
+                return Failure(GenerationMetadataLoadStatus.AssetUnavailable);
+        }
+        else if (discovered is null &&
             (!FileSourceIdentityProbe.IsValid(asset.SourceIdentity) ||
              FileSourceIdentityProbe.GetKind(asset.SourceIdentity!) == FileSourceIdentityKind.Sha256))
             return Failure(GenerationMetadataLoadStatus.IdentityUnavailable);
@@ -102,7 +117,7 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
             return Failure(GenerationMetadataLoadStatus.AssetUnavailable);
 
         SourceStamp stamp = discovered?.Source ?? new(libraryId, asset.Id, asset.SourceRevision, asset.FileSize,
-            asset.ModifiedAtUtc.UtcDateTime.Ticks, FileSourceIdentityProbe.Normalize(asset.SourceIdentity!));
+            asset.ModifiedAtUtc.UtcDateTime.Ticks, independent ? null : FileSourceIdentityProbe.Normalize(asset.SourceIdentity!));
 
         // Catch source access failures separately; DB exceptions must not masquerade as
         // missing generation metadata or be cached as source failures.
@@ -127,7 +142,7 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
 
         using (guard)
         {
-            if (discovered is not null && stamp.Identity is null)
+            if ((discovered is not null || independent) && stamp.Identity is null)
             {
                 FileSourceIdentity? identity;
                 try { identity = FileSourceIdentityProbe.ReadFast(guard, token); }
@@ -140,9 +155,9 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
             }
             if (GenerationMetadataReader.ValidateGuard(guard, stamp, token) is { } before)
                 return FromReadFailure(before);
-            var observed = discovered is null
-                ? await repository.GetGenerationMetadataEntryAsync(stamp, token).ConfigureAwait(false)
-                : null;
+            var observed = discovered is not null ? null : independent
+                ? await repository.GetDiscoveredGenerationMetadataEntryAsync(stamp, relative, token).ConfigureAwait(false)
+                : await repository.GetGenerationMetadataEntryAsync(stamp, token).ConfigureAwait(false);
             if (!refresh && observed is not null)
             {
                 if (GenerationMetadataReader.ValidateGuard(guard, stamp, token) is { } changed)
@@ -169,9 +184,13 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
             // The read-only handle remains open until the guarded SQLite transaction completes.
             bool stored = discovered is not null
                 ? await repository.StoreDiscoveredGenerationMetadataAsync(document, discovered.RelativePath, token).ConfigureAwait(false)
-                : refresh && observed is not null
-                    ? await repository.RefreshGenerationMetadataAsync(document, observed.CacheRevision, token).ConfigureAwait(false)
-                    : await repository.StoreGenerationMetadataAsync(document, token).ConfigureAwait(false);
+                : independent
+                    ? refresh && observed is not null
+                        ? await repository.RefreshDiscoveredGenerationMetadataAsync(document, relative, observed.CacheRevision, token).ConfigureAwait(false)
+                        : await repository.StoreDiscoveredGenerationMetadataAsync(document, relative, token).ConfigureAwait(false)
+                    : refresh && observed is not null
+                        ? await repository.RefreshGenerationMetadataAsync(document, observed.CacheRevision, token).ConfigureAwait(false)
+                        : await repository.StoreGenerationMetadataAsync(document, token).ConfigureAwait(false);
             if (stored) return new(refresh && observed is not null ? GenerationMetadataLoadStatus.Refreshed :
                 GenerationMetadataLoadStatus.Stored, document, parsed.MetadataBytesRead);
             // Automatic candidates may have become disabled, renamed or stale.
@@ -179,7 +198,9 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
             if (discovered is not null) return Failure(GenerationMetadataLoadStatus.SourceChanged);
             // Another caller may have committed the identical stamp/version. Never return the
             // losing candidate if the catalog changed or the cache has a different identity.
-            var cached = await repository.GetGenerationMetadataAsync(stamp, token).ConfigureAwait(false);
+            var cached = independent
+                ? (await repository.GetDiscoveredGenerationMetadataEntryAsync(stamp, relative, token).ConfigureAwait(false))?.Document
+                : await repository.GetGenerationMetadataAsync(stamp, token).ConfigureAwait(false);
             if (GenerationMetadataReader.ValidateGuard(guard, stamp, token) is { } late)
                 return FromReadFailure(late);
             return cached is null ? Failure(GenerationMetadataLoadStatus.SourceChanged) :
