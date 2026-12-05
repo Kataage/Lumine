@@ -507,6 +507,7 @@ try
     Lumine.Image.MetadataExperiment.EncodedMetadataComparison.Run();
     Lumine.Image.MetadataExperiment.UnifiedMetadataComparison.Run();
     Lumine.Image.MetadataExperiment.OfficialComfyWorkflowComparison.Run();
+    Lumine.Image.MetadataExperiment.MetadataSourceComparison.Run(root);
 
     Console.WriteLine(
         "NativeAOT Image smoke passed.");

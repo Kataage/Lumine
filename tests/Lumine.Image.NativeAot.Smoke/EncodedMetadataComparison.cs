@@ -17,6 +17,8 @@ internal static class EncodedMetadataComparison
         ("standard.png", "b621dfa3adc6f573c61a2a32c203d56fc7c8f23d5e4e3d6779296e5706d6d6c2", "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAimlUWHRwYXJhbWV0ZXJzAAEAAAB4nHs2femzOWterJqno1CQX1RSlJhZwuWXmp5YklmWqlBQlJ9bUGKlkJRTWsQVXJJaUGylYGSqoxCcmFuQk1pkpeBaCqR0FJzd3BWKkxNzUq0UzIGyqakpVgqGFiYmZuYmJgbmxuYGlqamhmaGIJ2ZVUBFFhUWAOCRJ91BXAbqAAAAFElEQVR4nGNMMeJiwAaYsIoOWgkAgyIAsJ2y/WAAAAAASUVORK5CYII=")
     ];
 
+    internal static byte[] FixtureBytes(string name) => Convert.FromBase64String(Fixtures.Single(f=>f.Name==name).Base64);
+
     internal static void Run()
     {
         const string info = "日本語, portrait\nNegative prompt: blur\nSteps: 25, Sampler: Euler, CFG scale: 7, Seed: 18446744073709551615, Size: 8x8";
