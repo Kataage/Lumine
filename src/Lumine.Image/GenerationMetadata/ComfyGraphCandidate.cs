@@ -1,26 +1,9 @@
 using System.Text;
 using System.Text.Json;
 
-namespace Lumine.Image.MetadataExperiment;
+using Lumine.Core.GenerationMetadata;
 
-// Research contract. Values are observed literals, not proof of executed nodes.
-internal sealed record GraphText(string NodeId, string Text);
-internal sealed record GraphModel(string NodeId, string Name, string Role);
-internal sealed record GraphLora(string NodeId, string Name, string Role, double? Strength);
-// Directly linked empty-latent declaration, NOT the final output pixel dimensions.
-internal sealed record GraphLatentSize(string NodeId,int Width,int Height);
-internal sealed record GraphStage(
-    string NodeId, string ClassType, ulong? Seed, string? AddNoise, int? Steps,
-    double? Cfg, string? Sampler, string? Scheduler, double? Denoise,
-    int? StartAtStep, int? EndAtStep, string? ReturnWithLeftoverNoise,
-    IReadOnlyList<GraphText> Positive, IReadOnlyList<GraphText> Negative,
-    IReadOnlyList<GraphModel> Models, IReadOnlyList<GraphLora> Loras,
-    IReadOnlyList<string> Issues, GraphLatentSize? DeclaredLatentSize = null);
-internal sealed record GraphOutput(string NodeId, IReadOnlyList<string> StageIds, bool Partial);
-internal sealed record GraphResult(
-    string Status, string? RawPrompt, IReadOnlyList<string> RawWorkflows,
-    IReadOnlyList<GraphStage> Stages, IReadOnlyList<GraphOutput> Outputs,
-    IReadOnlyList<string> Issues);
+namespace Lumine.Image.GenerationMetadata;
 
 internal static class ComfyGraphCandidate
 {

@@ -49,27 +49,40 @@ public static class FileSourceIdentityProbe
         ArgumentNullException.ThrowIfNull(stream);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (OperatingSystem.IsWindows())
-        {
-            if (TryReadNtfsIdentity(
-                    stream.SafeFileHandle,
-                    out var usn,
-                    out var changeTime))
-            {
-                return new FileSourceIdentity(
-                    $"{NtfsUsnPrefix}{unchecked((ulong)usn):x16}:{unchecked((ulong)changeTime):x16}",
-                    false,
-                    0);
-            }
+        return ReadFast(stream, cancellationToken)
+            ?? ReadFullHash(stream, cancellationToken);
+    }
 
-            var windowsFileId = ReadWindowsFileIdIdentity(stream);
-            if (windowsFileId is not null)
-            {
-                return windowsFileId;
-            }
+    /// <summary>
+    /// Attempts the existing handle-based identity schemes without reading file contents.
+    /// Returns null if unavailable; never falls back to a full-file hash.
+    /// The caller owns the stream; its position is not changed.
+    /// </summary>
+    public static FileSourceIdentity? ReadFast(
+        FileStream stream,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
         }
 
-        return ReadFullHash(stream, cancellationToken);
+        if (TryReadNtfsIdentity(stream.SafeFileHandle, out var usn, out var changeTime))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return new FileSourceIdentity(
+                $"{NtfsUsnPrefix}{unchecked((ulong)usn):x16}:{unchecked((ulong)changeTime):x16}",
+                false,
+                0);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = ReadWindowsFileIdIdentity(stream);
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
     }
 
     public static FileSourceIdentity Read(

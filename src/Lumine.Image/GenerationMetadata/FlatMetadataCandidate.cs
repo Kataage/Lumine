@@ -2,19 +2,9 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
-namespace Lumine.Image.MetadataExperiment;
+using Lumine.Core.GenerationMetadata;
 
-// Candidate only. "recognized" describes the supported format, not proof of actual execution.
-internal sealed record InfotextField(string Key, string Value);
-internal sealed record DeclaredLora(string Origin, string Name, IReadOnlyList<string> Arguments, string Raw);
-internal sealed record CharacterCaption(string Role, int Index, string Text, string RawJson);
-internal sealed record FlatMetadata(
-    string Format, string Status, string? Positive, string? Negative,
-    ulong? Seed, int? Steps, double? Cfg, string? Sampler, string? Scheduler,
-    string? Model, string? ModelHash, int? Width, int? Height,
-    IReadOnlyList<InfotextField> Fields, IReadOnlyList<DeclaredLora> Loras,
-    IReadOnlyList<CharacterCaption> Characters, IReadOnlyList<PngTextEntry> RawEntries,
-    IReadOnlyList<string> Issues);
+namespace Lumine.Image.GenerationMetadata;
 
 internal static class FlatMetadataCandidate
 {
