@@ -7,7 +7,7 @@ namespace Lumine.App;
 
 internal enum GenerationMetadataLoadStatus
 {
-    Cached, Stored, Busy, AssetUnavailable, SourceChanged, IdentityUnavailable, IoFailure
+    Cached, Stored, Refreshed, RefreshConflict, Busy, AssetUnavailable, SourceChanged, IdentityUnavailable, IoFailure
 }
 
 internal sealed record GenerationMetadataLoadResult(
@@ -20,7 +20,15 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     internal async Task<GenerationMetadataLoadResult> LoadAsync(
-        long libraryId, string relativePath, CancellationToken token = default)
+        long libraryId, string relativePath, CancellationToken token = default) =>
+        LoadAsync(libraryId, relativePath, false, token);
+
+    internal Task<GenerationMetadataLoadResult> RefreshAsync(
+        long libraryId, string relativePath, CancellationToken token = default) =>
+        LoadAsync(libraryId, relativePath, true, token);
+
+    private async Task<GenerationMetadataLoadResult> LoadAsync(
+        long libraryId, string relativePath, bool refresh, CancellationToken token)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
         ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
@@ -30,14 +38,14 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
         try
         {
             // Microsoft.Data.Sqlite async operations may execute synchronously. Keep work off UI.
-            return await Task.Run(() => LoadCoreAsync(libraryId, relativePath, token), token)
+            return await Task.Run(() => LoadCoreAsync(libraryId, relativePath, refresh, token), token)
                 .ConfigureAwait(false);
         }
         finally { _gate.Release(); }
     }
 
     private async Task<GenerationMetadataLoadResult> LoadCoreAsync(
-        long libraryId, string relativePath, CancellationToken token)
+        long libraryId, string relativePath, bool refresh, CancellationToken token)
     {
         var library = await repository.GetLibraryAsync(libraryId, token).ConfigureAwait(false);
         if (library is null) return Failure(GenerationMetadataLoadStatus.AssetUnavailable);
@@ -88,12 +96,12 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
         {
             if (GenerationMetadataReader.ValidateGuard(guard, stamp, token) is { } before)
                 return FromReadFailure(before);
-            var cached = await repository.GetGenerationMetadataAsync(stamp, token).ConfigureAwait(false);
-            if (cached is not null)
+            var observed = await repository.GetGenerationMetadataEntryAsync(stamp, token).ConfigureAwait(false);
+            if (!refresh && observed is not null)
             {
                 if (GenerationMetadataReader.ValidateGuard(guard, stamp, token) is { } changed)
                     return FromReadFailure(changed);
-                return new(GenerationMetadataLoadStatus.Cached, cached, 0);
+                return new(GenerationMetadataLoadStatus.Cached, observed.Document, 0);
             }
 
             var parsed = GenerationMetadataReader.ReadGuarded(guard, stamp, token);
@@ -113,15 +121,19 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
             if (GenerationMetadataReader.ValidateGuard(guard, stamp, token) is { } after)
                 return FromReadFailure(after);
             // The read-only handle remains open until the guarded SQLite transaction completes.
-            bool stored = await repository.StoreGenerationMetadataAsync(document, token).ConfigureAwait(false);
-            if (stored) return new(GenerationMetadataLoadStatus.Stored, document, parsed.MetadataBytesRead);
+            bool stored = refresh && observed is not null
+                ? await repository.RefreshGenerationMetadataAsync(document, observed.CacheRevision, token).ConfigureAwait(false)
+                : await repository.StoreGenerationMetadataAsync(document, token).ConfigureAwait(false);
+            if (stored) return new(refresh && observed is not null ? GenerationMetadataLoadStatus.Refreshed :
+                GenerationMetadataLoadStatus.Stored, document, parsed.MetadataBytesRead);
             // Another caller may have committed the identical stamp/version. Never return the
             // losing candidate if the catalog changed or the cache has a different identity.
-            cached = await repository.GetGenerationMetadataAsync(stamp, token).ConfigureAwait(false);
+            var cached = await repository.GetGenerationMetadataAsync(stamp, token).ConfigureAwait(false);
             if (GenerationMetadataReader.ValidateGuard(guard, stamp, token) is { } late)
                 return FromReadFailure(late);
             return cached is null ? Failure(GenerationMetadataLoadStatus.SourceChanged) :
-                new(GenerationMetadataLoadStatus.Cached, cached, parsed.MetadataBytesRead);
+                new(refresh ? GenerationMetadataLoadStatus.RefreshConflict : GenerationMetadataLoadStatus.Cached,
+                    cached, parsed.MetadataBytesRead);
         }
     }
 

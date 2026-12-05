@@ -11,6 +11,9 @@ namespace Lumine.Library;
 [JsonSerializable(typeof(MetadataDocument))]
 internal partial class GenerationMetadataJsonContext : JsonSerializerContext { }
 
+// Optimistic refresh token is obtained with the document in one SQLite read snapshot.
+public sealed record GenerationMetadataCacheEntry(MetadataDocument Document, long CacheRevision);
+
 public sealed partial class LibraryRepository
 {
     // Storage ceiling (including JSON escaping and repeated evidence), not a process RAM guarantee.
@@ -59,6 +62,10 @@ public sealed partial class LibraryRepository
     // Only the catalog's current technical identity is authoritative. A missing identity
     // must not be substituted by a timestamp-only match. This API never opens a source file.
     public async Task<MetadataDocument?> GetGenerationMetadataAsync(
+        SourceStamp source, CancellationToken cancellationToken = default) =>
+        (await GetGenerationMetadataEntryAsync(source, cancellationToken).ConfigureAwait(false))?.Document;
+
+    public async Task<GenerationMetadataCacheEntry?> GetGenerationMetadataEntryAsync(
         SourceStamp source, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -66,7 +73,7 @@ public sealed partial class LibraryRepository
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT g.document, g.status
+            SELECT g.document, g.status, g.cache_revision
             FROM assets AS a
             JOIN asset_technical_metadata AS t ON t.asset_id = a.id AND t.source_revision = a.source_revision
             JOIN asset_generation_metadata AS g ON g.asset_id = a.id AND g.source_revision = a.source_revision
@@ -89,7 +96,9 @@ public sealed partial class LibraryRepository
             (int)document.Status != reader.GetInt32(1))
             throw new InvalidDataException("Stored generation metadata does not match its catalog envelope.");
         cancellationToken.ThrowIfCancellationRequested();
-        return document;
+        long cacheRevision = reader.GetInt64(2);
+        if (cacheRevision <= 0) throw new InvalidDataException("Invalid generation cache revision.");
+        return new(document, cacheRevision);
     }
 
     // One atomic statement, with the source stamp checked inside the write transaction.
@@ -97,7 +106,20 @@ public sealed partial class LibraryRepository
     // A caller must treat the supplied DTO as immutable during serialization.
     // A Ready/Missing document is a negative cache; transient read errors are not documents.
     public async Task<bool> StoreGenerationMetadataAsync(
-        MetadataDocument document, CancellationToken cancellationToken = default)
+        MetadataDocument document, CancellationToken cancellationToken = default) =>
+        StoreGenerationMetadataCoreAsync(document, null, cancellationToken);
+
+    // Refresh only the exact row observed before parsing. No delete-first invalidation,
+    // no overwrite by an older request, and no insert if the observed cache disappeared.
+    public Task<bool> RefreshGenerationMetadataAsync(MetadataDocument document, long expectedCacheRevision,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(expectedCacheRevision);
+        return StoreGenerationMetadataCoreAsync(document, expectedCacheRevision, cancellationToken);
+    }
+
+    private async Task<bool> StoreGenerationMetadataCoreAsync(MetadataDocument document,
+        long? expectedCacheRevision, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(document);
         cancellationToken.ThrowIfCancellationRequested();
@@ -114,31 +136,52 @@ public sealed partial class LibraryRepository
         command.CommandText = """
             INSERT INTO asset_generation_metadata(
                 asset_id, source_revision, source_size, source_modified_utc_ticks, source_identity,
-                contract_version, parser_version, status, document, parsed_at_utc_ticks)
+                contract_version, parser_version, status, cache_revision, document, parsed_at_utc_ticks)
             SELECT a.id, a.source_revision, a.file_size, a.modified_at_utc_ticks, t.source_identity,
-                $contract, $parser, $status, $document, $parsed
+                $contract, $parser, $status, 1, $document, $parsed
             FROM assets AS a
             JOIN asset_technical_metadata AS t ON t.asset_id = a.id AND t.source_revision = a.source_revision
             WHERE a.library_id = $library AND a.id = $asset AND a.source_revision = $revision
               AND a.file_size = $size AND a.modified_at_utc_ticks = $modified
               AND t.source_identity = $identity
+              AND ($expected_cache IS NULL OR EXISTS (
+                  SELECT 1 FROM asset_generation_metadata AS g
+                  WHERE g.asset_id = a.id AND g.source_revision = a.source_revision
+                    AND g.source_size = $size AND g.source_modified_utc_ticks = $modified
+                    AND g.source_identity = $identity AND g.contract_version = $contract
+                    AND g.parser_version = $parser AND g.cache_revision = $expected_cache))
             ON CONFLICT(asset_id) DO UPDATE SET
                 source_revision = excluded.source_revision, source_size = excluded.source_size,
                 source_modified_utc_ticks = excluded.source_modified_utc_ticks,
                 source_identity = excluded.source_identity, contract_version = excluded.contract_version,
                 parser_version = excluded.parser_version, status = excluded.status,
+                cache_revision = asset_generation_metadata.cache_revision + 1,
                 document = excluded.document, parsed_at_utc_ticks = excluded.parsed_at_utc_ticks
-            WHERE asset_generation_metadata.source_revision < excluded.source_revision
-               OR (asset_generation_metadata.source_revision = excluded.source_revision
-                   AND asset_generation_metadata.source_size = excluded.source_size
-                   AND asset_generation_metadata.source_modified_utc_ticks = excluded.source_modified_utc_ticks
-                   AND asset_generation_metadata.source_identity = excluded.source_identity
-                   AND asset_generation_metadata.contract_version <= excluded.contract_version
-                   AND asset_generation_metadata.parser_version <= excluded.parser_version
-                   AND (asset_generation_metadata.contract_version < excluded.contract_version
-                        OR asset_generation_metadata.parser_version < excluded.parser_version));
+            WHERE asset_generation_metadata.cache_revision < 9223372036854775807
+              AND (
+                ($expected_cache IS NULL AND (
+                  asset_generation_metadata.source_revision < excluded.source_revision
+                  OR (asset_generation_metadata.source_revision = excluded.source_revision
+                    AND asset_generation_metadata.source_size = excluded.source_size
+                    AND asset_generation_metadata.source_modified_utc_ticks = excluded.source_modified_utc_ticks
+                    AND asset_generation_metadata.source_identity = excluded.source_identity
+                    AND asset_generation_metadata.contract_version <= excluded.contract_version
+                    AND asset_generation_metadata.parser_version <= excluded.parser_version
+                    AND (asset_generation_metadata.contract_version < excluded.contract_version
+                         OR asset_generation_metadata.parser_version < excluded.parser_version))
+                ))
+                OR ($expected_cache IS NOT NULL
+                    AND asset_generation_metadata.cache_revision = $expected_cache
+                    AND asset_generation_metadata.source_revision = excluded.source_revision
+                    AND asset_generation_metadata.source_size = excluded.source_size
+                    AND asset_generation_metadata.source_modified_utc_ticks = excluded.source_modified_utc_ticks
+                    AND asset_generation_metadata.source_identity = excluded.source_identity
+                    AND asset_generation_metadata.contract_version = excluded.contract_version
+                    AND asset_generation_metadata.parser_version = excluded.parser_version)
+              );
             """;
         BindGenerationStamp(command, document.Source);
+        command.Parameters.AddWithValue("$expected_cache", (object?)expectedCacheRevision ?? DBNull.Value);
         command.Parameters.AddWithValue("$status", (int)document.Status);
         command.Parameters.Add("$document", SqliteType.Blob).Value = payload;
         command.Parameters.AddWithValue("$parsed", DateTimeOffset.UtcNow.UtcDateTime.Ticks);

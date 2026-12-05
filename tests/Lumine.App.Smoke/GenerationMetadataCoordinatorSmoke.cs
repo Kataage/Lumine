@@ -45,6 +45,10 @@ internal static class GenerationMetadataCoordinatorSmoke
             var cached = await service.LoadAsync(library.Id, "recognized.png");
             Require(cached.Status == GenerationMetadataLoadStatus.Cached && cached.MetadataBytesRead == 0 &&
                 cached.Document?.RawText.Single().Text.Contains("日本語", StringComparison.Ordinal) == true, "cached without extraction");
+            var refreshed = await service.RefreshAsync(library.Id, "recognized.png");
+            Require(refreshed.Status == GenerationMetadataLoadStatus.Refreshed && refreshed.MetadataBytesRead > 0 &&
+                refreshed.Document?.Stages.Single().SeedDecimal == "18446744073709551615", "explicit refresh re-extracts");
+            Require((await service.LoadAsync(library.Id, "recognized.png")).MetadataBytesRead == 0, "reuse refreshed cache");
             Require(File.ReadAllBytes(Path.Combine(root, "recognized.png")).SequenceEqual(png), "original unchanged");
 
             await IndexAsync("invalid.png", png[..20]);
@@ -52,6 +56,8 @@ internal static class GenerationMetadataCoordinatorSmoke
             Require(invalid.Status == GenerationMetadataLoadStatus.Stored && invalid.Document?.Status == MetadataStatus.Invalid,
                 "deterministic invalid cached");
             Require((await service.LoadAsync(library.Id, "invalid.png")).Status == GenerationMetadataLoadStatus.Cached, "invalid cache reuse");
+            var refreshedInvalid = await service.RefreshAsync(library.Id, "invalid.png");
+            Require(refreshedInvalid.Status == GenerationMetadataLoadStatus.Refreshed && refreshedInvalid.Document?.Status == MetadataStatus.Invalid, "explicit negative refresh");
             await IndexAsync("unsupported.png", [1,2,3,4]);
             Require((await service.LoadAsync(library.Id, "unsupported.png")).Document?.Status == MetadataStatus.Unsupported,
                 "unsupported distinct from missing");
@@ -61,13 +67,14 @@ internal static class GenerationMetadataCoordinatorSmoke
             File.AppendAllText(source, "changed");
             var changed = await service.LoadAsync(library.Id, "recognized.png");
             Require(changed.Status == GenerationMetadataLoadStatus.SourceChanged && changed.Document is null, "changed physical source invalidates cache");
+            Require((await service.RefreshAsync(library.Id, "recognized.png")).Status == GenerationMetadataLoadStatus.SourceChanged, "refresh rejects changed physical source");
             File.Delete(source);
             Require((await service.LoadAsync(library.Id, "recognized.png")).Status == GenerationMetadataLoadStatus.SourceChanged, "missing source not negative cached");
             using var cancel = new CancellationTokenSource();
             cancel.Cancel();
             try { await service.LoadAsync(library.Id, "invalid.png", cancel.Token); throw new InvalidOperationException("cancel lost"); }
             catch (OperationCanceledException) { }
-            Console.WriteLine("[metadata-821-coordinator] real source, guarded commit, cache and negative outcomes passed");
+            Console.WriteLine("[metadata-821-coordinator] real source, guarded commit, cache, explicit refresh and negative outcomes passed");
         }
         finally
         {

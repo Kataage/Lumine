@@ -586,6 +586,7 @@ public sealed class LibraryDatabase
                 contract_version INTEGER NOT NULL CHECK(contract_version > 0),
                 parser_version INTEGER NOT NULL CHECK(parser_version > 0),
                 status INTEGER NOT NULL CHECK(status BETWEEN 0 AND 5),
+                cache_revision INTEGER NOT NULL CHECK(cache_revision > 0),
                 document BLOB NOT NULL CHECK(typeof(document) = 'blob' AND length(document) BETWEEN 1 AND 67108864),
                 parsed_at_utc_ticks INTEGER NOT NULL,
                 FOREIGN KEY(asset_id) REFERENCES assets(id) ON DELETE CASCADE

@@ -46,12 +46,51 @@ internal static class GenerationMetadataPersistenceSmoke
             read.Stages.Single().SeedDecimal == "18446744073709551615" &&
             read.Stages.Single().Prompts[0].Text == "日本語" &&
             read.Stages.Single().Loras.Single().Name == "style", "ordered raw + typed roundtrip");
+        // Two independent requests observe the same cache revision. Only one can replace it.
+        var observed = await repo.GetGenerationMetadataEntryAsync(stamp) ?? throw new InvalidOperationException();
+        Require(observed.CacheRevision == 1, "initial cache revision");
+        var refreshed = doc with { Issues = ["refresh winner"] };
+        Require(await repo.RefreshGenerationMetadataAsync(refreshed, observed.CacheRevision), "refresh commits");
+        Require(!await repo.RefreshGenerationMetadataAsync(doc, observed.CacheRevision), "late refresh rejected");
+        var winner = await repo.GetGenerationMetadataEntryAsync(stamp) ?? throw new InvalidOperationException();
+        Require(winner.CacheRevision == 2 && winner.Document.Issues.SequenceEqual(new[]{"refresh winner"}), "winner preserved");
+        // SQLite abort during update must leave the entire previous document and token intact.
+        await using (var connection = await db.OpenConnectionAsync(CancellationToken.None))
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TRIGGER reject_generation_refresh BEFORE UPDATE ON asset_generation_metadata
+                BEGIN SELECT RAISE(ABORT, 'injected refresh failure'); END;
+                """;
+            await command.ExecuteNonQueryAsync();
+        }
+        try
+        {
+            await repo.RefreshGenerationMetadataAsync(doc, winner.CacheRevision);
+            throw new InvalidOperationException("injected SQL failure was not propagated");
+        }
+        catch (SqliteException) { }
+        await using (var connection = await db.OpenConnectionAsync(CancellationToken.None))
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = "DROP TRIGGER reject_generation_refresh;";
+            await command.ExecuteNonQueryAsync();
+        }
+        var retained = await repo.GetGenerationMetadataEntryAsync(stamp);
+        Require(retained?.CacheRevision == 2 && retained.Document.Issues.SequenceEqual(new[]{"refresh winner"}), "rollback retains prior row");
         using (var cts = new CancellationTokenSource())
         {
             cts.Cancel();
-            try { await repo.StoreGenerationMetadataAsync(doc, cts.Token); throw new InvalidOperationException("cancel lost"); }
+            try { await repo.RefreshGenerationMetadataAsync(doc, winner.CacheRevision, cts.Token); throw new InvalidOperationException("cancel lost"); }
             catch (OperationCanceledException) { }
         }
+        Require((await repo.GetGenerationMetadataEntryAsync(stamp))?.CacheRevision == 2, "cancel retains prior row");
+        // Simultaneous writers with identical observed token, independent connections.
+        var concurrent = await Task.WhenAll(
+            Task.Run(() => repo.RefreshGenerationMetadataAsync(doc with { Issues = ["A"] }, 2)),
+            Task.Run(() => repo.RefreshGenerationMetadataAsync(doc with { Issues = ["B"] }, 2)));
+        Require(concurrent.Count(x => x) == 1, "exactly one concurrent refresh");
+        Require((await repo.GetGenerationMetadataEntryAsync(stamp))?.CacheRevision == 3, "concurrent cache revision increments once");
         try { await repo.StoreGenerationMetadataAsync(doc with { ParserVersion = 2 }); throw new InvalidOperationException("version accepted"); }
         catch (InvalidDataException) { }
         try { await repo.StoreGenerationMetadataAsync(doc with { Stages = [stage with { SeedDecimal = "018" }] }); throw new InvalidOperationException("noncanonical seed accepted"); }
@@ -64,7 +103,8 @@ internal static class GenerationMetadataPersistenceSmoke
         await repo.UpsertAssetsAsync(library.Id, [new AssetUpsert(relative, 129, modified.AddSeconds(1))]);
         var newer = await repo.GetAssetAsync(library.Id, relative) ?? throw new InvalidOperationException();
         Require(newer.SourceRevision > stamp.Revision, "source revision changed");
-        Require(await repo.GetGenerationMetadataAsync(stamp) is null && !await repo.StoreGenerationMetadataAsync(doc), "old revision hidden and rejected");
+        Require(await repo.GetGenerationMetadataAsync(stamp) is null && !await repo.StoreGenerationMetadataAsync(doc) &&
+            !await repo.RefreshGenerationMetadataAsync(doc, 3), "old revision hidden and rejected");
         var current = stamp with { Revision = newer.SourceRevision, Size = newer.FileSize, ModifiedUtcTicks = newer.ModifiedAtUtc.UtcDateTime.Ticks };
         Require(await repo.UpdateTechnicalMetadataAsync(library.Id, newer.Id, newer.SourceRevision, newer.FileSize,
             current.ModifiedUtcTicks, new AssetTechnicalMetadata(512, 768, 512, 768, true, "png", identity)), "new catalog stamp");
@@ -72,7 +112,8 @@ internal static class GenerationMetadataPersistenceSmoke
         Require(await repo.StoreGenerationMetadataAsync(missing), "new revision negative cache");
         Require((await repo.GetGenerationMetadataAsync(current))?.Status == MetadataStatus.Missing, "missing distinguished from unprobed");
         Require(await repo.RemoveAssetAsync(library.Id, relative), "delete");
-        Require(await repo.GetGenerationMetadataAsync(current) is null && !await repo.StoreGenerationMetadataAsync(missing), "deleted result rejected");
+        Require(await repo.GetGenerationMetadataAsync(current) is null && !await repo.StoreGenerationMetadataAsync(missing) &&
+            !await repo.RefreshGenerationMetadataAsync(missing, 4), "deleted result rejected");
         await using (var connection = await reopened.OpenConnectionAsync(CancellationToken.None))
         {
             await using var command = connection.CreateCommand();
@@ -94,6 +135,6 @@ internal static class GenerationMetadataPersistenceSmoke
             command.CommandText = "SELECT COUNT(*) FROM asset_generation_metadata";
             Require(Convert.ToInt64(await command.ExecuteScalarAsync()) == 0, "v10 migration adds empty cache");
         }
-        Console.WriteLine("[metadata-821-persistence] guarded storage, negative cache, revision, restart and migration passed");
+        Console.WriteLine("[metadata-821-persistence] guarded storage, refresh CAS, concurrent winner, rollback, negative cache, revision, restart and migration passed");
     }
 }
