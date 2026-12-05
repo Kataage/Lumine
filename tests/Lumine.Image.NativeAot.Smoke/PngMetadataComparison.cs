@@ -1,0 +1,223 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO.Compression;
+using System.Text;
+using NetVips;
+
+namespace Lumine.Image.MetadataExperiment;
+
+internal static class PngMetadataComparison
+{
+    private sealed record Fixture(string Name, byte[] Png, (string Key, string Text)[] Expected, bool Invalid = false);
+
+    internal static void Run(string root)
+    {
+        var directory = Path.Combine(root, "generation-metadata-experiment");
+        Directory.CreateDirectory(directory);
+        const string graph = "{\"4\":{\"class_type\":\"KSampler\",\"inputs\":{\"seed\":18446744073709551615}}}";
+        const string workflow = "{\"nodes\":[{\"id\":4}]}";
+        const string parameters = "portrait\nNegative prompt: blur\nSteps: 25, Sampler: Euler, CFG scale: 7, Seed: 18446744073709551615, Model: example";
+        const string novel = "{\"prompt\":\"portrait\",\"seed\":42}";
+        const string jp = "日本語タグ";
+        var comfy = Text("prompt", graph);
+        var work = Text("workflow", workflow);
+        var forge = Text("parameters", parameters);
+        var n = Text("Comment", novel);
+        var latin = Text("Comment", "café");
+        var z = ZipText("Comment", "compressed café");
+        var intl = International("Description", jp, false);
+        var intlZip = International("Description", jp, true);
+        var dup1 = Text("Comment", "first");
+        var dup2 = Text("Comment", "second");
+        var badCrc = (byte[])comfy.Clone();
+        badCrc[^1] ^= 1;
+        var badLength = (byte[])comfy.Clone();
+        BinaryPrimitives.WriteUInt32BigEndian(badLength, uint.MaxValue);
+        var badZip = Chunk("zTXt", Join(Encoding.Latin1.GetBytes("Comment\0"), [0, 1, 2, 3]));
+        var badUtf8 = Chunk("iTXt", Join(Encoding.ASCII.GetBytes("Description\0"), [0, 0, 0, 0, 0xff]));
+        var bomb = ZipText("Comment", new string('A', BoundedPngTextReader.MaxDecodedText + 1));
+        var max = ZipText("Comment", new string('B', BoundedPngTextReader.MaxDecodedText));
+        var largePixels = Pixels(1024, 1024);
+        var smallPixels = Pixels(1, 1);
+        Fixture[] fixtures =
+        [
+            new("comfy_pre", Png(smallPixels, [comfy, work], []), [("prompt", graph), ("workflow", workflow)]),
+            new("comfy_post", Png(smallPixels, [], [comfy, work]), [("prompt", graph), ("workflow", workflow)]),
+            new("forge", Png(smallPixels, [forge], []), [("parameters", parameters)]),
+            new("novelai", Png(smallPixels, [Text("Software","NovelAI"), n], []), [("Software","NovelAI"), ("Comment", novel)]),
+            new("latin1", Png(smallPixels, [latin], []), [("Comment","café")]),
+            new("ztxt", Png(smallPixels, [z], []), [("Comment","compressed café")]),
+            new("itxt", Png(smallPixels, [intl], []), [("Description",jp)]),
+            new("itxt_compressed", Png(smallPixels, [intlZip], []), [("Description",jp)]),
+            new("duplicate", Png(smallPixels, [dup1], [dup2]), [("Comment","first"), ("Comment","second")]),
+            new("none", Png(smallPixels, [], []), []),
+            new("large_pre", Png(largePixels, [comfy,work], [], 1024,1024), [("prompt",graph),("workflow",workflow)]),
+            new("large_post", Png(largePixels, [], [comfy,work], 1024,1024), [("prompt",graph),("workflow",workflow)]),
+            new("bad_crc", Png(smallPixels,[badCrc],[]), [],true),
+            new("bad_length", Png(smallPixels,[badLength],[]), [],true),
+            new("bad_zlib", Png(smallPixels,[badZip],[]), [],true),
+            new("bad_utf8", Png(smallPixels,[badUtf8],[]), [],true),
+            new("expanded_limit", Png(smallPixels,[bomb],[]), [],true),
+            new("aggregate_limit", Png(smallPixels,[max,max,max,max,max],[]), [],true),
+            new("invalid_keyword", Png(smallPixels,[Text(" bad","x")],[]), [],true),
+            new("encoded_limit", Png(smallPixels,[Text("Comment", new string('x', BoundedPngTextReader.MaxEncodedChunk))],[]), [],true),
+            new("invalid_itxt_flag", Png(smallPixels,[Chunk("iTXt",Join(Encoding.ASCII.GetBytes("Description\0"),[2,0,0,0]))],[]), [],true),
+            new("truncated", Png(smallPixels,[comfy],[])[..^3], [],true)
+        ];
+
+        Require(BoundedPngTextReader.Crc("IEND"u8, []) == 0xae426082u, "Known IEND CRC");
+        int passed = 0;
+        foreach (var fixture in fixtures)
+        {
+            using var input = new MemoryStream(fixture.Png, writable:false);
+            if (fixture.Invalid)
+            {
+                try { _ = BoundedPngTextReader.Read(input); }
+                catch (InvalidDataException) { passed++; continue; }
+                throw new InvalidOperationException("Unexpected valid fixture: " + fixture.Name);
+            }
+            var actual = BoundedPngTextReader.Read(input);
+            Require(actual.Entries.Select(e => (e.Keyword,e.Text)).SequenceEqual(fixture.Expected), fixture.Name + " exact ordered text");
+            if (fixture.Name.EndsWith("_post", StringComparison.Ordinal))
+                Require(actual.Entries.All(e => e.AfterImageData), fixture.Name + " placement");
+            if (fixture.Name.StartsWith("large_", StringComparison.Ordinal))
+                Require(actual.BytesRead < 4096, fixture.Name + " skipped pixel payload");
+            if (fixture.Name.StartsWith("itxt", StringComparison.Ordinal))
+                Require(actual.Entries.Single().Language == "ja" && actual.Entries.Single().TranslatedKeyword == "説明", fixture.Name + " language/translation");
+            passed++;
+            string path = Path.Combine(directory, fixture.Name + ".png");
+            File.WriteAllBytes(path, fixture.Png);
+            // Only valid synthetic files are passed to the native candidate.
+            var native = NativeText(path);
+            int matched = MatchCount(fixture.Expected, native);
+            Console.WriteLine(FormattableString.Invariant(
+                $"[metadata-818] fixture={fixture.Name} length={fixture.Png.Length} managed_read={actual.BytesRead} expected={fixture.Expected.Length} native_entries={native.Count} native_exact_matches={matched}"));
+            if (fixture.Name is "large_pre" or "large_post" or "comfy_pre")
+            {
+                Measure("managed", fixture.Name, () =>
+                {
+                    using var file = File.OpenRead(path);
+                    _ = BoundedPngTextReader.Read(file);
+                });
+                Measure("netvips-header", fixture.Name, () => { _ = NativeText(path); });
+            }
+        }
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        using var sample = new MemoryStream(fixtures[0].Png, writable:false);
+        try
+        {
+            _ = BoundedPngTextReader.Read(sample, cancelled.Token);
+            throw new InvalidOperationException("Cancelled input was read.");
+        }
+        catch (OperationCanceledException) { passed++; }
+        Console.WriteLine($"[metadata-818] managed-golden={passed}/{fixtures.Length+1}; NativeAOT candidate experiment (no adoption or speed threshold)");
+    }
+
+    private static List<(string Key, string Text)> NativeText(string path)
+    {
+        var result = new List<(string, string)>();
+        using var image = NetVips.Image.NewFromFile(path, access: Enums.Access.Sequential, failOn: Enums.FailOn.Error);
+        const string prefix = "png-comment-";
+        foreach (string field in image.GetFields())
+        {
+            if (!field.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            int split = field.IndexOf('-', prefix.Length);
+            if (split < 0) continue;
+            if (image.Get(field) is string value)
+                result.Add((field[(split+1)..], value));
+        }
+        return result;
+    }
+
+    private static int MatchCount((string Key, string Text)[] expected, List<(string Key, string Text)> found)
+    {
+        var remaining = new List<(string Key, string Text)>(found);
+        int matches = 0;
+        foreach (var e in expected)
+            if (remaining.Remove(e)) matches++;
+        return matches;
+    }
+
+    private static void Measure(string method, string fixture, Action run)
+    {
+        run(); // warm-up; cache state is explicitly warm, not cold disk.
+        var samples = new double[12];
+        var allocations = new long[samples.Length];
+        for (int i = 0; i < samples.Length; i++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            long start = Stopwatch.GetTimestamp();
+            run();
+            samples[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            allocations[i] = GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+        Array.Sort(samples);
+        Array.Sort(allocations);
+        Console.WriteLine(FormattableString.Invariant(
+            $"[metadata-818] benchmark={method} fixture={fixture} n={samples.Length} warm_median_ms={(samples[5]+samples[6])/2:F5} max_ms={samples[^1]:F5} median_managed_alloc_bytes={(allocations[5]+allocations[6])/2}"));
+    }
+
+    private static void Require(bool ok, string message)
+    {
+        if (!ok) throw new InvalidOperationException("Metadata #818: " + message);
+    }
+
+    private static byte[] Pixels(int width, int height)
+    {
+        // RGB rows with filter=0, deterministic synthetic values, no third-party content.
+        byte[] bytes = new byte[checked(height*(width*3+1))];
+        var random = new Random(818);
+        random.NextBytes(bytes);
+        for (int y=0;y<height;y++) bytes[y*(width*3+1)] = 0;
+        return Compress(bytes, CompressionLevel.NoCompression);
+    }
+
+    private static byte[] Png(byte[] pixels, byte[][] pre, byte[][] post, int width=1,int height=1)
+    {
+        byte[] header = new byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(0,4),width);
+        BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4,4),height);
+        header[8]=8; header[9]=2;
+        using var output = new MemoryStream();
+        output.Write(new byte[] {137,80,78,71,13,10,26,10});
+        output.Write(Chunk("IHDR",header));
+        foreach (var p in pre) output.Write(p);
+        output.Write(Chunk("IDAT",pixels));
+        foreach (var p in post) output.Write(p);
+        output.Write(Chunk("IEND",[]));
+        return output.ToArray();
+    }
+
+    private static byte[] Chunk(string name, byte[] bytes)
+    {
+        byte[] output = new byte[bytes.Length+12];
+        BinaryPrimitives.WriteInt32BigEndian(output,bytes.Length);
+        Encoding.ASCII.GetBytes(name).CopyTo(output,4);
+        bytes.CopyTo(output,8);
+        BinaryPrimitives.WriteUInt32BigEndian(output.AsSpan(bytes.Length+8,4),
+            BoundedPngTextReader.Crc(output.AsSpan(4,4),bytes));
+        return output;
+    }
+
+    private static byte[] Text(string keyword,string value) =>
+        Chunk("tEXt",Encoding.Latin1.GetBytes(keyword+"\0"+value));
+    private static byte[] ZipText(string keyword,string value) =>
+        Chunk("zTXt",Join(Encoding.Latin1.GetBytes(keyword+"\0"),[0],Compress(Encoding.Latin1.GetBytes(value))));
+    private static byte[] International(string keyword,string value,bool compressed) =>
+        Chunk("iTXt",Join(Encoding.ASCII.GetBytes(keyword+"\0"),[compressed?(byte)1:(byte)0,0],
+            Encoding.UTF8.GetBytes("ja\0説明\0"),compressed?Compress(Encoding.UTF8.GetBytes(value)):Encoding.UTF8.GetBytes(value)));
+    private static byte[] Compress(byte[] input,CompressionLevel level=CompressionLevel.Optimal)
+    {
+        using var stream = new MemoryStream();
+        using (var z = new ZLibStream(stream,level,leaveOpen:true)) z.Write(input);
+        return stream.ToArray();
+    }
+    private static byte[] Join(params byte[][] arrays)
+    {
+        using var output = new MemoryStream();
+        foreach (var bytes in arrays) output.Write(bytes);
+        return output.ToArray();
+    }
+}

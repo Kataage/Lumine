@@ -500,6 +500,8 @@ try
             "NativeAOT BMP thumbnail fallback failed.");
     }
 
+    Lumine.Image.MetadataExperiment.PngMetadataComparison.Run(root);
+
     Console.WriteLine(
         "NativeAOT Image smoke passed.");
 }
