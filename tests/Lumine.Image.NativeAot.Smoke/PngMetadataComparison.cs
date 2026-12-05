@@ -70,7 +70,7 @@ internal static class PngMetadataComparison
             new("zlib_no_trailer", Png(smallPixels,[Z(noTrailer)],[]), [],true),
             new("zlib_wrong_adler", Png(smallPixels,[Z(badAdler)],[]), [],true),
             new("itxt_trailing_same_adler", Png(smallPixels,[I(sameTrailer)],[]), [],true),
-            new("zlib_empty", Png(smallPixels,[Z(Compress([]))],[]), [("Comment","")]),
+            new("zlib_empty", Png(smallPixels,[Z([0x78,0x9c,0x03,0x00,0x00,0x00,0x00,0x01])],[]), [("Comment","")]),
             new("zlib_stored", Png(smallPixels,[Z(Compress(Encoding.ASCII.GetBytes("framing"),CompressionLevel.NoCompression))],[]), [("Comment","framing")]),
             new("bad_utf8", Png(smallPixels,[badUtf8],[]), [],true),
             new("expanded_limit", Png(smallPixels,[bomb],[]), [],true),
@@ -127,8 +127,8 @@ internal static class PngMetadataComparison
         }
         Console.WriteLine("[metadata-818-zlib] truncated prefix rejection count="+validMember.Length);
         // A moderately incompressible ASCII string exposes strict-feeder CPU overhead.
-        // Compare equivalent decompression/Adler validation with and without exact framing;
-        // measurement is warm in-memory, not disk or native allocation.
+        // Report full strict extraction and buffered inflate-only diagnostics separately;
+        // unlike operations, warm in-memory, not disk or native allocation.
         var random=new Random(8187);
         var chars=new char[256*1024];
         for(int i=0;i<chars.Length;i++)chars[i]=(char)random.Next(32,127);
