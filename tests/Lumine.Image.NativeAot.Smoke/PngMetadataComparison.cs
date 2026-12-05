@@ -48,6 +48,33 @@ internal static class PngMetadataComparison
         var max = ZipText("Comment", new string('B', BoundedPngTextReader.MaxDecodedText));
         var largePixels = Pixels(1024, 1024);
         var smallPixels = Pixels(1, 1);
+        // Public A1111 metadata only, original tEXt payload rewrapped in synthetic pixels.
+        // sd-parsers pinned blob b394ebebaab7f2ce4a9c75be390e4ea19234d783.
+        const string a1111="photo of a duck\nNegative prompt: monochrome\nSteps: 15, Sampler: UniPC, CFG scale: 5, Seed: 235284042, Size: 512x400, Model hash: c0d1994c73, Model: realistic_realisticVisionV20_v20";
+        byte[] publishedChunk=Text("parameters",a1111);
+        Require(BinaryPrimitives.ReadUInt32BigEndian(publishedChunk.AsSpan(publishedChunk.Length-4))==0xda506a2cu,"published A1111 original metadata CRC");
+        using(var published=new MemoryStream(Png(smallPixels,[publishedChunk],[]),writable:false))
+        {
+            var entries=BoundedPngTextReader.Read(published).Entries;
+            var parsed=FlatMetadataCandidate.Parse(entries);
+            Require(parsed.Status=="recognized" && parsed.Format=="a1111-compatible" &&
+                parsed.Positive=="photo of a duck" && parsed.Negative=="monochrome" &&
+                parsed.Seed==235284042UL && parsed.Steps==15 && parsed.Cfg==5 &&
+                parsed.Sampler=="UniPC" && parsed.Scheduler is null && parsed.Width==512 && parsed.Height==400 &&
+                parsed.ModelHash=="c0d1994c73" && parsed.Model=="realistic_realisticVisionV20_v20",
+                "published A1111 observed settings without default scheduler");
+            var document=UnifiedMetadataCandidate.Build(new SourceStamp(1,1,1,published.Length,0,null),"png",entries);
+            Require(document.Status==MetadataStatus.Recognized && document.Stages.Single().Scope==ProjectionScope.DeclaredFlat &&
+                document.RawText.Single().Text==a1111,"published A1111 unified raw");
+        }
+        // Literal legacy A1111 test from #206.
+        const string oldInfo="masterpiece, 1girl, <lora:character:0.65>\nNegative prompt: lowres, bad anatomy\nSteps: 30, Sampler: Euler a, Schedule type: Normal, CFG scale: 7, Seed: 42, Size: 768x1024, Model: animeXL";
+        var oldFlat=FlatMetadataCandidate.Parse([new("parameters",oldInfo,"EXIF",0,false,"","")]);
+        Require(oldFlat.Status=="recognized" && oldFlat.Positive=="masterpiece, 1girl, <lora:character:0.65>" &&
+            oldFlat.Negative=="lowres, bad anatomy" && oldFlat.Seed==42UL && oldFlat.Steps==30 &&
+            oldFlat.Width==768 && oldFlat.Height==1024 && oldFlat.Model=="animeXL" &&
+            oldFlat.Loras.Single().Name=="character" && oldFlat.Loras.Single().Arguments.SequenceEqual(["0.65"]),"legacy A1111 literals");
+        Console.WriteLine("[metadata-818-legacy] published A1111 and old #206 flat regression passed");
         Fixture[] fixtures =
         [
             new("comfy_pre", Png(smallPixels, [comfy, work], []), [("prompt", graph), ("workflow", workflow)]),

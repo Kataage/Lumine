@@ -41,6 +41,36 @@ internal static class ComfyGraphComparison
             s.Loras.Any(l=>l.Name=="b/style.safetensors" && l.Strength==0) &&
             s.Loras.All(l=>l.Role!="negative_clip"), "LoRA path, role, zero and distinct names");
         Require(r.Outputs.Single().StageIds.SequenceEqual(["s"]), "save path");
+        Require(s.DeclaredLatentSize==new GraphLatentSize("latent",512,768),"direct latent dimensions, not final output size");
+        var dynamicSize=Parse(Graph.Replace("\"width\":512","\"width\":[\"unused\",0]",StringComparison.Ordinal));
+        Require(dynamicSize.Status=="partial" && dynamicSize.Stages.Single().DeclaredLatentSize is null,"dynamic size not guessed");
+        var disconnectedSize=Parse(Graph.Replace("\"latent_image\":[\"latent\",0]","\"latent_image\":[\"missing\",0]",StringComparison.Ordinal));
+        Require(disconnectedSize.Status=="partial" && disconnectedSize.Stages.Single().DeclaredLatentSize is null,"disconnected size not guessed");
+        // Original #206 parser_test.go's semantic fixture, including its intentionally
+        // incomplete links. Preserve raw and observed literals but never guess a checkpoint.
+        const string legacy = """
+        {"1":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":"myIllustriousXL.safetensors"}},
+        "2":{"class_type":"CLIPTextEncode","inputs":{"text":"1girl, white hair, <lora:style:0.8>"}},
+        "3":{"class_type":"CLIPTextEncode","inputs":{"text":"lowres, watermark"}},
+        "4":{"class_type":"EmptyLatentImage","inputs":{"width":1024,"height":1536}},
+        "5":{"class_type":"LoraLoader","inputs":{"lora_name":"style.safetensors","strength_model":0.75,"trigger_words":"style_trigger, dramatic_light"}},
+        "6":{"class_type":"KSampler","inputs":{"seed":123456789012345,"steps":28,"cfg":5.5,"sampler_name":"dpmpp_2m","scheduler":"karras","positive":["2",0],"negative":["3",0],"latent_image":["4",0],"model":["5",0]}}}
+        """;
+        var old=Parse(legacy);var oldStage=old.Stages.Single();
+        Require(old.Status=="partial" && old.RawPrompt==legacy && old.Outputs.Count==0,"legacy partial/no output");
+        Require(oldStage.Seed==123456789012345UL && oldStage.Steps==28 && oldStage.Cfg==5.5 &&
+            oldStage.Sampler=="dpmpp_2m" && oldStage.Scheduler=="karras","legacy numeric literals");
+        Require(oldStage.Positive.Single().Text=="1girl, white hair, <lora:style:0.8>" &&
+            oldStage.Negative.Single().Text=="lowres, watermark","legacy polarity");
+        Require(oldStage.Models.Count==0 && oldStage.Loras.Single().Name=="style.safetensors" &&
+            oldStage.Loras.Single().Strength==0.75 && oldStage.DeclaredLatentSize==new GraphLatentSize("4",1024,1536),
+            "legacy connected declarations only");
+        var legacyDocument=UnifiedMetadataCandidate.Build(new SourceStamp(1,1,1,legacy.Length,0,null),"png",[Entry("prompt",legacy)]);
+        Require(legacyDocument.Stages.Single().Scope==ProjectionScope.Unassociated &&
+            legacyDocument.Stages.Single().Width is null && legacyDocument.Stages.Single().Height is null &&
+            legacyDocument.RawText.Single().Text.Contains("style_trigger, dramatic_light",StringComparison.Ordinal),
+            "legacy raw trigger evidence, no guessed output dimensions");
+        Console.WriteLine("[metadata-818-legacy] old #206 Comfy graph compatibility and conservative partial passed");
 
         var advanced = """
         ,"s2":{"class_type":"KSamplerAdvanced","inputs":{"model":["ck",0],"positive":["p2",0],"negative":["n",0],"latent_image":["s",0],"noise_seed":42,"add_noise":"disable","steps":30,"cfg":5,"sampler_name":"euler","scheduler":"normal","start_at_step":10,"end_at_step":30,"return_with_leftover_noise":"disable"}}

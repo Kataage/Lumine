@@ -7,13 +7,15 @@ namespace Lumine.Image.MetadataExperiment;
 internal sealed record GraphText(string NodeId, string Text);
 internal sealed record GraphModel(string NodeId, string Name, string Role);
 internal sealed record GraphLora(string NodeId, string Name, string Role, double? Strength);
+// Directly linked empty-latent declaration, NOT the final output pixel dimensions.
+internal sealed record GraphLatentSize(string NodeId,int Width,int Height);
 internal sealed record GraphStage(
     string NodeId, string ClassType, ulong? Seed, string? AddNoise, int? Steps,
     double? Cfg, string? Sampler, string? Scheduler, double? Denoise,
     int? StartAtStep, int? EndAtStep, string? ReturnWithLeftoverNoise,
     IReadOnlyList<GraphText> Positive, IReadOnlyList<GraphText> Negative,
     IReadOnlyList<GraphModel> Models, IReadOnlyList<GraphLora> Loras,
-    IReadOnlyList<string> Issues);
+    IReadOnlyList<string> Issues, GraphLatentSize? DeclaredLatentSize = null);
 internal sealed record GraphOutput(string NodeId, IReadOnlyList<string> StageIds, bool Partial);
 internal sealed record GraphResult(
     string Status, string? RawPrompt, IReadOnlyList<string> RawWorkflows,
@@ -187,9 +189,21 @@ internal static class ComfyGraphCandidate
             (!advanced && denoise is null) || (advanced && (addNoise is not ("enable" or "disable") ||
             start is null || end is null || leftover is not ("enable" or "disable"))))
             issues.Add("Missing or dynamic sampler literals; no default guessed.");
+        GraphLatentSize? latentSize=null;
+        // Only a direct standard EmptyLatentImage link is evidence of declared initial dimensions.
+        // Do not infer final dimensions or propagate through resize, img2img or custom nodes.
+        if(c.Resolve(Get(input,"latent_image"),out var latent,out int latentSlot,issues))
+        {
+            if(latentSlot==0 && latent.Kind=="EmptyLatentImage")
+            {
+                int? width=Int(latent.Inputs,"width"),height=Int(latent.Inputs,"height");
+                if(width is >0 && height is >0)latentSize=new(latent.Id,width.Value,height.Value);
+                else issues.Add("Missing or dynamic empty latent dimensions: "+latent.Id);
+            }
+        }
         return new(n.Id, n.Kind, seed, addNoise, steps, cfg, sampler, scheduler, denoise, start, end, leftover,
             positive.Distinct().ToArray(), negative.Distinct().ToArray(), models.Distinct().ToArray(),
-            loras.Distinct().ToArray(), issues.AsReadOnly());
+            loras.Distinct().ToArray(), issues.AsReadOnly(),latentSize);
     }
 
     private static void WalkCondition(Context c, JsonElement link, string role, List<GraphText> texts,
