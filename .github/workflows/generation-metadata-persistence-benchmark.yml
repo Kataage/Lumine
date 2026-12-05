@@ -22,7 +22,7 @@ concurrency:
 jobs:
   persistence:
     runs-on: windows-latest
-    timeout-minutes: 50
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -50,6 +50,20 @@ jobs:
             $trial++
             & $exe '${{ matrix.count }}' $mode 2>&1 | Tee-Object -FilePath (Join-Path $out "benchmark-$trial-$mode.log")
             if ($LASTEXITCODE -ne 0) { throw "Persistence benchmark $trial $mode failed ($LASTEXITCODE)" }
+          }
+          # Bounded additional corpus and checkpoint intervention, same runner.
+          # 4k only so the 100k baseline matrix does not become an unbounded gate.
+          if ('${{ matrix.count }}' -eq '4000') {
+            foreach ($mode in @('raw','compressed','compressed','raw')) {
+              $trial++
+              & $exe '4000' $mode 'varied' '1000' 2>&1 | Tee-Object -FilePath (Join-Path $out "varied-$trial-$mode.log")
+              if ($LASTEXITCODE -ne 0) { throw "Varied benchmark $trial $mode failed ($LASTEXITCODE)" }
+            }
+            foreach ($pages in @(256,4096,4096,256)) {
+              $trial++
+              & $exe '4000' 'compressed' 'varied' "$pages" 2>&1 | Tee-Object -FilePath (Join-Path $out "checkpoint-$trial-$pages.log")
+              if ($LASTEXITCODE -ne 0) { throw "Checkpoint benchmark $trial $pages failed ($LASTEXITCODE)" }
+            }
           }
       - name: Retain diagnostic evidence
         if: always()

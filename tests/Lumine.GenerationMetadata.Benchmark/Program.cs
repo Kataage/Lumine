@@ -12,12 +12,17 @@ using Lumine.Library;
 // Measures explicit guarded single-asset operations, never the existing technical-metadata gate.
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
-if (!OperatingSystem.IsWindows() || args.Length is < 1 or > 2 ||
+if (!OperatingSystem.IsWindows() || args.Length is < 1 or > 4 ||
     !int.TryParse(args[0], out int count) || count is not (4000 or 10000 or 100000) ||
-    (args.Length == 2 && args[1] is not ("raw" or "compressed")))
-    throw new ArgumentException("Expected 4000, 10000 or 100000 and optional raw/compressed on Windows.");
-bool compressed = args.Length == 2 && args[1] == "compressed";
-Console.WriteLine($"[metadata-823-bench] mode={(compressed ? "compressed" : "raw")} count={count}");
+    (args.Length >= 2 && args[1] is not ("raw" or "compressed")) ||
+    (args.Length >= 3 && args[2] is not ("original" or "varied")))
+    throw new ArgumentException("Expected count, optional raw/compressed, original/varied, and checkpoint pages.");
+bool compressed = args.Length >= 2 && args[1] == "compressed";
+bool varied = args.Length >= 3 && args[2] == "varied";
+int checkpointPages = 1000;
+if (args.Length == 4 && (!int.TryParse(args[3], out checkpointPages) || checkpointPages is not (256 or 1000 or 4096)))
+    throw new ArgumentException("Expected 256, 1000 or 4096 checkpoint pages.");
+Console.WriteLine($"[metadata-823-bench] mode={(compressed ? "compressed" : "raw")} count={count} corpus={(varied?"varied":"original")} checkpoint_pages={checkpointPages}");
 
 string root = Path.Combine(Path.GetTempPath(), "lumine-generation-bench-" + Guid.NewGuid().ToString("N"));
 string images = Path.Combine(root, "images");
@@ -29,7 +34,9 @@ try
 {
     StorageCodecSmoke.Run(token);
     var fixtures = Fixtures.Create();
-    var database = new LibraryDatabase(dbPath);
+    var variants = varied ? Fixtures.CreateVariants(fixtures) : null;
+    Fixture At(int i) => variants is null ? fixtures[i % fixtures.Length] : variants[i % fixtures.Length][(i / fixtures.Length) % 32];
+    var database = new LibraryDatabase(dbPath, checkpointPages);
     await database.InitializeAsync(token);
     var repository = new LibraryRepository(database, compressed);
     var library = await repository.RegisterLibraryAsync("Synthetic benchmark", images, token);
@@ -46,7 +53,7 @@ try
         {
             string path = Full(i);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var fixture = fixtures[i % fixtures.Length];
+            var fixture = At(i);
             File.WriteAllBytes(path, fixture.Bytes);
             var info = new FileInfo(path);
             sourceBytes += info.Length;
@@ -86,7 +93,7 @@ try
         var stamp = await Stamp(i);
         var read = GenerationMetadataReader.Read(Full(i), stamp, token);
         Require(read.Outcome == MetadataReadOutcome.Ready && read.Document is not null, "warmup parse "+fixtures[i].Name);
-        CheckDocument(read.Document!, stamp, fixtures[i]);
+        CheckDocument(read.Document!, stamp, At(i));
     }
 
     // Representative foreground proxy: actual first 64-row catalog page query.
@@ -137,7 +144,7 @@ try
             var read = GenerationMetadataReader.ReadGuarded(guard, stamp, token);
             parse[i] = Stopwatch.GetElapsedTime(t).TotalMilliseconds;
             Require(read.Outcome == MetadataReadOutcome.Ready && read.Document is not null, "guarded parse "+i);
-            CheckDocument(read.Document!, stamp, fixtures[i % fixtures.Length]);
+            CheckDocument(read.Document!, stamp, At(i));
             extracted += read.MetadataBytesRead;
             Require(GenerationMetadataReader.ValidateGuard(guard, stamp, token) is null, "precommit source guard");
             t = Stopwatch.GetTimestamp();
@@ -172,12 +179,27 @@ try
     Report("foreground_concurrent_page64", foreground.ToArray());
     Console.WriteLine($"[metadata-821-bench] extracted_metadata_stream_bytes={extracted} (not physical I/O)");
 
+    // Observe real checkpoint counters only AFTER the timed ingest; PASSIVE itself
+    // performs work, so it cannot be interpreted as a passive in-loop observer.
+    if (varied)
+    {
+        await using var observation = await database.OpenConnectionAsync(token);
+        await using var command = observation.CreateCommand();
+        command.CommandText = "PRAGMA wal_autocheckpoint;";
+        long actual = Convert.ToInt64(await command.ExecuteScalarAsync(token), CultureInfo.InvariantCulture);
+        Require(actual == checkpointPages, "actual checkpoint policy");
+        command.CommandText = "PRAGMA wal_checkpoint(PASSIVE);";
+        long started = Stopwatch.GetTimestamp();
+        await using var result = await command.ExecuteReaderAsync(token);
+        Require(await result.ReadAsync(token), "checkpoint counters");
+        Console.WriteLine($"[metadata-823-checkpoint] configured_pages={actual} busy={result.GetInt64(0)} log_frames={result.GetInt64(1)} checkpointed_frames={result.GetInt64(2)} post_ingest_ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F5}");
+    }
     // Checkpoint growth before cached readback. A fresh repository/pool, OS cache not reset.
     await database.CheckpointAsync(token);
     long checkpointed = Size(dbPath);
     Console.WriteLine($"[metadata-821-bench] checkpointed_db={checkpointed} db_growth={checkpointed-baselineDb} wal_after_checkpoint={Size(dbPath+"-wal")}");
     LibraryDatabase.ClearPools();
-    database = new LibraryDatabase(dbPath);
+    database = new LibraryDatabase(dbPath, checkpointPages);
     await database.InitializeAsync(token);
     repository = new LibraryRepository(database, compressed);
     GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
@@ -192,7 +214,7 @@ try
         Require(GenerationMetadataReader.ValidateGuard(guard, stamp, token) is null, "cache before guard");
         var entry = await repository.GetGenerationMetadataEntryAsync(stamp, token);
         Require(entry is not null && entry.CacheRevision == 1, "cache token/readback");
-        CheckDocument(entry!.Document, stamp, fixtures[i % fixtures.Length]);
+        CheckDocument(entry!.Document, stamp, At(i));
         Require(GenerationMetadataReader.ValidateGuard(guard, stamp, token) is null, "cache after guard");
         cached[i] = Stopwatch.GetElapsedTime(t).TotalMilliseconds;
         if ((i & 255) == 0 || i == count - 1) resources.Sample();
@@ -285,6 +307,79 @@ internal static class Fixtures
         result.Add(new("large-text.png",large.ToArray(),positive));
         return result.ToArray();
     }
+    // 32 deterministic variants per selected profile: fresh varied prompts and
+    // opaque high-entropy workflow content, not a representative real-world mix.
+    // Reuse image pixels, maintain 8 profile names and exact typed assertions.
+    internal static Fixture[][] CreateVariants(Fixture[] originals)
+    {
+        byte[] empty=originals.Single(x=>x.Name=="missing.png").Bytes;
+        var result=new Fixture[originals.Length][];
+        string[] subjects=["street at dusk","forest path","quiet library","ocean waves","mountain village","city skyline","sunlit garden","winter landscape"];
+        string[] japanese=["夕暮れの街","森の小道","静かな図書館","海の波","山の村","街の景色","庭の光","冬の風景"];
+        for(int p=0;p<originals.Length;p++)
+        {
+            var f=originals[p];
+            result[p]=new Fixture[32];
+            for(int v=0;v<32;v++)
+            {
+                if(f.Name is not ("standard.png" or "large-text.png" or "animated.png")) { result[p][v]=f;continue; }
+                var rng=new Random(82300+p*100+v);
+                int bytes=f.Name=="large-text.png" ? new[]{256,1024,4096,16384}[v%4] : new[]{16,64,256,1024}[v%4];
+                byte[] random=new byte[bytes];rng.NextBytes(random);
+                string positive=$"{japanese[v%8]}, {subjects[(v/4)%8]}, detail {v:D2}, "+Convert.ToBase64String(random);
+                if(f.Name=="animated.png")
+                {
+                    // Rewrite the pinned APNG's two private comf chunks. The workflow
+                    // remains valid JSON but deliberately contains opaque varied data.
+                    using var output=new MemoryStream();
+                    output.Write(f.Bytes.AsSpan(0,8));
+                    for(int pos=8;pos<f.Bytes.Length;)
+                    {
+                        int n=checked((int)BinaryPrimitives.ReadUInt32BigEndian(f.Bytes.AsSpan(pos,4)));
+                        var type=f.Bytes.AsSpan(pos+4,4);
+                        var data=f.Bytes.AsSpan(pos+8,n);
+                        if(type.SequenceEqual("comf"u8)&&data.StartsWith("prompt\0"u8))
+                        {
+                            string graph=Encoding.UTF8.GetString(data);
+                            string old=@"\u65e5\u672c\u8a9e";
+                            if(!graph.Contains(old,StringComparison.Ordinal))throw new InvalidDataException("Expected pinned graph literal.");
+                            string escaped=System.Text.Json.JsonEncodedText.Encode(positive).ToString();
+                            WriteChunk(output,"comf"u8,Encoding.UTF8.GetBytes(graph.Replace(old,escaped,StringComparison.Ordinal)));
+                        }
+                        else if(type.SequenceEqual("comf"u8)&&data.StartsWith("workflow\0"u8))
+                            WriteChunk(output,"comf"u8,Encoding.UTF8.GetBytes("workflow\0{\"nodes\":[],\"extra\":{\"note\":\""+Convert.ToBase64String(random)+"\"}}"));
+                        else output.Write(f.Bytes.AsSpan(pos,n+12));
+                        pos+=n+12;
+                    }
+                    result[p][v]=new(f.Name,output.ToArray(),positive);
+                }
+                else
+                {
+                    // iTXt keyword terminator, compression flag/method, language and
+                    // translated keyword terminators; uncompressed UTF-8 text follows.
+                    byte[] data=Encoding.UTF8.GetBytes("parameters\0\0\0\0\0"+positive+"\nNegative prompt: blur\nSteps: 25, Sampler: Euler, CFG scale: 7, Seed: 18446744073709551615, Size: 8x8");
+                    using var output=new MemoryStream();
+                    output.Write(empty.AsSpan(0,empty.Length-12));
+                    WriteChunk(output,"iTXt"u8,data);
+                    output.Write(empty.AsSpan(empty.Length-12));
+                    result[p][v]=new(f.Name,output.ToArray(),positive);
+                }
+            }
+        }
+        return result;
+    }
+
+    private static void WriteChunk(Stream output,ReadOnlySpan<byte> type,ReadOnlySpan<byte> data)
+    {
+        Span<byte> word=stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(word,(uint)data.Length);output.Write(word);
+        output.Write(type);output.Write(data);
+        uint crc=0xffffffff;
+        foreach(byte b in type)crc=Crc(crc,b);
+        foreach(byte b in data)crc=Crc(crc,b);
+        BinaryPrimitives.WriteUInt32BigEndian(word,~crc);output.Write(word);
+    }
+
     private static uint Crc(uint c,byte value)
     {
         c ^= value;
