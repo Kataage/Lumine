@@ -809,9 +809,21 @@ jobs:
 
           foreach ($launch in 1..3) {
             Write-Host "NativeAOT lifecycle launch $launch"
+            $launchStarted = [DateTimeOffset]::UtcNow
             & $exe --product-smoke "--data-dir=$data" "--library-dir=$library"
             if ($LASTEXITCODE -ne 0) {
               exit $LASTEXITCODE
+            }
+
+            # The GUI-subsystem executable logs these assertions to disk,
+            # not stdout. Require markers produced by this exact launch.
+            $runtimeLog = Join-Path $data "logs/runtime.log"
+            foreach ($tag in @('[metadata-821-aot]', '[metadata-823-aot]', '[metadata-825-aot]', '[metadata-825-owner]')) {
+              $matching = @(Select-String -LiteralPath $runtimeLog -SimpleMatch $tag | Where-Object {
+                [DateTimeOffset]::Parse(($_.Line -split ' ', 2)[0]) -ge $launchStarted
+              })
+              if ($matching.Count -eq 0) { throw "Missing $tag in current NativeAOT launch $launch." }
+              Write-Host $matching[-1].Line
             }
 
             $marker = Join-Path $data "runtime.unclean"

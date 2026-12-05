@@ -130,11 +130,56 @@ internal static class GenerationMetadataRuntimeSmoke
                 {
                     Require(runtime.TryStartGenerationIngestion(), "AOT runtime owner acquired");
                     Require(!runtime.TryStartGenerationIngestion(), "AOT duplicate owner refused");
-                    runtime.MarkGenerationForegroundActivity();
+                    Require(runtime.AssetCount == 2, "AOT runtime fixture count");
+                    using var ownerDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    ownerDeadline.CancelAfter(TimeSpan.FromSeconds(30));
+                    if (iteration == 0)
+                    {
+                        // Exercise the real Runtime foreground predicate rather
+                        // than the standalone worker's injected test predicate.
+                        while (true)
+                        {
+                            runtime.MarkGenerationForegroundActivity();
+                            var snapshot = runtime.SnapshotGenerationIngestion()
+                                ?? throw new InvalidOperationException("Runtime ingestion owner missing.");
+                            Require(snapshot.Running && snapshot.TerminalFault is null &&
+                                snapshot.Stored == 0, "AOT owner input suppresses new ingestion");
+                            if (snapshot.PausedSlices > 0) break;
+                            await Task.Delay(50, ownerDeadline.Token).ConfigureAwait(false);
+                        }
+                    }
+                    // Release input pressure and require the actual owner to
+                    // complete an automatic sweep of its own synced catalog.
+                    while (true)
+                    {
+                        var snapshot = runtime.SnapshotGenerationIngestion()
+                            ?? throw new InvalidOperationException("Runtime ingestion owner missing.");
+                        Require(snapshot.Running && snapshot.TerminalFault is null &&
+                            snapshot.SliceFailures == 0, "AOT owner healthy");
+                        if (snapshot.CompletedSweeps > 0)
+                        {
+                            Require(snapshot.Stored == (iteration == 0 ? 2 : 0) &&
+                                snapshot.Deferred == 0, "AOT owner first ingest and reopen no-op");
+                            break;
+                        }
+                        await Task.Delay(25, ownerDeadline.Token).ConfigureAwait(false);
+                    }
+                    // Verify exact cache contents, not merely worker counters.
+                    var runtimeRepository = new LibraryRepository(new LibraryDatabase(runtimePaths.DatabasePath));
+                    var runtimeCoordinator = new GenerationMetadataCoordinator(runtimeRepository);
+                    foreach (string name in new[] { relative, unvisited })
+                    {
+                        var result = await runtimeCoordinator.LoadAsync(runtime.Library.Id, name, token).ConfigureAwait(false);
+                        Require(result.Status == GenerationMetadataLoadStatus.Cached && result.MetadataBytesRead == 0 &&
+                            result.Document?.Stages.Single().SeedDecimal == "18446744073709551615", "AOT owner guarded cache");
+                        var entry = await runtimeRepository.GetGenerationMetadataEntryAsync(result.Document!.Source, token).ConfigureAwait(false);
+                        Require(entry?.CacheRevision == 1 && entry.IsCompressed, "AOT owner no duplicate refresh");
+                    }
                 }
-                Require(!runtime.TryStartGenerationIngestion(), "AOT disposed runtime cannot restart");
+                Require(!runtime.TryStartGenerationIngestion() && runtime.SnapshotGenerationIngestion() is null,
+                    "AOT disposed runtime cannot restart");
             }
-            log.Write("product-smoke", "[metadata-825-owner] actual Core Viewer ownership, duplicate start refusal, joined teardown and lease reacquisition passed.");
+            log.Write("product-smoke", "[metadata-825-owner] actual Core Viewer ownership, input pause, two automatic stores, guarded cache, joined teardown and reopen no-op passed.");
         }
         finally
         {

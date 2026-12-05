@@ -2,6 +2,11 @@ using Lumine.Library;
 
 namespace Lumine.App;
 
+// Diagnostic counters are independent atomic reads, not a transactional snapshot.
+internal readonly record struct GenerationIngestionDiagnostics(
+    bool Running, long Stored, long Deferred, long CompletedSweeps,
+    long PausedSlices, long BusySlices, long SliceFailures, string? TerminalFault);
+
 // Explicit lifetime owner. No fire-and-forget task, timer callback, or per-file queue.
 // A caller must await DisposeAsync before releasing the catalog/clearing pools.
 internal sealed class GenerationMetadataIngestionWorker : IAsyncDisposable
@@ -10,7 +15,7 @@ internal sealed class GenerationMetadataIngestionWorker : IAsyncDisposable
     private readonly object _disposeGate = new();
     private readonly Task _loop;
     private Task? _disposeTask;
-    private long _stored, _deferred, _sweeps, _sliceFailures;
+    private long _stored, _deferred, _sweeps, _sliceFailures, _pausedSlices, _busySlices;
     private string? _terminalFault;
 
     internal long Stored => Interlocked.Read(ref _stored);
@@ -20,6 +25,10 @@ internal sealed class GenerationMetadataIngestionWorker : IAsyncDisposable
     // Type only: never expose source paths, metadata or SQL parameter values.
     internal string? TerminalFault => Volatile.Read(ref _terminalFault);
     internal Task Completion => _loop;
+    internal GenerationIngestionDiagnostics Snapshot() => new(!_loop.IsCompleted,
+        Stored, Deferred, CompletedSweeps, Interlocked.Read(ref _pausedSlices),
+        Interlocked.Read(ref _busySlices), SliceFailures,
+        TerminalFault ?? (_loop.IsFaulted ? "WorkerTaskFaulted" : null));
 
     internal GenerationMetadataIngestionWorker(
         GenerationMetadataIngestionPump pump, Func<bool> canRun)
@@ -48,6 +57,10 @@ internal sealed class GenerationMetadataIngestionWorker : IAsyncDisposable
                     Interlocked.Add(ref _deferred, slice.Deferred);
                     if (slice.Status == GenerationIngestionSliceStatus.SweepCompleted)
                         Interlocked.Increment(ref _sweeps);
+                    else if (slice.Status == GenerationIngestionSliceStatus.Paused)
+                        Interlocked.Increment(ref _pausedSlices);
+                    else if (slice.Status == GenerationIngestionSliceStatus.Busy)
+                        Interlocked.Increment(ref _busySlices);
                     consecutiveFailures = 0;
                     delay = GenerationMetadataIngestionPump.RecommendedDelay(slice.Status);
                 }

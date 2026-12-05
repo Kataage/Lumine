@@ -100,6 +100,12 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
         }
     }
 
+    internal GenerationIngestionDiagnostics? SnapshotGenerationIngestion()
+    {
+        lock (_generationGate)
+            return _generationWorker?.Snapshot();
+    }
+
     internal void MarkGenerationForegroundActivity() =>
         Interlocked.Exchange(ref _generationLastInput, Environment.TickCount64);
 

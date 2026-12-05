@@ -4082,6 +4082,18 @@ public sealed class MainWindow : Window
         builder.AppendLine(
             $"Assets: {runtime.AssetCount.ToString("N0", CultureInfo.InvariantCulture)}");
 
+        if (runtime.SnapshotGenerationIngestion() is { } generation)
+        {
+            builder.AppendLine(
+                $"Generation ingestion preview: running={generation.Running}, stored={generation.Stored}, deferred={generation.Deferred}, sweeps={generation.CompletedSweeps}, paused={generation.PausedSlices}, busy={generation.BusySlices}, failures={generation.SliceFailures}");
+            if (generation.TerminalFault is { } fault)
+                builder.AppendLine($"Generation ingestion terminal fault: {fault}");
+        }
+        else
+        {
+            builder.AppendLine("Generation ingestion preview: inactive");
+        }
+
         var cacheStats =
             await runtime.ThumbnailCache.GetStatsAsync(
                 cancellationToken).ConfigureAwait(true);
