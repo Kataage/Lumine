@@ -5,6 +5,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Lumine.GenerationMetadata.Benchmark" />
     <ProjectReference Include="../Lumine.Core/Lumine.Core.csproj" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
   </ItemGroup>

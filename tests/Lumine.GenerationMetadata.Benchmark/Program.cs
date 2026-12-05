@@ -24,6 +24,7 @@ using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(40));
 var token = timeout.Token;
 try
 {
+    StorageCodecSmoke.Run(token);
     var fixtures = Fixtures.Create();
     var database = new LibraryDatabase(dbPath);
     await database.InitializeAsync(token);
