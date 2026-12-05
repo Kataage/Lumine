@@ -51,20 +51,23 @@ public sealed partial class LibraryRepository
         await using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT a.id, a.library_id, a.relative_path, a.extension,
-                   a.source_revision, a.file_size, a.modified_at_utc_ticks, t.source_identity,
+                   a.source_revision, a.file_size, a.modified_at_utc_ticks,
+                   COALESCE(t.source_identity, CASE WHEN g.source_revision = a.source_revision
+                       AND g.source_size = a.file_size AND g.source_modified_utc_ticks = a.modified_at_utc_ticks
+                       THEN g.source_identity END),
                    l.is_enabled,
                    CASE
                      WHEN g.asset_id IS NULL THEN 0
                      WHEN g.contract_version > $contract OR g.parser_version > $parser THEN 3
                      WHEN g.source_revision = a.source_revision
                       AND g.source_size = a.file_size AND g.source_modified_utc_ticks = a.modified_at_utc_ticks
-                      AND g.source_identity = t.source_identity
+                      AND (t.asset_id IS NULL OR g.source_identity = t.source_identity)
                       AND g.contract_version = $contract AND g.parser_version = $parser THEN 1
                      WHEN g.cache_revision < 9223372036854775807 AND (
                         g.source_revision < a.source_revision OR (
                           g.source_revision = a.source_revision AND g.source_size = a.file_size
                           AND g.source_modified_utc_ticks = a.modified_at_utc_ticks
-                          AND g.source_identity = t.source_identity
+                          AND (t.asset_id IS NULL OR g.source_identity = t.source_identity)
                           AND g.contract_version <= $contract AND g.parser_version <= $parser
                           AND (g.contract_version < $contract OR g.parser_version < $parser)
                         )) THEN 0

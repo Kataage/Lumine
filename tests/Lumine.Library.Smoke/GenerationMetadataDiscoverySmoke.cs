@@ -85,6 +85,47 @@ internal static class GenerationMetadataDiscoverySmoke
         Require(next.Completed&&next.Items.Any(x=>x.Source.AssetId==late.AssetId)&&
             next.Items.Any(x=>x.Source.AssetId==current.AssetId&&x.Kind==GenerationMetadataDiscoveryKind.NeedsIdentity)&&
             next.Items.All(x=>x.Source.AssetId!=ready.AssetId&&x.Source.AssetId!=noIdentity.AssetId),"next sweep catches low ID changes and late arrival");
+        // Independently observed source stamp: no technical dimensions or extra identity
+        // row are fabricated. Synthetic repository test; caller handle checks are separate.
+        var unvisited=await Add(library.Id,"unvisited.png",null);
+        var observed=unvisited with {Identity=fast};
+        Require(!await repo.StoreGenerationMetadataAsync(Missing(observed)),"ordinary store still requires technical stamp");
+        Require(!await repo.StoreDiscoveredGenerationMetadataAsync(Missing(observed),"wrong.png"),"wrong path refused");
+        Require(await repo.StoreDiscoveredGenerationMetadataAsync(Missing(observed),"unvisited.png"),"independent guarded store");
+        Require(!await repo.StoreDiscoveredGenerationMetadataAsync(Missing(observed),"unvisited.png"),"duplicate independent store refused");
+        Require((await repo.GetGenerationMetadataAsync(observed))?.Status==MetadataStatus.Missing,"independent cache read");
+        var untouched=await repo.GetAssetAsync(library.Id,"unvisited.png");
+        Require(untouched is not null&&untouched.SourceIdentity is null&&untouched.Width is null&&untouched.Height is null,
+            "technical metadata untouched");
+        var independentPage=await repo.DiscoverGenerationMetadataAsync(unvisited.AssetId-1,unvisited.AssetId);
+        Require(independentPage.Current==1&&independentPage.Items.Count==0,"current independent row skipped");
+        Require(!await repo.StoreDiscoveredGenerationMetadataAsync(Missing(hashOnly with {Identity=fast}),"hash.png"),
+            "current technical hash cannot be replaced by unverified fast identity");
+        Require(!await repo.StoreDiscoveredGenerationMetadataAsync(Missing(disabled),"off.png"),"disabled commit rejected");
+        Require(!await repo.StoreDiscoveredGenerationMetadataAsync(Missing(unsupported),"other.gif"),"unsupported commit rejected");
+        Require(!await repo.StoreDiscoveredGenerationMetadataAsync(Missing(future),"future.png"),"future version refused");
+        await repo.UpsertAssetsAsync(library.Id,[new AssetUpsert("future.png",129,modified.AddSeconds(1))]);
+        var futureChanged=await repo.GetAssetAsync(library.Id,"future.png")??throw new InvalidOperationException();
+        var futureStamp=new SourceStamp(library.Id,futureChanged.Id,futureChanged.SourceRevision,futureChanged.FileSize,
+            futureChanged.ModifiedAtUtc.UtcDateTime.Ticks,fast);
+        Require(!await repo.StoreDiscoveredGenerationMetadataAsync(Missing(futureStamp),"future.png"),"future cache preserved even on newer source");
+        // Later Viewer probe must not silently authorize an old independent cache
+        // when it sees a different identity at the same stat/revision.
+        const string different="win-fileid-v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        Require(await repo.UpdateTechnicalMetadataAsync(library.Id,unvisited.AssetId,unvisited.Revision,unvisited.Size,
+            unvisited.ModifiedUtcTicks,new AssetTechnicalMetadata(8,8,8,8,false,"png",different)),"later technical probe");
+        Require(await repo.GetGenerationMetadataAsync(observed) is null,"conflicting technical stamp hides independent cache");
+        var mismatch=await repo.DiscoverGenerationMetadataAsync(unvisited.AssetId-1,unvisited.AssetId);
+        Require(mismatch.Conflicting==1&&mismatch.Items.Count==0,"same revision identity conflict deferred");
+        Require(!await repo.StoreDiscoveredGenerationMetadataAsync(Missing(observed),"unvisited.png"),"conflicting technical stamp rejects write");
+        await repo.UpsertAssetsAsync(library.Id,[new AssetUpsert("unvisited.png",129,modified.AddSeconds(1))]);
+        Require(!await repo.StoreDiscoveredGenerationMetadataAsync(Missing(observed),"unvisited.png"),"late old revision rejected");
+        var newer=await repo.GetAssetAsync(library.Id,"unvisited.png")??throw new InvalidOperationException();
+        var newerStamp=new SourceStamp(library.Id,newer.Id,newer.SourceRevision,newer.FileSize,newer.ModifiedAtUtc.UtcDateTime.Ticks,different);
+        Require(await repo.StoreDiscoveredGenerationMetadataAsync(Missing(newerStamp),"unvisited.png"),"new revision independent commit");
+        Require(await repo.RemoveAssetAsync(library.Id,"unvisited.png"),"delete independent asset");
+        Require(!await repo.StoreDiscoveredGenerationMetadataAsync(Missing(newerStamp),"unvisited.png"),"late deleted commit rejected");
+        Console.WriteLine("[metadata-825-independent] independent stamp atomic storage, current skip, technical conflict, path/disabled/future/stale/delete guards passed");
         using var cancel=new CancellationTokenSource();cancel.Cancel();
         try { _=await repo.DiscoverGenerationMetadataAsync(0,horizon,2,cancel.Token);throw new InvalidOperationException("cancel ignored"); }
         catch(OperationCanceledException){}
