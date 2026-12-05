@@ -63,7 +63,7 @@ internal static class BoundedPngTextReader
                 return new PngTextResult(entries.AsReadOnly(), bytesRead);
             }
             if (kind == "IDAT") seenIdat = true;
-            if (kind is not ("tEXt" or "zTXt" or "iTXt" or "IHDR"))
+            if (kind is not ("tEXt" or "zTXt" or "iTXt" or "comf" or "IHDR"))
             {
                 // Skips image/ancillary data and its CRC; not full PNG integrity validation.
                 source.Seek((long)length + 4, SeekOrigin.Current);
@@ -107,7 +107,7 @@ internal static class BoundedPngTextReader
         int start = keyEnd + 1;
         string language = "", translated = "";
         byte[] textBytes;
-        if (kind == "tEXt")
+        if (kind is "tEXt" or "comf")
         {
             textBytes = payload[start..];
         }
