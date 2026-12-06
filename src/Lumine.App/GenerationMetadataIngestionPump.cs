@@ -35,13 +35,23 @@ internal sealed class GenerationMetadataIngestionPump(
     private long? _horizon;
     private long _afterId;
     private bool _wideNext;
-    private bool _windowNext;
+    private int _emptyWidePages;
 
-    // Experimental thresholds; hysteresis avoids switching at every boundary.
+    // Historical diagnostic comparison only; not the selected product policy.
     // Density is the previous bounded page's actual active share, not a catalog COUNT.
     internal static bool NextScopedWindow(bool previous, GenerationMetadataDiscoveryPage page) =>
         page.Scanned == 0 ? previous : page.Matched * 4 <= page.Scanned ? true :
         page.Matched * 2 >= page.Scanned ? false : previous;
+
+    // Conservative candidate: narrow queries never materialize a window.
+    // Require two full empty wide pages before joining only matching rows.
+    // Reset on any match, partial page or narrow read; no extra SQL or count.
+    internal static int NextEmptyWidePages(int previous,int pageSize,GenerationMetadataDiscoveryPage page) =>
+        pageSize == SparseDiscoveryPageSize && page.Scanned == pageSize && page.Matched == 0
+            ? Math.Min(2,previous+1) : 0;
+
+    internal static bool UseConservativeWindow(int emptyWidePages,int pageSize) =>
+        pageSize == SparseDiscoveryPageSize && emptyWidePages >= 2;
 
     // The owner supplies a cheap thread-safe predicate. Do not start a new
     // file operation while foreground work is active. An in-flight synchronous
@@ -79,10 +89,10 @@ internal sealed class GenerationMetadataIngestionPump(
         GenerationMetadataDiscoveryPage page;
         if(adaptiveScopedDiscovery && libraryId is { } activeLibrary)
         {
-            usedWindow = _windowNext;
+            usedWindow = UseConservativeWindow(_emptyWidePages,pageSize);
             page = await repository.DiscoverScopedGenerationMetadataAsync(activeLibrary, _afterId,
                 _horizon.Value, pageSize, usedWindow, token).ConfigureAwait(false);
-            _windowNext = NextScopedWindow(usedWindow, page);
+            _emptyWidePages = NextEmptyWidePages(_emptyWidePages,pageSize,page);
         }
         else
             page = await repository.DiscoverGenerationMetadataAsync(_afterId, _horizon.Value,
@@ -138,7 +148,7 @@ internal sealed class GenerationMetadataIngestionPump(
         _horizon = null;
         _afterId = 0;
         _wideNext = false;
-        _windowNext = false;
+        _emptyWidePages = 0;
         return completed;
     }
 

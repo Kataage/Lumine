@@ -139,6 +139,7 @@ internal static class ScopedDiscoveryBenchmark
         long after=0,scanned=0,matched=0,current=0,candidates=0,pages=0,windows=0;
         ulong digest=14695981039346656037UL;
         bool useWindow=false;
+        int emptyWide=0;
         while(true)
         {
             var page=await repo.DiscoverScopedGenerationMetadataAsync(scope,after,horizon,128,useWindow,token);
@@ -154,7 +155,8 @@ internal static class ScopedDiscoveryBenchmark
             if(pages%32==0)resources.Sample();
             if(page.Completed)break;
             after=page.NextAfterId;
-            useWindow=adaptive&&GenerationMetadataIngestionPump.NextScopedWindow(useWindow,page);
+            emptyWide=GenerationMetadataIngestionPump.NextEmptyWidePages(emptyWide,128,page);
+            useWindow=adaptive&&GenerationMetadataIngestionPump.UseConservativeWindow(emptyWide,128);
         }
         wall.Stop();resources.Print("827_repository_scope_"+mode,wall.Elapsed.TotalMilliseconds);
         Require(scanned==expectedScanned&&matched==expectedMatched,"actual scoped totals");
@@ -211,12 +213,13 @@ internal static class ScopedDiscoveryBenchmark
             await db.CheckpointAsync(token);
             foreach(int limit in new[]{8,128})
             {
-                string[] modes={"legacy","global","window","adaptive25_50","adaptive12_25"};
+                string[] modes={"legacy","global","window","adaptive25_50","adaptive12_25","conservative"};
                 GenerationMetadataDiscoveryItem[]? reference=null;
                 for(int pass=0;pass<2;pass++)
                 foreach(string mode in pass==0?modes:modes.Reverse())
                 {
                     bool useWindow=mode=="window";
+                    int emptyWide=0;
                     int scanned=0,matched=0,pages=0,windows=0,switches=0,misclassified=0;
                     long after=0;
                     var exact=new List<GenerationMetadataDiscoveryItem>(expected);
@@ -247,9 +250,11 @@ internal static class ScopedDiscoveryBenchmark
                         if(pages%32==0)resources.Sample();
                         if(page.Completed)break;
                         after=page.NextAfterId;
+                        emptyWide=GenerationMetadataIngestionPump.NextEmptyWidePages(emptyWide,limit,page);
                         bool next=mode switch
                         {
                             "window"=>true,
+                            "conservative"=>GenerationMetadataIngestionPump.UseConservativeWindow(emptyWide,limit),
                             "adaptive25_50"=>GenerationMetadataIngestionPump.NextScopedWindow(useWindow,page),
                             "adaptive12_25"=>page.Matched*8<=page.Scanned?true:page.Matched*4>=page.Scanned?false:useWindow,
                             _=>false
@@ -261,6 +266,7 @@ internal static class ScopedDiscoveryBenchmark
                     resources.Print($"827_density_{shape}_{limit}_{mode}_{pass}",wall.Elapsed.TotalMilliseconds);
                     Require(scanned==width*pageCount&&matched==expected&&pages==width*pageCount/limit,
                         "density sweep exact counts");
+                    if(mode=="conservative"&&limit==8)Require(windows==0,"conservative narrow always global");
                     if(reference is null)reference=exact.ToArray();
                     else Require(exact.SequenceEqual(reference),"density full candidate parity");
                     samples.Sort();
@@ -269,7 +275,7 @@ internal static class ScopedDiscoveryBenchmark
                 }
             }
         }
-        Console.WriteLine("[metadata-827-density] PASS clustered/alternating, limits8/128, legacy/global/window/two adaptive thresholds, forward/reverse order");
+        Console.WriteLine("[metadata-827-density] PASS clustered/alternating, limits8/128, legacy/global/window/two adaptive thresholds/conservative, forward/reverse order");
     }
 
     private static async Task TestWindowEdgesAsync(LibraryDatabase db,LibraryRepository repo,

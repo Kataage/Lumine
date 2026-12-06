@@ -284,7 +284,7 @@ internal static class AutomaticIngestionBenchmark
                 long signaledAt=0;
                 TaskCompletionSource<bool>? pending=null;
                 var armPump=new GenerationMetadataIngestionPump(armRepo,armService,armLibrary.Id,
-                    adaptiveDiscovery:true,cooperativeCandidate:candidate,
+                    adaptiveDiscovery:true,cooperativeCandidate:candidate,adaptiveScopedDiscovery:true,
                     observePhase:(phase,ms)=>{
                         if(phase==GenerationIngestionPhase.Parse&&pending is { } trigger&&
                             Interlocked.CompareExchange(ref active,1,0)==0)

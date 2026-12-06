@@ -85,10 +85,12 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
                 return false;
             var repository = new LibraryRepository(new LibraryDatabase(_databasePath));
             var coordinator = new GenerationMetadataCoordinator(repository);
-            // #825 measured sparse sweeps: preserve eight extraction attempts,
-            // widen only after a page without in-scope candidates.
+            // #827 product integration candidate: retain #825's eight-attempt
+            // cap, avoid foreign classification, only use the no-index window
+            // after sustained empty wide pages, and recheck foreground before
+            // persistence. In-flight synchronous I/O remains non-preemptible.
             var pump = new GenerationMetadataIngestionPump(repository, coordinator, Library.Id,
-                adaptiveDiscovery: true);
+                adaptiveDiscovery: true, cooperativeCandidate: true, adaptiveScopedDiscovery: true);
             MarkGenerationForegroundActivity();
             // The owned task waits cancellably; never block attachment/UI or
             // abandon a new runtime because an old one is still tearing down.

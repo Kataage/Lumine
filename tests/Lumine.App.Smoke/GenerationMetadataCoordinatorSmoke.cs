@@ -329,12 +329,26 @@ internal static class GenerationMetadataCoordinatorSmoke
             Require(firstNarrow.Status==GenerationIngestionSliceStatus.Progress&&firstNarrow.Attempted==0,
                 "phase pump inactive prefix");
             Require(!firstNarrow.UsedScopedWindow,"adaptive scope begins global");
+            // Exact selected-policy state transitions, including narrow and
+            // partial-page reset. Actual window SQL parity is tested separately.
+            GenerationMetadataDiscoveryPage EmptyWide(int scanned,int current=0) =>
+                new(0,false,scanned,current,0,0,0,[]);
+            int emptyWide=GenerationMetadataIngestionPump.NextEmptyWidePages(0,128,EmptyWide(128));
+            Require(emptyWide==1&&!GenerationMetadataIngestionPump.UseConservativeWindow(emptyWide,128),
+                "one empty wide page insufficient");
+            emptyWide=GenerationMetadataIngestionPump.NextEmptyWidePages(emptyWide,128,EmptyWide(128));
+            Require(emptyWide==2&&GenerationMetadataIngestionPump.UseConservativeWindow(emptyWide,128)&&
+                !GenerationMetadataIngestionPump.UseConservativeWindow(emptyWide,8),"two empty wide pages, wide only");
+            Require(GenerationMetadataIngestionPump.NextEmptyWidePages(emptyWide,128,EmptyWide(128,1))==0&&
+                GenerationMetadataIngestionPump.NextEmptyWidePages(emptyWide,128,EmptyWide(127))==0&&
+                GenerationMetadataIngestionPump.NextEmptyWidePages(emptyWide,8,EmptyWide(8))==0,
+                "matched, partial and narrow reset");
             long retained=firstNarrow.AfterId;
             foreach(var phase in new[]{GenerationIngestionPhase.Catalog,GenerationIngestionPhase.IdentityGuard,GenerationIngestionPhase.Parse})
             {
                 stopAt=phase;allowPhase=true;
                 var yielded=await phasePump.RunSliceAsync(()=>allowPhase);
-                Require(yielded.UsedScopedWindow&&yielded.Status==GenerationIngestionSliceStatus.Paused&&yielded.Stored==0&&
+                Require(!yielded.UsedScopedWindow&&yielded.Status==GenerationIngestionSliceStatus.Paused&&yielded.Stored==0&&
                     yielded.Deferred==0&&yielded.Attempted==1&&yielded.AfterId==retained,
                     "phase yield preserves cursor "+phase);
                 Require((await pumpRepo.DiscoverGenerationMetadataAsync(other.Id-1,other.Id,1)).Items.Count==1,
