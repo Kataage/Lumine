@@ -134,6 +134,13 @@ internal static class ScopedDiscoveryBenchmark
             count+smallCount,"window_dense_b",token)==baselineDense,"window dense repeat exact");
         Require(await MeasureWindowAsync(db,process,dbPath,small.Id,horizon,0,smallCount,
             count+smallCount,"window_small_b",token)==baselineSmall,"window sparse repeat exact");
+        // Exact full-column parity outside timed arms. Check current compressed
+        // envelopes and the sparse tail, not just a rolling state checksum.
+        foreach(int limit in new[]{1,8,128})
+        {
+            await VerifyWindowPageParityAsync(db,denseLibraryId,0,horizon,limit,token);
+            await VerifyWindowPageParityAsync(db,small.Id,Math.Max(0,horizon-smallCount-1),horizon,limit,token);
+        }
         await TestWindowEdgesAsync(db,repo,process,dbPath,root,stamp,token);
         Console.WriteLine($"[metadata-827-index-writes] PASS count_per_arm={writeCount} arms=4 exact_counts=true order=ABBA");
         Console.WriteLine($"[metadata-827-scope] PASS dense={count} small={smallCount} total={count+smallCount} exact_rows_and_states=true candidate_removed=true");
@@ -160,6 +167,8 @@ internal static class ScopedDiscoveryBenchmark
         Require(await repo.RemoveAssetAsync(b.Id,"b-129.png",token),"window horizon hole");
         Require(await repo.SetLibraryEnabledAsync(b.Id,false,token),"window disabled fixture");
         await repo.UpsertAssetsAsync(a.Id,[new AssetUpsert("late.png",1024,stamp)],token);
+        var late=await repo.GetAssetAsync(a.Id,"late.png",token);
+        Require(late is not null&&late.Id>horizon,"late row is genuinely beyond horizon");
         foreach(var (id,expected,mode) in new[]{(a.Id,129,"interleaved"),(b.Id,129,"disabled"),(empty.Id,0,"empty")})
         {
             var baseline=await MeasureAsync(db,process,dbPath,id,horizon,expected,258,false,
@@ -167,7 +176,75 @@ internal static class ScopedDiscoveryBenchmark
             Require(await MeasureWindowAsync(db,process,dbPath,id,horizon,start,expected,258,
                 "window_"+mode,token)==baseline,"window edge exact "+mode);
         }
-        Console.WriteLine("[metadata-827-window-edges] PASS interleaved, disabled, empty, deleted horizon, late IDs");
+        foreach(int limit in new[]{1,8,128})
+        foreach(long scope in new[]{a.Id,b.Id,empty.Id})
+        {
+            long after=start;
+            for(int pages=0;;pages++)
+            {
+                Require(pages<=260,"exact parity finite horizon");
+                var (last,done)=await VerifyWindowPageParityAsync(db,scope,after,horizon,limit,token);
+                if(done)break;
+                Require(last>after,"exact parity cursor advances");
+                after=last;
+            }
+        }
+        // A low-ID modification is observed next sweep, not lost forever
+        // behind the cursor. Verify all columns incl. the revised source stamp.
+        var old=await repo.GetAssetAsync(a.Id,"a-001.png",token)??throw new InvalidOperationException();
+        await repo.UpsertAssetsAsync(a.Id,[new AssetUpsert("a-001.png",1025,stamp.AddSeconds(1))],token);
+        var changed=await repo.GetAssetAsync(a.Id,"a-001.png",token);
+        Require(changed is not null&&changed.Id==old.Id&&changed.SourceRevision==old.SourceRevision+1,
+            "low ID revision advanced");
+        await VerifyWindowPageParityAsync(db,a.Id,old.Id-1,horizon,8,token);
+        await VerifyWindowPageParityAsync(db,a.Id,horizon,horizon,128,token);
+        Console.WriteLine("[metadata-827-window-edges] PASS interleaved, disabled, empty, deleted horizon, late IDs, low-ID revision and empty final window; exact projection parity limits=1,8,128");
+    }
+
+    // One bounded page from each query on the same connection/read transaction,
+    // compared cell by cell (including NULL, relative path, extension, revision,
+    // size, timestamp and exact identity). No hash-only correctness assumption.
+    private static async Task<(long Last,bool Done)> VerifyWindowPageParityAsync(
+        LibraryDatabase db,long scope,long after,long horizon,int limit,CancellationToken token)
+    {
+        await using var connection=await db.OpenConnectionAsync(token);
+        using var tx=connection.BeginTransaction(deferred:true);
+        async Task<List<object[]>> ReadAsync(string sql,bool window)
+        {
+            await using var command=connection.CreateCommand();
+            command.Transaction=tx;
+            command.CommandText=sql;
+            command.Parameters.AddWithValue("$after",after);
+            command.Parameters.AddWithValue("$through",horizon);
+            command.Parameters.AddWithValue("$limit",limit);
+            command.Parameters.AddWithValue("$contract",GenerationMetadataVersions.ContractVersion);
+            command.Parameters.AddWithValue("$parser",GenerationMetadataVersions.ParserVersion);
+            if(window)command.Parameters.AddWithValue("$library",scope);
+            var rows=new List<object[]>(limit+1);
+            await using var reader=await command.ExecuteReaderAsync(token);
+            while(await reader.ReadAsync(token))
+            {
+                token.ThrowIfCancellationRequested();
+                Require(rows.Count<limit+(window?1:0),"exact projection row bound");
+                var cells=new object[reader.FieldCount];
+                Require(reader.GetValues(cells)==cells.Length,"complete row");
+                rows.Add(cells);
+            }
+            return rows;
+        }
+        var baseline=await ReadAsync(LibraryRepository.GenerationMetadataDiscoverySql,false);
+        var actual=await ReadAsync(BuildWindowSql(),true);
+        Require(actual.Count>0,"exact projection sentinel present");
+        var sentinel=actual[^1];
+        long last=baseline.Count==0?after:Convert.ToInt64(baseline[^1][0]);
+        Require(Convert.ToInt64(sentinel[10])==1&&Convert.ToInt64(sentinel[0])==last&&
+            Convert.ToInt64(sentinel[9])==baseline.Count,"exact projection sentinel matches global page");
+        var expected=baseline.Where(row=>Convert.ToInt64(row[1])==scope).ToArray();
+        Require(actual.Count-1==expected.Length,"exact projection active count");
+        for(int i=0;i<expected.Length;i++)
+            Require(Convert.ToInt64(actual[i][10])==0&&actual[i].Take(10).SequenceEqual(expected[i]),
+                "exact projection cell equality");
+        return(last,baseline.Count<limit||last==horizon);
     }
 
     private static async Task<(long Count,long IdSum,ulong Digest)> MeasureWindowAsync(
