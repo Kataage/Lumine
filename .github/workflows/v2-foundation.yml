@@ -835,7 +835,7 @@ jobs:
             # The GUI-subsystem executable logs these assertions to disk,
             # not stdout. Require markers produced by this exact launch.
             $runtimeLog = Join-Path $data "logs/runtime.log"
-            foreach ($tag in @('[metadata-821-aot]', '[metadata-823-aot]', '[metadata-825-aot]', '[metadata-825-owner]', 'Clean shutdown commit completed.')) {
+            foreach ($tag in @('[metadata-821-aot]', '[metadata-823-aot]', '[metadata-825-aot]', '[metadata-825-owner]', '[metadata-827-runtime-handoff]', 'Clean shutdown commit completed.')) {
               $matching = @(Select-String -LiteralPath $runtimeLog -SimpleMatch $tag | Where-Object {
                 [DateTimeOffset]::Parse(($_.Line -split ' ', 2)[0]) -ge $launchStarted
               })
@@ -897,7 +897,7 @@ jobs:
             $launchStarted = [DateTimeOffset]::UtcNow
             Invoke-ProductSmoke -Executable $exe -Arguments @('--product-smoke', "--library-dir=$library")
             $runtimeLog = Join-Path $portableData "logs/runtime.log"
-            foreach ($tag in @('[metadata-825-aot]', '[metadata-825-owner]', 'Clean shutdown commit completed.')) {
+            foreach ($tag in @('[metadata-825-aot]', '[metadata-825-owner]', '[metadata-827-runtime-handoff]', 'Clean shutdown commit completed.')) {
               $matching = @(Select-String -LiteralPath $runtimeLog -SimpleMatch $tag | Where-Object {
                 [DateTimeOffset]::Parse(($_.Line -split ' ', 2)[0]) -ge $launchStarted
               })

@@ -180,12 +180,111 @@ internal static class GenerationMetadataRuntimeSmoke
                     "AOT disposed runtime cannot restart");
             }
             log.Write("product-smoke", "[metadata-825-owner] actual Core Viewer ownership, input pause, two automatic stores, guarded cache, joined teardown and reopen no-op passed.");
+
+            await VerifyOverlappingOwnersAsync(root, png, resourcePolicy, token).ConfigureAwait(false);
+            log.Write("product-smoke", "[metadata-827-runtime-handoff] actual overlapping runtimes, cancelled waiter, retained owner through shutdown, automatic acquisition and guarded cache passed.");
         }
         finally
         {
             LibraryDatabase.ClearPools();
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static async Task VerifyOverlappingOwnersAsync(string root, byte[] png,
+        CoreResourcePolicy resourcePolicy, CancellationToken token)
+    {
+        // Separate source and catalog roots: the process-wide lease is shared,
+        // but the test must not depend on concurrent mutation of one catalog.
+        async Task<CoreViewerRuntime> OpenAsync(string name)
+        {
+            string images = Path.Combine(root, "handoff-" + name);
+            Directory.CreateDirectory(images);
+            await File.WriteAllBytesAsync(Path.Combine(images, "one.png"), png, token).ConfigureAwait(false);
+            return await CoreViewerRuntime.OpenAsync(images,
+                AppDataPaths.FromRoot(Path.Combine(root, "handoff-data-" + name)),
+                resourcePolicy, cancellationToken: token).ConfigureAwait(false);
+        }
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(60));
+        async Task WaitForSweepAsync(CoreViewerRuntime runtime)
+        {
+            while (true)
+            {
+                var state = runtime.SnapshotGenerationIngestion();
+                Require(state is { Running: true, TerminalFault: null, SliceFailures: 0 },
+                    "AOT handoff owner healthy");
+                if (state!.Value.CompletedSweeps > 0) break;
+                await Task.Delay(20, deadline.Token).ConfigureAwait(false);
+            }
+            Require(runtime.SnapshotGenerationIngestion() is
+                { WaitingForOwner: false, Stored: 1, Deferred: 0 }, "AOT handoff exact store");
+        }
+
+        await using var old = await OpenAsync("old").ConfigureAwait(false);
+        Require(old.TryStartGenerationIngestion(), "AOT handoff first scheduled");
+        await WaitForSweepAsync(old).ConfigureAwait(false);
+
+        await using var cancelled = await OpenAsync("cancelled").ConfigureAwait(false);
+        Require(cancelled.TryStartGenerationIngestion() &&
+            !cancelled.TryStartGenerationIngestion(), "AOT handoff waiting duplicate refused");
+        Require(cancelled.SnapshotGenerationIngestion() is
+            { Running: true, WaitingForOwner: true, Stored: 0, CompletedSweeps: 0 },
+            "AOT handoff cancelled runtime waits");
+        await cancelled.DisposeAsync().AsTask().WaitAsync(deadline.Token).ConfigureAwait(false);
+        Require(cancelled.SnapshotGenerationIngestion() is null &&
+            !cancelled.TryStartGenerationIngestion(), "AOT cancelled runtime joined and cannot restart");
+        Require(old.SnapshotGenerationIngestion() is { Running: true, WaitingForOwner: false },
+            "AOT cancelled waiter did not release first owner");
+
+        await using var next = await OpenAsync("next").ConfigureAwait(false);
+        Require(next.TryStartGenerationIngestion(), "AOT handoff successor scheduled");
+        Require(next.SnapshotGenerationIngestion() is
+            { Running: true, WaitingForOwner: true, Stored: 0, CompletedSweeps: 0 },
+            "AOT successor initially waits");
+        var nextPaths = AppDataPaths.FromRoot(Path.Combine(root, "handoff-data-next"));
+        var nextRepository = new LibraryRepository(new LibraryDatabase(nextPaths.DatabasePath));
+        var pending = await nextRepository.DiscoverGenerationMetadataAsync(0,
+            await nextRepository.GetGenerationMetadataDiscoveryHorizonAsync(token).ConfigureAwait(false),
+            token: token).ConfigureAwait(false);
+        Require(pending.Items.Count == 1 && pending.Current == 0, "AOT waiting catalog unchanged");
+
+        // Observe actual sync shutdown while the generation worker is already
+        // joined. The callback never blocks on a worker or performs database I/O.
+        int observedShutdown = 0;
+        int violated = 0;
+        old.ShutdownProgress = _ =>
+        {
+            Interlocked.Increment(ref observedShutdown);
+            if (next.SnapshotGenerationIngestion() is not
+                { WaitingForOwner: true, Stored: 0, CompletedSweeps: 0 })
+                Interlocked.Exchange(ref violated, 1);
+        };
+        await old.DisposeAsync().AsTask().WaitAsync(deadline.Token).ConfigureAwait(false);
+        Require(Volatile.Read(ref observedShutdown) > 0 && Volatile.Read(ref violated) == 0,
+            "AOT successor stayed pending through real sync shutdown");
+        Require(old.SnapshotGenerationIngestion() is null &&
+            !old.TryStartGenerationIngestion(), "AOT previous runtime joined");
+        await WaitForSweepAsync(next).ConfigureAwait(false);
+
+        var result = await new GenerationMetadataCoordinator(nextRepository)
+            .LoadAsync(next.Library.Id, "one.png", token).ConfigureAwait(false);
+        Require(result.Status == GenerationMetadataLoadStatus.Cached &&
+            result.MetadataBytesRead == 0 &&
+            result.Document?.Stages.Single().SeedDecimal == "18446744073709551615",
+            "AOT successor guarded cache");
+        var entry = await nextRepository.GetGenerationMetadataEntryAsync(result.Document!.Source, token)
+            .ConfigureAwait(false);
+        Require(entry?.CacheRevision == 1 && entry.IsCompressed, "AOT handoff no duplicate write");
+        foreach (string name in new[] { "old", "cancelled", "next" })
+        {
+            Require((await File.ReadAllBytesAsync(Path.Combine(root, "handoff-" + name, "one.png"), token)
+                .ConfigureAwait(false)).SequenceEqual(png), "AOT handoff original unchanged");
+        }
+        await next.DisposeAsync().AsTask().WaitAsync(deadline.Token).ConfigureAwait(false);
+        Require(next.SnapshotGenerationIngestion() is null && !next.TryStartGenerationIngestion(),
+            "AOT successor joined");
     }
 
     private static void Require(bool condition, string detail)
