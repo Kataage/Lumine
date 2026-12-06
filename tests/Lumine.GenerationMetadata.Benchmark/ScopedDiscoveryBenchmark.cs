@@ -38,7 +38,7 @@ internal static class ScopedDiscoveryBenchmark
             SELECT COALESCE(MAX(id), $after), NULL, NULL, NULL, NULL, NULL, NULL,
                    NULL, NULL, COUNT(*), 1
             FROM page
-            ORDER BY kind, id;
+            ORDER BY 11, 1; -- sentinel kind, then asset ID (compound SELECT ordinals)
             """;
     }
 
