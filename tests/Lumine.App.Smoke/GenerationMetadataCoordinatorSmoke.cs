@@ -316,6 +316,66 @@ internal static class GenerationMetadataCoordinatorSmoke
                 "adaptive scope and all active rows current");
             Console.WriteLine("[metadata-825-adaptive] sparse-to-dense wide discovery, eight-attempt cap, pause cursor and no lost candidates passed");
 
+            // Candidate phase-boundary yield: the inactive-library fixture is
+            // deliberately still unprocessed. Retain the same cursor across all
+            // three yields, and commit only after the foreground gate opens.
+            var phaseService=new GenerationMetadataCoordinator(pumpRepo);
+            bool allowPhase=true;
+            GenerationIngestionPhase? stopAt=null;
+            var phasePump=new GenerationMetadataIngestionPump(pumpRepo,phaseService,otherLibrary.Id,
+                adaptiveDiscovery:true,cooperativeCandidate:true,
+                observePhase:(phase,ms)=>{if(phase==stopAt)allowPhase=false;},adaptiveScopedDiscovery:true);
+            var firstNarrow=await phasePump.RunSliceAsync(()=>allowPhase);
+            Require(firstNarrow.Status==GenerationIngestionSliceStatus.Progress&&firstNarrow.Attempted==0,
+                "phase pump inactive prefix");
+            Require(!firstNarrow.UsedScopedWindow,"adaptive scope begins global");
+            // Exact selected-policy state transitions, including narrow and
+            // partial-page reset. Actual window SQL parity is tested separately.
+            GenerationMetadataDiscoveryPage EmptyWide(int scanned,int current=0) =>
+                new(0,false,scanned,current,0,0,0,[]);
+            int emptyWide=GenerationMetadataIngestionPump.NextEmptyWidePages(0,128,EmptyWide(128));
+            Require(emptyWide==1&&!GenerationMetadataIngestionPump.UseConservativeWindow(emptyWide,128),
+                "one empty wide page insufficient");
+            emptyWide=GenerationMetadataIngestionPump.NextEmptyWidePages(emptyWide,128,EmptyWide(128));
+            Require(emptyWide==2&&GenerationMetadataIngestionPump.UseConservativeWindow(emptyWide,128)&&
+                !GenerationMetadataIngestionPump.UseConservativeWindow(emptyWide,8),"two empty wide pages, wide only");
+            Require(GenerationMetadataIngestionPump.NextEmptyWidePages(emptyWide,128,EmptyWide(128,1))==0&&
+                GenerationMetadataIngestionPump.NextEmptyWidePages(emptyWide,128,EmptyWide(127))==0&&
+                GenerationMetadataIngestionPump.NextEmptyWidePages(emptyWide,8,EmptyWide(8))==0,
+                "matched, partial and narrow reset");
+            long retained=firstNarrow.AfterId;
+            foreach(var phase in new[]{GenerationIngestionPhase.Catalog,GenerationIngestionPhase.IdentityGuard,GenerationIngestionPhase.Parse})
+            {
+                stopAt=phase;allowPhase=true;
+                var yielded=await phasePump.RunSliceAsync(()=>allowPhase);
+                Require(!yielded.UsedScopedWindow&&yielded.Status==GenerationIngestionSliceStatus.Paused&&yielded.Stored==0&&
+                    yielded.Deferred==0&&yielded.Attempted==1&&yielded.AfterId==retained,
+                    "phase yield preserves cursor "+phase);
+                Require((await pumpRepo.DiscoverGenerationMetadataAsync(other.Id-1,other.Id,1)).Items.Count==1,
+                    "phase yield never persisted "+phase);
+                if(phase==GenerationIngestionPhase.Parse)
+                    Require(yielded.MetadataBytesRead>0,"discarded parse bytes accounted");
+                // Opening exclusively proves that the read guard was released on yield.
+                using var exclusive=new FileStream(otherPath,FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+            }
+            stopAt=null;allowPhase=true;
+            int resumedStores=0;
+            for(int i=0;;i++)
+            {
+                Require(i<30,"phase retry finite");
+                var resumed=await phasePump.RunSliceAsync(()=>allowPhase);
+                resumedStores+=resumed.Stored;
+                Require(resumed.Deferred==0,"phase retry no deferred");
+                if(resumed.Status==GenerationIngestionSliceStatus.SweepCompleted)break;
+            }
+            Require(resumedStores==1,"phase retry exactly one store");
+            var phaseCached=await phaseService.LoadAsync(otherLibrary.Id,"other.png");
+            Require(phaseCached.Status==GenerationMetadataLoadStatus.Cached&&
+                phaseCached.Document is not null&&
+                (await pumpRepo.GetGenerationMetadataEntryAsync(phaseCached.Document.Source))?.CacheRevision==1&&
+                File.ReadAllBytes(otherPath).SequenceEqual(png),"phase retry original and cache revision");
+            Console.WriteLine("[metadata-827-phase-yield] catalog/identity/parse pause, cursor and guard release, exactly one resumed store passed");
+
             // Fault injection at the real worker's eligibility callback: no
             // fake successful store, no DB corruption, and real retry delays.
             var pendingFault=await AddPumpFile("worker-fault.png");
@@ -381,6 +441,81 @@ internal static class GenerationMetadataCoordinatorSmoke
                     Volatile.Read(ref backoffCalls)==1,"cancellation during retry joins without another attempt");
             }
             Console.WriteLine("[metadata-825-worker-fault] four-failure stop, sanitized diagnostics, transient recovery and cancellation during backoff passed");
+
+            // #827: hold the old owner's lease after its worker has joined,
+            // exactly as Runtime does through catalog teardown. A cancelled
+            // contender must not release it; a surviving contender must wait.
+            using var ownerGate=new SemaphoreSlim(1,1);
+            var firstLease=new GenerationIngestionLease(ownerGate);
+            var oldWorker=new GenerationMetadataIngestionWorker(
+                new GenerationMetadataIngestionPump(pumpRepo,new GenerationMetadataCoordinator(pumpRepo),pumpLibrary.Id,true),
+                ()=>true,firstLease);
+            try
+            {
+                await using(oldWorker)
+                {
+                    using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                    while(oldWorker.CompletedSweeps==0)
+                        await Task.Delay(20,deadline.Token);
+                    Require(firstLease.IsHeld&&ownerGate.CurrentCount==0,"old worker acquired owner");
+                }
+                Require(oldWorker.Completion.IsCompletedSuccessfully&&firstLease.IsHeld,
+                    "old owner retained through teardown after worker join");
+                var newAsset=await AddPumpFile("owner-handoff.png");
+                var cancelledLease=new GenerationIngestionLease(ownerGate);
+                var cancelledWorker=new GenerationMetadataIngestionWorker(
+                    new GenerationMetadataIngestionPump(pumpRepo,new GenerationMetadataCoordinator(pumpRepo),pumpLibrary.Id,true),
+                    ()=>throw new InvalidOperationException("cancelled waiter executed work"),cancelledLease);
+                await using(cancelledWorker)
+                {
+                    Require(cancelledWorker.Snapshot().WaitingForOwner,"contender waiting");
+                    await cancelledWorker.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+                }
+                cancelledLease.Release();
+                Require(cancelledWorker.Completion.IsCompletedSuccessfully&&!cancelledLease.IsHeld&&
+                    cancelledWorker.SliceFailures==0&&ownerGate.CurrentCount==0,"cancelled contender did not release owner");
+
+                var nextLease=new GenerationIngestionLease(ownerGate);
+                var nextWorker=new GenerationMetadataIngestionWorker(
+                    new GenerationMetadataIngestionPump(pumpRepo,new GenerationMetadataCoordinator(pumpRepo),pumpLibrary.Id,true),
+                    ()=>true,nextLease);
+                try
+                {
+                    await using(nextWorker)
+                    {
+                        Require(nextWorker.Snapshot().WaitingForOwner&&nextWorker.Stored==0&&
+                            !nextLease.IsHeld,"new worker waits without processing");
+                        var beforeHandoff=await pumpRepo.DiscoverGenerationMetadataAsync(newAsset.Id-1,newAsset.Id,1);
+                        Require(beforeHandoff.Items.Count==1,"new asset pending before handoff");
+                        firstLease.Release();
+                        firstLease.Release(); // idempotent, cannot release next owner
+                        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                        while(nextWorker.CompletedSweeps==0)
+                        {
+                            Require(!nextWorker.Completion.IsCompleted,"next worker stopped while acquiring owner");
+                            await Task.Delay(20,deadline.Token);
+                        }
+                        Require(nextLease.IsHeld&&!nextWorker.Snapshot().WaitingForOwner&&
+                            nextWorker.Stored==1&&nextWorker.SliceFailures==0&&
+                            (await pumpRepo.DiscoverGenerationMetadataAsync(newAsset.Id-1,newAsset.Id,1)).Current==1,
+                            "surviving contender took owner and stored exact pending asset");
+                    }
+                    Require(nextWorker.Completion.IsCompletedSuccessfully&&nextLease.IsHeld,
+                        "next owner retained until teardown");
+                }
+                finally
+                {
+                    await nextWorker.DisposeAsync();
+                    nextLease.Release();
+                }
+            }
+            finally
+            {
+                await oldWorker.DisposeAsync();
+                firstLease.Release();
+            }
+            Require(ownerGate.CurrentCount==1,"all owner leases released exactly once");
+            Console.WriteLine("[metadata-827-handoff] retained owner after join, cancelled waiter isolation, automatic handoff and real store passed");
         }
         finally
         {

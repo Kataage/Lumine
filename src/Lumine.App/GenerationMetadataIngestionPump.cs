@@ -11,14 +11,18 @@ internal enum GenerationIngestionSliceStatus
 internal readonly record struct GenerationIngestionSlice(
     GenerationIngestionSliceStatus Status, long Horizon, long AfterId,
     int Scanned, int Attempted, int Stored, int Skipped, int Deferred,
-    long MetadataBytesRead, TimeSpan Elapsed);
+    long MetadataBytesRead, TimeSpan Elapsed)
+{
+    internal bool UsedScopedWindow { get; init; }
+}
 
 // One owner, one page and one in-flight extraction. A finite catalog sweep
 // replaces a durable or unbounded per-asset queue. A deferred candidate is
 // revisited next sweep, never retried in a tight loop.
 internal sealed class GenerationMetadataIngestionPump(
     LibraryRepository repository, GenerationMetadataCoordinator coordinator, long? libraryId = null,
-    bool adaptiveDiscovery = false)
+    bool adaptiveDiscovery = false, bool cooperativeCandidate = false,
+    Action<GenerationIngestionPhase, double>? observePhase = null, bool adaptiveScopedDiscovery = false)
 {
     internal const int SlicePageSize = 8;
     internal const int SparseDiscoveryPageSize = LibraryRepository.MaxGenerationMetadataDiscoveryPageSize;
@@ -31,6 +35,23 @@ internal sealed class GenerationMetadataIngestionPump(
     private long? _horizon;
     private long _afterId;
     private bool _wideNext;
+    private int _emptyWidePages;
+
+    // Historical diagnostic comparison only; not the selected product policy.
+    // Density is the previous bounded page's actual active share, not a catalog COUNT.
+    internal static bool NextScopedWindow(bool previous, GenerationMetadataDiscoveryPage page) =>
+        page.Scanned == 0 ? previous : page.Matched * 4 <= page.Scanned ? true :
+        page.Matched * 2 >= page.Scanned ? false : previous;
+
+    // Conservative candidate: narrow queries never materialize a window.
+    // Require two full empty wide pages before joining only matching rows.
+    // Reset on any match, partial page or narrow read; no extra SQL or count.
+    internal static int NextEmptyWidePages(int previous,int pageSize,GenerationMetadataDiscoveryPage page) =>
+        pageSize == SparseDiscoveryPageSize && page.Scanned == pageSize && page.Matched == 0
+            ? Math.Min(2,previous+1) : 0;
+
+    internal static bool UseConservativeWindow(int emptyWidePages,int pageSize) =>
+        pageSize == SparseDiscoveryPageSize && emptyWidePages >= 2;
 
     // The owner supplies a cheap thread-safe predicate. Do not start a new
     // file operation while foreground work is active. An in-flight synchronous
@@ -54,9 +75,10 @@ internal sealed class GenerationMetadataIngestionPump(
         long started = Stopwatch.GetTimestamp();
         int scanned = 0, attempted = 0, stored = 0, skipped = 0, deferred = 0;
         long bytes = 0;
+        bool usedWindow = false;
         GenerationIngestionSlice Result(GenerationIngestionSliceStatus status) =>
             new(status, _horizon ?? 0, _afterId, scanned, attempted, stored, skipped, deferred,
-                bytes, Stopwatch.GetElapsedTime(started));
+                bytes, Stopwatch.GetElapsedTime(started)) { UsedScopedWindow = usedWindow };
         if (!canRun()) return Result(GenerationIngestionSliceStatus.Paused);
         token.ThrowIfCancellationRequested();
         _horizon ??= await repository.GetGenerationMetadataDiscoveryHorizonAsync(token).ConfigureAwait(false);
@@ -64,8 +86,18 @@ internal sealed class GenerationMetadataIngestionPump(
         // On a candidate page fall back to eight rows next time; do not retain
         // a page/queue across slices. Cursor stays at last processed candidate.
         int pageSize = adaptiveDiscovery && _wideNext ? SparseDiscoveryPageSize : SlicePageSize;
-        var page = await repository.DiscoverGenerationMetadataAsync(_afterId, _horizon.Value,
-            pageSize, token).ConfigureAwait(false);
+        GenerationMetadataDiscoveryPage page;
+        if(adaptiveScopedDiscovery && libraryId is { } activeLibrary)
+        {
+            usedWindow = UseConservativeWindow(_emptyWidePages,pageSize);
+            page = await repository.DiscoverScopedGenerationMetadataAsync(activeLibrary, _afterId,
+                _horizon.Value, pageSize, usedWindow, token).ConfigureAwait(false);
+            _emptyWidePages = NextEmptyWidePages(_emptyWidePages,pageSize,page);
+        }
+        else
+            page = await repository.DiscoverGenerationMetadataAsync(_afterId, _horizon.Value,
+                pageSize, token).ConfigureAwait(false);
+        observePhase?.Invoke(GenerationIngestionPhase.Discovery, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         scanned = page.Scanned;
         _wideNext = adaptiveDiscovery && !page.Items.Any(item =>
             libraryId is null || item.Source.LibraryId == libraryId.Value);
@@ -84,7 +116,8 @@ internal sealed class GenerationMetadataIngestionPump(
             GenerationMetadataLoadResult outcome;
             try
             {
-                outcome = await coordinator.LoadDiscoveredAsync(item, token).ConfigureAwait(false);
+                outcome = await coordinator.LoadDiscoveredAsync(item, token,
+                    cooperativeCandidate ? canRun : null, observePhase).ConfigureAwait(false);
             }
             catch (InvalidDataException)
             {
@@ -98,12 +131,14 @@ internal sealed class GenerationMetadataIngestionPump(
             }
             attempted++;
             bytes += outcome.MetadataBytesRead;
+            if (outcome.Status == GenerationMetadataLoadStatus.ForegroundPaused)
+                return Result(GenerationIngestionSliceStatus.Paused);
             if (outcome.Status == GenerationMetadataLoadStatus.Busy)
                 return Result(GenerationIngestionSliceStatus.Busy);
             if (outcome.Status == GenerationMetadataLoadStatus.Stored) stored++;
             else if (outcome.Status is GenerationMetadataLoadStatus.NoWork or GenerationMetadataLoadStatus.Cached) skipped++;
             else deferred++;
-            // Advance only after a non-busy result. Cancellation/exception
+            // Advance only after a non-busy, non-paused result. Cancellation/exception
             // before this point leaves the item eligible on the next slice.
             _afterId = item.Source.AssetId;
         }
@@ -113,6 +148,7 @@ internal sealed class GenerationMetadataIngestionPump(
         _horizon = null;
         _afterId = 0;
         _wideNext = false;
+        _emptyWidePages = 0;
         return completed;
     }
 
