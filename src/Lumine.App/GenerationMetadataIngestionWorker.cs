@@ -12,10 +12,33 @@ internal static class GenerationIngestionActivation
         !string.Equals(legacyPreview, "0", StringComparison.Ordinal);
 }
 
+// A runtime owns the lease through its entire teardown, not merely the
+// worker loop. Only the worker acquires it; the runtime releases after join
+// and catalog/pool cleanup. A cancelled waiter never releases another owner.
+internal sealed class GenerationIngestionLease(SemaphoreSlim gate)
+{
+    private int _held;
+    internal bool IsHeld => Volatile.Read(ref _held) != 0;
+
+    internal async Task AcquireAsync(CancellationToken token)
+    {
+        await gate.WaitAsync(token).ConfigureAwait(false);
+        Volatile.Write(ref _held, 1);
+    }
+
+    // Only after the acquiring worker has been joined.
+    internal void Release()
+    {
+        if (Interlocked.Exchange(ref _held, 0) != 0)
+            gate.Release();
+    }
+}
+
 // Diagnostic counters are independent atomic reads, not a transactional snapshot.
 internal readonly record struct GenerationIngestionDiagnostics(
     bool Running, long Stored, long Deferred, long CompletedSweeps,
-    long PausedSlices, long BusySlices, long SliceFailures, string? TerminalFault);
+    long PausedSlices, long BusySlices, long SliceFailures, string? TerminalFault,
+    bool WaitingForOwner);
 
 // Explicit lifetime owner. No fire-and-forget task, timer callback, or per-file queue.
 // A caller must await DisposeAsync before releasing the catalog/clearing pools.
@@ -24,6 +47,7 @@ internal sealed class GenerationMetadataIngestionWorker : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly object _disposeGate = new();
     private readonly Task _loop;
+    private readonly GenerationIngestionLease? _ownership;
     private Task? _disposeTask;
     private long _stored, _deferred, _sweeps, _sliceFailures, _pausedSlices, _busySlices;
     private string? _terminalFault;
@@ -38,13 +62,16 @@ internal sealed class GenerationMetadataIngestionWorker : IAsyncDisposable
     internal GenerationIngestionDiagnostics Snapshot() => new(!_loop.IsCompleted,
         Stored, Deferred, CompletedSweeps, Interlocked.Read(ref _pausedSlices),
         Interlocked.Read(ref _busySlices), SliceFailures,
-        TerminalFault ?? (_loop.IsFaulted ? "WorkerTaskFaulted" : null));
+        TerminalFault ?? (_loop.IsFaulted ? "WorkerTaskFaulted" : null),
+        !_loop.IsCompleted && _ownership is { IsHeld: false });
 
     internal GenerationMetadataIngestionWorker(
-        GenerationMetadataIngestionPump pump, Func<bool> canRun)
+        GenerationMetadataIngestionPump pump, Func<bool> canRun,
+        GenerationIngestionLease? ownership = null)
     {
         ArgumentNullException.ThrowIfNull(pump);
         ArgumentNullException.ThrowIfNull(canRun);
+        _ownership = ownership;
         _loop = Task.Run(() => RunAsync(pump, canRun, _stop.Token));
     }
 
@@ -54,6 +81,8 @@ internal sealed class GenerationMetadataIngestionWorker : IAsyncDisposable
         int consecutiveFailures = 0;
         try
         {
+            if (_ownership is not null)
+                await _ownership.AcquireAsync(token).ConfigureAwait(false);
             // Do not immediately compete with owner startup.
             await Task.Delay(TimeSpan.FromSeconds(1), token).ConfigureAwait(false);
             while (true)

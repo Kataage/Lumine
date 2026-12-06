@@ -42,6 +42,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
     private int _disposeStarted;
     // One worker across overlapping runtime opens/switches in this process.
     private static readonly SemaphoreSlim GenerationOwner = new(1, 1);
+    private readonly GenerationIngestionLease _generationLease = new(GenerationOwner);
     private readonly object _generationGate = new();
     private readonly string _databasePath;
     private GenerationMetadataIngestionWorker? _generationWorker;
@@ -82,24 +83,18 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
         {
             if (Volatile.Read(ref _disposeStarted) != 0 || _generationWorker is not null)
                 return false;
-            if (!GenerationOwner.Wait(0)) return false;
-            try
-            {
-                var repository = new LibraryRepository(new LibraryDatabase(_databasePath));
-                var coordinator = new GenerationMetadataCoordinator(repository);
-                // #825 measured sparse sweeps: preserve eight extraction attempts,
-                // widen only after a page without in-scope candidates.
-                var pump = new GenerationMetadataIngestionPump(repository, coordinator, Library.Id,
-                    adaptiveDiscovery: true);
-                MarkGenerationForegroundActivity();
-                _generationWorker = new GenerationMetadataIngestionWorker(pump, CanRunGenerationIngestion);
-                return true;
-            }
-            catch
-            {
-                GenerationOwner.Release();
-                throw;
-            }
+            var repository = new LibraryRepository(new LibraryDatabase(_databasePath));
+            var coordinator = new GenerationMetadataCoordinator(repository);
+            // #825 measured sparse sweeps: preserve eight extraction attempts,
+            // widen only after a page without in-scope candidates.
+            var pump = new GenerationMetadataIngestionPump(repository, coordinator, Library.Id,
+                adaptiveDiscovery: true);
+            MarkGenerationForegroundActivity();
+            // The owned task waits cancellably; never block attachment/UI or
+            // abandon a new runtime because an old one is still tearing down.
+            _generationWorker = new GenerationMetadataIngestionWorker(pump, CanRunGenerationIngestion,
+                _generationLease);
+            return true;
         }
     }
 
@@ -130,9 +125,8 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
             worker = _generationWorker;
             _generationWorker = null;
         }
-        if (worker is null) return;
-        try { await worker.DisposeAsync().ConfigureAwait(false); }
-        finally { GenerationOwner.Release(); }
+        if (worker is not null)
+            await worker.DisposeAsync().ConfigureAwait(false);
     }
 
     public string LibraryRoot { get; }
@@ -764,6 +758,9 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
                 LibraryDatabase.ClearPools();
             }
 
+            // The old generation owner is fully drained, including the
+            // checkpoint and shared pool cleanup, before another can ingest.
+            _generationLease.Release();
             if (failure is not null)
             {
                 throw failure;
@@ -778,6 +775,8 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
         }
         finally
         {
+            // Idempotent on exceptional teardown, after the worker join.
+            _generationLease.Release();
             _queryGate.Release();
         }
     }

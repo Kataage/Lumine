@@ -381,6 +381,81 @@ internal static class GenerationMetadataCoordinatorSmoke
                     Volatile.Read(ref backoffCalls)==1,"cancellation during retry joins without another attempt");
             }
             Console.WriteLine("[metadata-825-worker-fault] four-failure stop, sanitized diagnostics, transient recovery and cancellation during backoff passed");
+
+            // #827: hold the old owner's lease after its worker has joined,
+            // exactly as Runtime does through catalog teardown. A cancelled
+            // contender must not release it; a surviving contender must wait.
+            using var ownerGate=new SemaphoreSlim(1,1);
+            var firstLease=new GenerationIngestionLease(ownerGate);
+            var oldWorker=new GenerationMetadataIngestionWorker(
+                new GenerationMetadataIngestionPump(pumpRepo,new GenerationMetadataCoordinator(pumpRepo),pumpLibrary.Id,true),
+                ()=>true,firstLease);
+            try
+            {
+                await using(oldWorker)
+                {
+                    using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                    while(oldWorker.CompletedSweeps==0)
+                        await Task.Delay(20,deadline.Token);
+                    Require(firstLease.IsHeld&&ownerGate.CurrentCount==0,"old worker acquired owner");
+                }
+                Require(oldWorker.Completion.IsCompletedSuccessfully&&firstLease.IsHeld,
+                    "old owner retained through teardown after worker join");
+                var newAsset=await AddPumpFile("owner-handoff.png");
+                var cancelledLease=new GenerationIngestionLease(ownerGate);
+                var cancelledWorker=new GenerationMetadataIngestionWorker(
+                    new GenerationMetadataIngestionPump(pumpRepo,new GenerationMetadataCoordinator(pumpRepo),pumpLibrary.Id,true),
+                    ()=>throw new InvalidOperationException("cancelled waiter executed work"),cancelledLease);
+                await using(cancelledWorker)
+                {
+                    Require(cancelledWorker.Snapshot().WaitingForOwner,"contender waiting");
+                    await cancelledWorker.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+                }
+                cancelledLease.Release();
+                Require(cancelledWorker.Completion.IsCompletedSuccessfully&&!cancelledLease.IsHeld&&
+                    cancelledWorker.SliceFailures==0&&ownerGate.CurrentCount==0,"cancelled contender did not release owner");
+
+                var nextLease=new GenerationIngestionLease(ownerGate);
+                var nextWorker=new GenerationMetadataIngestionWorker(
+                    new GenerationMetadataIngestionPump(pumpRepo,new GenerationMetadataCoordinator(pumpRepo),pumpLibrary.Id,true),
+                    ()=>true,nextLease);
+                try
+                {
+                    await using(nextWorker)
+                    {
+                        Require(nextWorker.Snapshot().WaitingForOwner&&nextWorker.Stored==0&&
+                            !nextLease.IsHeld,"new worker waits without processing");
+                        var beforeHandoff=await pumpRepo.DiscoverGenerationMetadataAsync(newAsset.Id-1,newAsset.Id,1);
+                        Require(beforeHandoff.Items.Count==1,"new asset pending before handoff");
+                        firstLease.Release();
+                        firstLease.Release(); // idempotent, cannot release next owner
+                        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                        while(nextWorker.CompletedSweeps==0)
+                        {
+                            Require(!nextWorker.Completion.IsCompleted,"next worker stopped while acquiring owner");
+                            await Task.Delay(20,deadline.Token);
+                        }
+                        Require(nextLease.IsHeld&&!nextWorker.Snapshot().WaitingForOwner&&
+                            nextWorker.Stored==1&&nextWorker.SliceFailures==0&&
+                            (await pumpRepo.DiscoverGenerationMetadataAsync(newAsset.Id-1,newAsset.Id,1)).Current==1,
+                            "surviving contender took owner and stored exact pending asset");
+                    }
+                    Require(nextWorker.Completion.IsCompletedSuccessfully&&nextLease.IsHeld,
+                        "next owner retained until teardown");
+                }
+                finally
+                {
+                    await nextWorker.DisposeAsync();
+                    nextLease.Release();
+                }
+            }
+            finally
+            {
+                await oldWorker.DisposeAsync();
+                firstLease.Release();
+            }
+            Require(ownerGate.CurrentCount==1,"all owner leases released exactly once");
+            Console.WriteLine("[metadata-827-handoff] retained owner after join, cancelled waiter isolation, automatic handoff and real store passed");
         }
         finally
         {

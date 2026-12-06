@@ -4085,7 +4085,7 @@ public sealed class MainWindow : Window
         if (runtime.SnapshotGenerationIngestion() is { } generation)
         {
             builder.AppendLine(
-                $"Generation ingestion: running={generation.Running}, stored={generation.Stored}, deferred={generation.Deferred}, sweeps={generation.CompletedSweeps}, paused={generation.PausedSlices}, busy={generation.BusySlices}, failures={generation.SliceFailures}");
+                $"Generation ingestion: running={generation.Running}, waiting_for_owner={generation.WaitingForOwner}, stored={generation.Stored}, deferred={generation.Deferred}, sweeps={generation.CompletedSweeps}, paused={generation.PausedSlices}, busy={generation.BusySlices}, failures={generation.SliceFailures}");
             if (generation.TerminalFault is { } fault)
                 builder.AppendLine($"Generation ingestion terminal fault: {fault}");
         }
@@ -4326,8 +4326,8 @@ public sealed class MainWindow : Window
                 {
                     bool started = _runtime.TryStartGenerationIngestion();
                     _host?.Log.Write("generation", started
-                        ? "Generation ingestion started."
-                        : "Generation ingestion not started: another owner or runtime closing.");
+                        ? "Generation ingestion scheduled (cancellable owner acquisition)."
+                        : "Generation ingestion not scheduled: already requested or runtime closing.");
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException &&
                     exception is not OutOfMemoryException && exception is not AccessViolationException)
