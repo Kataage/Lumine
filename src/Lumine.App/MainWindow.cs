@@ -514,6 +514,16 @@ public sealed class MainWindow : Window
         Opened += OnOpened;
         Closing += OnClosing;
         KeyDown += OnMainWindowKeyDown;
+        // Tunneling sees consumed child input without changing its routing.
+        AddHandler(InputElement.PointerPressedEvent,
+            (_, _) => _runtime?.MarkGenerationForegroundActivity(),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(InputElement.PointerWheelChangedEvent,
+            (_, _) => _runtime?.MarkGenerationForegroundActivity(),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(InputElement.KeyDownEvent,
+            (_, _) => _runtime?.MarkGenerationForegroundActivity(),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
     }
 
     internal CoreViewerRuntime? CurrentRuntime =>
@@ -4072,6 +4082,18 @@ public sealed class MainWindow : Window
         builder.AppendLine(
             $"Assets: {runtime.AssetCount.ToString("N0", CultureInfo.InvariantCulture)}");
 
+        if (runtime.SnapshotGenerationIngestion() is { } generation)
+        {
+            builder.AppendLine(
+                $"Generation ingestion: running={generation.Running}, stored={generation.Stored}, deferred={generation.Deferred}, sweeps={generation.CompletedSweeps}, paused={generation.PausedSlices}, busy={generation.BusySlices}, failures={generation.SliceFailures}");
+            if (generation.TerminalFault is { } fault)
+                builder.AppendLine($"Generation ingestion terminal fault: {fault}");
+        }
+        else
+        {
+            builder.AppendLine("Generation ingestion: inactive");
+        }
+
         var cacheStats =
             await runtime.ThumbnailCache.GetStatsAsync(
                 cancellationToken).ConfigureAwait(true);
@@ -4291,6 +4313,30 @@ public sealed class MainWindow : Window
             _host?.Log.Write(
                 "library",
                 $"Opened {_runtime.LibraryRoot} with {_runtime.AssetCount:N0} assets.");
+
+            // Default-on for the attached library only, after Viewer setup.
+            // Controlled acceptance arms manage their own start explicitly.
+            string? generationMode = Program.Acceptance is null ? null :
+                Environment.GetEnvironmentVariable("LUMINE_GENERATION_INGESTION_ACCEPTANCE");
+            if (GenerationIngestionActivation.ShouldStartOnAttach(generationMode,
+                    Environment.GetEnvironmentVariable("LUMINE_GENERATION_INGESTION"),
+                    Environment.GetEnvironmentVariable("LUMINE_GENERATION_INGESTION_PREVIEW")))
+            {
+                try
+                {
+                    bool started = _runtime.TryStartGenerationIngestion();
+                    _host?.Log.Write("generation", started
+                        ? "Generation ingestion started."
+                        : "Generation ingestion not started: another owner or runtime closing.");
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException &&
+                    exception is not OutOfMemoryException && exception is not AccessViolationException)
+                {
+                    // Optional background ingestion must not make the Viewer
+                    // unusable. Acceptance separately verifies owner startup.
+                    _host?.Log.Write("generation", $"Generation ingestion start failed: {exception.GetType().Name}");
+                }
+            }
         }
         catch (OperationCanceledException)
             when (operationToken.IsCancellationRequested)

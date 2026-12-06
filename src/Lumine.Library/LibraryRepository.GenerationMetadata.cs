@@ -47,14 +47,28 @@ public sealed partial class LibraryRepository
         command.Parameters.AddWithValue("$parser", GenerationMetadataVersions.ParserVersion);
     }
 
-    // Only the catalog's current technical identity is authoritative. A missing identity
-    // must not be substituted by a timestamp-only match. This API never opens a source file.
+    // A current technical identity takes precedence. If none exists, an independently
+    // guarded generation row supplies its own identity. The caller must validate the
+    // exact fast stamp against the source handle; stat-only matches are never enough.
+    // This API never opens a source file.
     public async Task<MetadataDocument?> GetGenerationMetadataAsync(
         SourceStamp source, CancellationToken cancellationToken = default) =>
         (await GetGenerationMetadataEntryAsync(source, cancellationToken).ConfigureAwait(false))?.Document;
 
-    public async Task<GenerationMetadataCacheEntry?> GetGenerationMetadataEntryAsync(
-        SourceStamp source, CancellationToken cancellationToken = default)
+    public Task<GenerationMetadataCacheEntry?> GetGenerationMetadataEntryAsync(
+        SourceStamp source, CancellationToken cancellationToken = default) =>
+        GetGenerationMetadataEntryCoreAsync(source, null, cancellationToken);
+
+    // Independent read/refresh uses the same path and enabled-state guard as its write.
+    public Task<GenerationMetadataCacheEntry?> GetDiscoveredGenerationMetadataEntryAsync(
+        SourceStamp source, string expectedRelativePath, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedRelativePath);
+        return GetGenerationMetadataEntryCoreAsync(source, expectedRelativePath, cancellationToken);
+    }
+
+    private async Task<GenerationMetadataCacheEntry?> GetGenerationMetadataEntryCoreAsync(
+        SourceStamp source, string? discoveredPath, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!IsFastGenerationStamp(source)) return null;
@@ -63,16 +77,21 @@ public sealed partial class LibraryRepository
         command.CommandText = """
             SELECT g.document, g.status, g.cache_revision, g.storage_encoding
             FROM assets AS a
-            JOIN asset_technical_metadata AS t ON t.asset_id = a.id AND t.source_revision = a.source_revision
+            LEFT JOIN asset_technical_metadata AS t ON t.asset_id = a.id AND t.source_revision = a.source_revision
             JOIN asset_generation_metadata AS g ON g.asset_id = a.id AND g.source_revision = a.source_revision
             WHERE a.library_id = $library AND a.id = $asset AND a.source_revision = $revision
               AND a.file_size = $size AND a.modified_at_utc_ticks = $modified
-              AND t.source_identity = $identity
+              AND (t.asset_id IS NULL OR t.source_identity = $identity)
               AND g.source_size = $size AND g.source_modified_utc_ticks = $modified
               AND g.source_identity = $identity AND g.contract_version = $contract AND g.parser_version = $parser
+              AND ($discovered_path IS NULL OR (
+                  a.relative_path = $discovered_path COLLATE BINARY
+                  AND a.extension IN ('png','jpg','jpeg','webp')
+                  AND EXISTS (SELECT 1 FROM libraries AS l WHERE l.id = a.library_id AND l.is_enabled = 1)))
               AND length(g.document) BETWEEN 1 AND 67108864;
             """;
         BindGenerationStamp(command, source);
+        command.Parameters.AddWithValue("$discovered_path", (object?)discoveredPath ?? DBNull.Value);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) return null;
         var payload = reader.GetFieldValue<byte[]>(0);
@@ -104,6 +123,30 @@ public sealed partial class LibraryRepository
         MetadataDocument document, CancellationToken cancellationToken = default) =>
         StoreGenerationMetadataCoreAsync(document, null, cancellationToken);
 
+    // Automatic ingestion only: caller must obtain the exact fast identity from
+    // OpenReadGuard on the catalog path, verify before/after parsing, and keep that
+    // handle open through the awaited COMMIT. If technical identity is absent,
+    // persist the generation document and its observed identity atomically without
+    // fabricating technical dimensions. Never replace a conflicting technical stamp.
+    // Discovered path is matched byte-for-byte, and enabled state and format are
+    // checked in the same transaction. Ordinary Store retains its stricter contract.
+    public Task<bool> StoreDiscoveredGenerationMetadataAsync(MetadataDocument document,
+        string expectedRelativePath, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedRelativePath);
+        return StoreGenerationMetadataCoreAsync(document, null, cancellationToken,
+            discoveredPath: expectedRelativePath);
+    }
+
+    public Task<bool> RefreshDiscoveredGenerationMetadataAsync(MetadataDocument document,
+        string expectedRelativePath, long expectedCacheRevision, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedRelativePath);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(expectedCacheRevision);
+        return StoreGenerationMetadataCoreAsync(document, expectedCacheRevision, cancellationToken,
+            discoveredPath: expectedRelativePath);
+    }
+
     // Diagnostic observer measures the actual successful COMMIT, not total save time.
     public async Task<(bool Stored, long CommitTicks)> StoreGenerationMetadataMeasuredAsync(
         MetadataDocument document, CancellationToken cancellationToken = default)
@@ -124,7 +167,8 @@ public sealed partial class LibraryRepository
     }
 
     private async Task<bool> StoreGenerationMetadataCoreAsync(MetadataDocument document,
-        long? expectedCacheRevision, CancellationToken cancellationToken, Action<long>? commitObserver = null)
+        long? expectedCacheRevision, CancellationToken cancellationToken, Action<long>? commitObserver = null,
+        string? discoveredPath = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         cancellationToken.ThrowIfCancellationRequested();
@@ -149,13 +193,17 @@ public sealed partial class LibraryRepository
             INSERT INTO asset_generation_metadata(
                 asset_id, source_revision, source_size, source_modified_utc_ticks, source_identity,
                 contract_version, parser_version, status, cache_revision, document, parsed_at_utc_ticks, storage_encoding)
-            SELECT a.id, a.source_revision, a.file_size, a.modified_at_utc_ticks, t.source_identity,
+            SELECT a.id, a.source_revision, a.file_size, a.modified_at_utc_ticks, $identity,
                 $contract, $parser, $status, 1, $document, $parsed, $encoding
             FROM assets AS a
-            JOIN asset_technical_metadata AS t ON t.asset_id = a.id AND t.source_revision = a.source_revision
+            LEFT JOIN asset_technical_metadata AS t ON t.asset_id = a.id AND t.source_revision = a.source_revision
             WHERE a.library_id = $library AND a.id = $asset AND a.source_revision = $revision
               AND a.file_size = $size AND a.modified_at_utc_ticks = $modified
-              AND t.source_identity = $identity
+              AND (t.source_identity = $identity OR ($discovered_path IS NOT NULL AND t.asset_id IS NULL))
+              AND ($discovered_path IS NULL OR (
+                  a.relative_path = $discovered_path COLLATE BINARY
+                  AND a.extension IN ('png','jpg','jpeg','webp')
+                  AND EXISTS (SELECT 1 FROM libraries AS l WHERE l.id = a.library_id AND l.is_enabled = 1)))
               AND ($expected_cache IS NULL OR EXISTS (
                   SELECT 1 FROM asset_generation_metadata AS g
                   WHERE g.asset_id = a.id AND g.source_revision = a.source_revision
@@ -171,6 +219,9 @@ public sealed partial class LibraryRepository
                 document = excluded.document, parsed_at_utc_ticks = excluded.parsed_at_utc_ticks,
                 storage_encoding = excluded.storage_encoding
             WHERE asset_generation_metadata.cache_revision < 9223372036854775807
+              AND ($discovered_path IS NULL OR (
+                  asset_generation_metadata.contract_version <= excluded.contract_version
+                  AND asset_generation_metadata.parser_version <= excluded.parser_version))
               AND (
                 ($expected_cache IS NULL AND (
                   asset_generation_metadata.source_revision < excluded.source_revision
@@ -194,6 +245,7 @@ public sealed partial class LibraryRepository
               );
             """;
         BindGenerationStamp(command, document.Source);
+        command.Parameters.AddWithValue("$discovered_path", (object?)discoveredPath ?? DBNull.Value);
         command.Parameters.AddWithValue("$expected_cache", (object?)expectedCacheRevision ?? DBNull.Value);
         command.Parameters.AddWithValue("$status", (int)document.Status);
         command.Parameters.Add("$document", SqliteType.Blob).Value = payload;

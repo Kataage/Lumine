@@ -470,12 +470,20 @@ public sealed partial class LibraryRepository
                     a.relative_path_key,
                     a.file_size,
                     a.modified_at_utc_ticks,
-                    tm.source_identity
+                    COALESCE(tm.source_identity, gm.source_identity),
+                    CASE WHEN tm.asset_id IS NULL THEN 1 ELSE 0 END
                 FROM assets AS a
-                INNER JOIN asset_technical_metadata AS tm
+                LEFT JOIN asset_technical_metadata AS tm
                   ON tm.asset_id = a.id
                  AND tm.source_revision = a.source_revision
+                LEFT JOIN asset_generation_metadata AS gm
+                  ON gm.asset_id = a.id
+                 AND gm.source_revision = a.source_revision
+                 AND gm.source_size = a.file_size
+                 AND gm.source_modified_utc_ticks = a.modified_at_utc_ticks
+                 AND tm.asset_id IS NULL
                 WHERE a.library_id = $library_id
+                  AND (tm.asset_id IS NOT NULL OR gm.asset_id IS NOT NULL)
                   AND a.relative_path_key IN (
                       {string.Join(", ", parameterNames)}
                   );
@@ -492,7 +500,8 @@ public sealed partial class LibraryRepository
                     reader.GetString(2),
                     reader.GetInt64(3),
                     reader.GetInt64(4),
-                    reader.GetString(5));
+                    reader.GetString(5),
+                    reader.GetInt64(6) != 0);
                 result[tracked.RelativePathKey] = tracked;
             }
         }

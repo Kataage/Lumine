@@ -807,11 +807,40 @@ jobs:
           New-Item -ItemType Directory -Force -Path $data | Out-Null
           New-Item -ItemType Directory -Force -Path $library | Out-Null
 
+          # WinExe does not reliably set LASTEXITCODE when invoked directly by
+          # PowerShell. Own the process, wait for exit, and fail closed.
+          function Invoke-ProductSmoke([string]$Executable, [string[]]$Arguments) {
+            $start = [System.Diagnostics.ProcessStartInfo]::new()
+            $start.FileName = $Executable
+            $start.UseShellExecute = $false
+            foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
+            $process = [System.Diagnostics.Process]::Start($start)
+            if ($null -eq $process) { throw "Product smoke process did not start." }
+            try {
+              if (-not $process.WaitForExit(180000)) {
+                $process.Kill($true)
+                $process.WaitForExit()
+                throw "Product smoke timed out after 180 seconds."
+              }
+              if ($process.ExitCode -ne 0) { throw "Product smoke exit code $($process.ExitCode)." }
+            }
+            finally { $process.Dispose() }
+          }
+
           foreach ($launch in 1..3) {
             Write-Host "NativeAOT lifecycle launch $launch"
-            & $exe --product-smoke "--data-dir=$data" "--library-dir=$library"
-            if ($LASTEXITCODE -ne 0) {
-              exit $LASTEXITCODE
+            $launchStarted = [DateTimeOffset]::UtcNow
+            Invoke-ProductSmoke -Executable $exe -Arguments @('--product-smoke', "--data-dir=$data", "--library-dir=$library")
+
+            # The GUI-subsystem executable logs these assertions to disk,
+            # not stdout. Require markers produced by this exact launch.
+            $runtimeLog = Join-Path $data "logs/runtime.log"
+            foreach ($tag in @('[metadata-821-aot]', '[metadata-823-aot]', '[metadata-825-aot]', '[metadata-825-owner]', 'Clean shutdown commit completed.')) {
+              $matching = @(Select-String -LiteralPath $runtimeLog -SimpleMatch $tag | Where-Object {
+                [DateTimeOffset]::Parse(($_.Line -split ' ', 2)[0]) -ge $launchStarted
+              })
+              if ($matching.Count -eq 0) { throw "Missing $tag in current NativeAOT launch $launch." }
+              Write-Host $matching[-1].Line
             }
 
             $marker = Join-Path $data "runtime.unclean"
@@ -823,6 +852,7 @@ jobs:
             if ((Test-Path $wal) -and ((Get-Item $wal).Length -ne 0)) {
               throw "Clean product smoke left a non-empty SQLite WAL after launch $launch."
             }
+            Write-Host "[metadata-825-lifecycle] launch=$launch PASS"
           }
 
       - name: Verify NativeAOT package is portable by default
@@ -843,10 +873,36 @@ jobs:
           }
           New-Item -ItemType Directory -Force -Path $library | Out-Null
 
+          # WinExe does not reliably set LASTEXITCODE when invoked directly by
+          # PowerShell. Own the process, wait for exit, and fail closed.
+          function Invoke-ProductSmoke([string]$Executable, [string[]]$Arguments) {
+            $start = [System.Diagnostics.ProcessStartInfo]::new()
+            $start.FileName = $Executable
+            $start.UseShellExecute = $false
+            foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
+            $process = [System.Diagnostics.Process]::Start($start)
+            if ($null -eq $process) { throw "Product smoke process did not start." }
+            try {
+              if (-not $process.WaitForExit(180000)) {
+                $process.Kill($true)
+                $process.WaitForExit()
+                throw "Product smoke timed out after 180 seconds."
+              }
+              if ($process.ExitCode -ne 0) { throw "Product smoke exit code $($process.ExitCode)." }
+            }
+            finally { $process.Dispose() }
+          }
+
           try {
-            & $exe --product-smoke "--library-dir=$library"
-            if ($LASTEXITCODE -ne 0) {
-              exit $LASTEXITCODE
+            $launchStarted = [DateTimeOffset]::UtcNow
+            Invoke-ProductSmoke -Executable $exe -Arguments @('--product-smoke', "--library-dir=$library")
+            $runtimeLog = Join-Path $portableData "logs/runtime.log"
+            foreach ($tag in @('[metadata-825-aot]', '[metadata-825-owner]', 'Clean shutdown commit completed.')) {
+              $matching = @(Select-String -LiteralPath $runtimeLog -SimpleMatch $tag | Where-Object {
+                [DateTimeOffset]::Parse(($_.Line -split ' ', 2)[0]) -ge $launchStarted
+              })
+              if ($matching.Count -eq 0) { throw "Missing $tag in portable NativeAOT launch." }
+              Write-Host $matching[-1].Line
             }
 
             $database = Join-Path $portableData "library.db"
@@ -863,6 +919,7 @@ jobs:
             if ((Test-Path -LiteralPath $wal) -and ((Get-Item -LiteralPath $wal).Length -ne 0)) {
               throw "Default packaged portable smoke left a non-empty SQLite WAL."
             }
+            Write-Host "[metadata-825-lifecycle] portable PASS"
           }
           finally {
             if (Test-Path -LiteralPath $portableData) {
@@ -902,6 +959,19 @@ jobs:
           if ($env:DEFAULT_RESULT -ne "success") {
             throw "Default NativeAOT acceptance path failed; A/B outcomes are printed above."
           }
+
+      - name: Measure generation ingestion foreground Viewer A/B
+        shell: pwsh
+        run: ./build/Test-GenerationIngestionViewer.ps1 -NativeAotDirectory "./artifacts/native-aot" -OutputDirectory "./artifacts/generation-viewer-evidence" -ExpectedRevision $env:GITHUB_SHA
+
+      - name: Retain generation Viewer evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: generation-viewer-evidence-${{ github.run_id }}
+          path: artifacts/generation-viewer-evidence/
+          if-no-files-found: warn
+          retention-days: 14
 
       # Acceptance probes execute the distributable tree; restore a first-run-clean package before upload.
       - name: Sanitize NativeAOT acceptance package

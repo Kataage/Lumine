@@ -10,6 +10,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Lumine.Library.Smoke/GenerationStorageIntegrationSmoke.cs" Link="GenerationStorageIntegrationSmoke.cs" />
+    <Compile Include="../../src/Lumine.App/GenerationMetadataCoordinator.cs" Link="Product/GenerationMetadataCoordinator.cs" />
+    <Compile Include="../../src/Lumine.App/GenerationMetadataIngestionPump.cs" Link="Product/GenerationMetadataIngestionPump.cs" />
     <ProjectReference Include="../../src/Lumine.Image/Lumine.Image.csproj" />
     <ProjectReference Include="../../src/Lumine.Library/Lumine.Library.csproj" />
   </ItemGroup>

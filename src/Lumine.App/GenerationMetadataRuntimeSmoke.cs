@@ -8,7 +8,7 @@ namespace Lumine.App;
 // library and app data. This executes the actual compiled App -> Image -> Library path.
 internal static class GenerationMetadataRuntimeSmoke
 {
-    internal static async Task RunAsync(AppEventLog log, CancellationToken token)
+    internal static async Task RunAsync(AppEventLog log, CoreResourcePolicy resourcePolicy, CancellationToken token)
     {
         string root = Path.Combine(Path.GetTempPath(), "lumine-metadata-aot-" + Guid.NewGuid().ToString("N"));
         string libraryPath = Path.Combine(root, "images");
@@ -67,6 +67,119 @@ internal static class GenerationMetadataRuntimeSmoke
             Require((await File.ReadAllBytesAsync(path, token).ConfigureAwait(false)).SequenceEqual(png), "original unchanged");
             log.Write("product-smoke", "[metadata-821-aot] actual product extraction, SQLite JSON roundtrip, refresh, reopen and cache passed.");
             log.Write("product-smoke", "[metadata-823-aot] default compressed storage, refresh and cache reopen passed.");
+
+            // Actual NativeAOT worker lifetime, using the same reopened catalog.
+            // No technical probe or thumbnail generation for this new fixture.
+            const string unvisited = "unvisited.png";
+            string unvisitedPath = Path.Combine(libraryPath, unvisited);
+            await File.WriteAllBytesAsync(unvisitedPath, png, token).ConfigureAwait(false);
+            var unvisitedInfo = new FileInfo(unvisitedPath);
+            await repository.UpsertAssetsAsync(library.Id,
+                [new AssetUpsert(unvisited, unvisitedInfo.Length, new DateTimeOffset(unvisitedInfo.LastWriteTimeUtc))], token)
+                .ConfigureAwait(false);
+            var unvisitedAsset = await repository.GetAssetAsync(library.Id, unvisited, token).ConfigureAwait(false)
+                ?? throw new InvalidOperationException("NativeAOT unvisited asset missing.");
+            var pump = new GenerationMetadataIngestionPump(repository, coordinator);
+            var firstPause = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int allow = 0;
+            var worker = new GenerationMetadataIngestionWorker(pump, () =>
+            {
+                if (Volatile.Read(ref allow) != 0) return true;
+                firstPause.TrySetResult();
+                return false;
+            });
+            await using (worker)
+            {
+                await firstPause.Task.WaitAsync(TimeSpan.FromSeconds(30), token).ConfigureAwait(false);
+                Require(worker.Stored == 0 && worker.CompletedSweeps == 0, "AOT worker foreground pause");
+                Volatile.Write(ref allow, 1);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                deadline.CancelAfter(TimeSpan.FromSeconds(30));
+                while (worker.CompletedSweeps == 0)
+                {
+                    Require(!worker.Completion.IsCompleted, "AOT worker unexpectedly stopped");
+                    await Task.Delay(20, deadline.Token).ConfigureAwait(false);
+                }
+                Require(worker.Stored == 1 && worker.Deferred == 0 && worker.SliceFailures == 0 &&
+                    worker.TerminalFault is null, "AOT worker one automatic commit");
+            }
+            await worker.DisposeAsync().ConfigureAwait(false);
+            Require(worker.Completion.IsCompletedSuccessfully, "AOT worker joined on disposal");
+            var untouched = await repository.GetAssetAsync(library.Id, unvisited, token).ConfigureAwait(false);
+            Require(untouched is not null && untouched.Id == unvisitedAsset.Id &&
+                untouched.SourceIdentity is null && untouched.Width is null && untouched.Height is null,
+                "AOT unvisited technical fields untouched");
+            var independent = await coordinator.LoadAsync(library.Id, unvisited, token).ConfigureAwait(false);
+            Require(independent.Status == GenerationMetadataLoadStatus.Cached && independent.MetadataBytesRead == 0 &&
+                independent.Document?.Stages.Single().SeedDecimal == "18446744073709551615", "AOT independent cached read");
+            Require((await repository.GetDiscoveredGenerationMetadataEntryAsync(independent.Document!.Source, unvisited, token)
+                .ConfigureAwait(false))?.IsCompressed == true, "AOT worker persisted compressed cache");
+            Require((await File.ReadAllBytesAsync(unvisitedPath, token).ConfigureAwait(false)).SequenceEqual(png),
+                "AOT automatic source unchanged");
+            log.Write("product-smoke", "[metadata-825-aot] worker foreground pause, automatic independent compressed store, cache read and joined shutdown passed.");
+
+            // Real CoreViewerRuntime lifetime on an isolated app-data catalog,
+            // not the caller's product-smoke library. Both starts must acquire
+            // the same process-wide owner lease; repeated starts are refused.
+            var runtimePaths = AppDataPaths.FromRoot(Path.Combine(root, "runtime-data"));
+            for (int iteration = 0; iteration < 2; iteration++)
+            {
+                var runtime = await CoreViewerRuntime.OpenAsync(libraryPath, runtimePaths, resourcePolicy,
+                    cancellationToken: token).ConfigureAwait(false);
+                await using (runtime)
+                {
+                    Require(runtime.TryStartGenerationIngestion(), "AOT runtime owner acquired");
+                    Require(!runtime.TryStartGenerationIngestion(), "AOT duplicate owner refused");
+                    Require(runtime.AssetCount == 2, "AOT runtime fixture count");
+                    using var ownerDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    ownerDeadline.CancelAfter(TimeSpan.FromSeconds(30));
+                    if (iteration == 0)
+                    {
+                        // Exercise the real Runtime foreground predicate rather
+                        // than the standalone worker's injected test predicate.
+                        while (true)
+                        {
+                            runtime.MarkGenerationForegroundActivity();
+                            var snapshot = runtime.SnapshotGenerationIngestion()
+                                ?? throw new InvalidOperationException("Runtime ingestion owner missing.");
+                            Require(snapshot.Running && snapshot.TerminalFault is null &&
+                                snapshot.Stored == 0, "AOT owner input suppresses new ingestion");
+                            if (snapshot.PausedSlices > 0) break;
+                            await Task.Delay(50, ownerDeadline.Token).ConfigureAwait(false);
+                        }
+                    }
+                    // Release input pressure and require the actual owner to
+                    // complete an automatic sweep of its own synced catalog.
+                    while (true)
+                    {
+                        var snapshot = runtime.SnapshotGenerationIngestion()
+                            ?? throw new InvalidOperationException("Runtime ingestion owner missing.");
+                        Require(snapshot.Running && snapshot.TerminalFault is null &&
+                            snapshot.SliceFailures == 0, "AOT owner healthy");
+                        if (snapshot.CompletedSweeps > 0)
+                        {
+                            Require(snapshot.Stored == (iteration == 0 ? 2 : 0) &&
+                                snapshot.Deferred == 0, "AOT owner first ingest and reopen no-op");
+                            break;
+                        }
+                        await Task.Delay(25, ownerDeadline.Token).ConfigureAwait(false);
+                    }
+                    // Verify exact cache contents, not merely worker counters.
+                    var runtimeRepository = new LibraryRepository(new LibraryDatabase(runtimePaths.DatabasePath));
+                    var runtimeCoordinator = new GenerationMetadataCoordinator(runtimeRepository);
+                    foreach (string name in new[] { relative, unvisited })
+                    {
+                        var result = await runtimeCoordinator.LoadAsync(runtime.Library.Id, name, token).ConfigureAwait(false);
+                        Require(result.Status == GenerationMetadataLoadStatus.Cached && result.MetadataBytesRead == 0 &&
+                            result.Document?.Stages.Single().SeedDecimal == "18446744073709551615", "AOT owner guarded cache");
+                        var entry = await runtimeRepository.GetGenerationMetadataEntryAsync(result.Document!.Source, token).ConfigureAwait(false);
+                        Require(entry?.CacheRevision == 1 && entry.IsCompressed, "AOT owner no duplicate refresh");
+                    }
+                }
+                Require(!runtime.TryStartGenerationIngestion() && runtime.SnapshotGenerationIngestion() is null,
+                    "AOT disposed runtime cannot restart");
+            }
+            log.Write("product-smoke", "[metadata-825-owner] actual Core Viewer ownership, input pause, two automatic stores, guarded cache, joined teardown and reopen no-op passed.");
         }
         finally
         {

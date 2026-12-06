@@ -106,7 +106,7 @@ internal static class ProductRuntimeSmoke
                 "Product runtime left a non-empty SQLite WAL after coordinated shutdown.");
         }
 
-        await GenerationMetadataRuntimeSmoke.RunAsync(host.Log, cancellationToken).ConfigureAwait(false);
+        await GenerationMetadataRuntimeSmoke.RunAsync(host.Log, host.ResourcePolicy, cancellationToken).ConfigureAwait(false);
     }
 
     private sealed class SmokeOpenProgress(AppEventLog log)

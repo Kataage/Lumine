@@ -40,9 +40,16 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
     private readonly TaskCompletionSource _disposeCompletion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _disposeStarted;
+    // One worker across overlapping runtime opens/switches in this process.
+    private static readonly SemaphoreSlim GenerationOwner = new(1, 1);
+    private readonly object _generationGate = new();
+    private readonly string _databasePath;
+    private GenerationMetadataIngestionWorker? _generationWorker;
+    private long _generationLastInput = Environment.TickCount64;
 
     private CoreViewerRuntime(
         string libraryRoot,
+        string databasePath,
         LibraryInfo library,
         long assetCount,
         LibraryService libraryService,
@@ -54,6 +61,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
         ViewerDetailSession detailSession)
     {
         LibraryRoot = libraryRoot;
+        _databasePath = databasePath;
         Library = library;
         AssetCount = assetCount;
         LibraryService = libraryService;
@@ -64,6 +72,67 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
         _assetProvider = assetProvider;
         ViewerSession = viewerSession;
         DetailSession = detailSession;
+    }
+
+    // Call only after a successfully opened runtime has been attached to its owner.
+    // Default activation is selected by the attached MainWindow owner.
+    internal bool TryStartGenerationIngestion()
+    {
+        lock (_generationGate)
+        {
+            if (Volatile.Read(ref _disposeStarted) != 0 || _generationWorker is not null)
+                return false;
+            if (!GenerationOwner.Wait(0)) return false;
+            try
+            {
+                var repository = new LibraryRepository(new LibraryDatabase(_databasePath));
+                var coordinator = new GenerationMetadataCoordinator(repository);
+                // #825 measured sparse sweeps: preserve eight extraction attempts,
+                // widen only after a page without in-scope candidates.
+                var pump = new GenerationMetadataIngestionPump(repository, coordinator, Library.Id,
+                    adaptiveDiscovery: true);
+                MarkGenerationForegroundActivity();
+                _generationWorker = new GenerationMetadataIngestionWorker(pump, CanRunGenerationIngestion);
+                return true;
+            }
+            catch
+            {
+                GenerationOwner.Release();
+                throw;
+            }
+        }
+    }
+
+    internal GenerationIngestionDiagnostics? SnapshotGenerationIngestion()
+    {
+        lock (_generationGate)
+            return _generationWorker?.Snapshot();
+    }
+
+    internal void MarkGenerationForegroundActivity() =>
+        Interlocked.Exchange(ref _generationLastInput, Environment.TickCount64);
+
+    private bool CanRunGenerationIngestion()
+    {
+        if (Volatile.Read(ref _disposeStarted) != 0 || _queryGate.CurrentCount == 0 ||
+            Environment.TickCount64 - Interlocked.Read(ref _generationLastInput) < 750)
+            return false;
+        var queue = _thumbnailPipeline.QueueSnapshot;
+        return queue.InteractiveQueued == 0 && queue.ForegroundQueued == 0 &&
+            queue.BackgroundQueued == 0 && queue.ActiveWorkers == 0;
+    }
+
+    private async Task StopGenerationIngestionAsync()
+    {
+        GenerationMetadataIngestionWorker? worker;
+        lock (_generationGate)
+        {
+            worker = _generationWorker;
+            _generationWorker = null;
+        }
+        if (worker is null) return;
+        try { await worker.DisposeAsync().ConfigureAwait(false); }
+        finally { GenerationOwner.Release(); }
     }
 
     public string LibraryRoot { get; }
@@ -313,6 +382,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
             var runtime =
                 new CoreViewerRuntime(
                     normalizedRoot,
+                    dataPaths.DatabasePath,
                     library,
                     assetCount,
                     libraryService,
@@ -363,6 +433,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(asset);
+        MarkGenerationForegroundActivity();
 
         var current =
             await LibraryService.GetAssetAsync(
@@ -514,6 +585,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        MarkGenerationForegroundActivity();
 
         await _queryGate.WaitAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -618,6 +690,17 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
 
         try
         {
+            // Join generation writer before disposing the sync session, checkpoint
+            // or clearing shared SQLite pools.
+            try
+            {
+                await StopGenerationIngestionAsync().ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+
             try
             {
                 await _syncSession.DisposeAsync()
@@ -625,7 +708,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
             }
             catch (Exception exception)
             {
-                failure = exception;
+                failure ??= exception;
             }
 
             try

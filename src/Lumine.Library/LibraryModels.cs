@@ -227,4 +227,5 @@ internal sealed record TrackedSourceIdentity(
     string RelativePathKey,
     long FileSize,
     long ModifiedAtUtcTicks,
-    string SourceIdentity);
+    string SourceIdentity,
+    bool GenerationOnly = false);

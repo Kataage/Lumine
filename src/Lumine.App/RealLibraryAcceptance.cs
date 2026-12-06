@@ -478,6 +478,11 @@ internal sealed class RealLibraryAcceptanceSession
             CreateScrollTargets(
                 runtime.AssetCount);
 
+        // Dedicated synthetic A/B diagnostic, never part of ordinary acceptance.
+        var generationMode = Environment.GetEnvironmentVariable("LUMINE_GENERATION_INGESTION_ACCEPTANCE");
+        if (generationMode is "baseline" or "preview" or "default" && Options.Mode == "cold")
+            await MeasureGenerationForegroundAsync(runtime, grid, detail, scrollTargets, generationMode);
+
         foreach (var target in scrollTargets)
         {
             Program.Host?.Log.Write(
@@ -736,6 +741,120 @@ internal sealed class RealLibraryAcceptanceSession
         Program.Host?.Log.Write(
             "acceptance-stage",
             "Product workflow acceptance completed.");
+    }
+
+    private async Task MeasureGenerationForegroundAsync(
+        CoreViewerRuntime runtime,
+        Lumine.Viewer.ThumbnailViewerControl grid,
+        Lumine.Viewer.DetailViewerControl detail,
+        IReadOnlyList<long> targets,
+        string mode)
+    {
+        bool defaultMode = mode == "default";
+        bool enabled = mode != "baseline";
+        if (defaultMode)
+        {
+            // No direct start call: prove ordinary MainWindow attachment did it.
+            if (runtime.SnapshotGenerationIngestion() is not { Running: true, TerminalFault: null, SliceFailures: 0 })
+                throw new InvalidOperationException("Generation default attachment did not start a healthy owner.");
+        }
+        else if (runtime.SnapshotGenerationIngestion() is not null)
+            throw new InvalidOperationException("Generation A/B must start from a clean owner.");
+        if (enabled)
+        {
+            if (!defaultMode && !runtime.TryStartGenerationIngestion())
+                throw new InvalidOperationException("Generation A/B owner not acquired.");
+            await WaitUntilAsync(() =>
+            {
+                var state = runtime.SnapshotGenerationIngestion();
+                if (state is not { Running: true, TerminalFault: null, SliceFailures: 0 })
+                    throw new InvalidOperationException("Generation A/B worker unhealthy.");
+                return state.Value.Stored > 0;
+            }, TimeSpan.FromSeconds(30), "Generation A/B did not observe background work.");
+        }
+        else
+        {
+            // Match the startup quiet interval, without a worker.
+            await Task.Delay(TimeSpan.FromSeconds(1));
+        }
+
+        var before = runtime.SnapshotGenerationIngestion();
+        var scrollTimes = new List<double>(targets.Count * 2);
+        var detailTimes = new List<double>(4);
+        var failures = grid.Diagnostics.TileLoadFailures;
+        // Real displayed grid/detail controls with deterministic programmatic
+        // navigation. Signal the same foreground quiet gate as routed input;
+        // not a claim about physical wheel event or compositor frame latency.
+        for (int pass = 0; pass < 2; pass++)
+        {
+            for (int i = 0; i < targets.Count; i++)
+            {
+                var target = targets[i];
+                runtime.MarkGenerationForegroundActivity();
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                grid.ScrollToAsset(target);
+                await WaitForScrollTargetAsync(grid, target, TimeSpan.FromSeconds(30));
+                scrollTimes.Add(System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                if (i == 2 || i == 5)
+                {
+                    runtime.MarkGenerationForegroundActivity();
+                    start = System.Diagnostics.Stopwatch.GetTimestamp();
+                    await detail.SelectAsync(target);
+                    RequireHealthyDetail(detail, "generation foreground detail");
+                    detailTimes.Add(System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                }
+                await Task.Delay(150);
+            }
+        }
+        if (grid.Diagnostics.TileLoadFailures != failures)
+            throw new InvalidOperationException("Generation A/B introduced tile failures.");
+
+        var after = runtime.SnapshotGenerationIngestion();
+        if (enabled)
+        {
+            if (after is not { Running: true, TerminalFault: null, SliceFailures: 0 } ||
+                before is null || (!defaultMode && after.Value.PausedSlices <= before.Value.PausedSlices))
+                throw new InvalidOperationException("Generation A/B did not observe foreground suppression.");
+            // With input released, prove the worker can finish its finite sweep.
+            await WaitUntilAsync(() =>
+            {
+                var state = runtime.SnapshotGenerationIngestion();
+                if (state is not { Running: true, TerminalFault: null, SliceFailures: 0 })
+                    throw new InvalidOperationException("Generation A/B worker stopped.");
+                return state.Value.CompletedSweeps > 0 &&
+                    (!defaultMode || state.Value.Stored == runtime.AssetCount);
+            }, TimeSpan.FromSeconds(defaultMode ? 90 : 60), "Generation A/B did not complete after browsing.");
+            var final = runtime.SnapshotGenerationIngestion()!.Value;
+            if (final.Stored != runtime.AssetCount || (!defaultMode && final.Deferred != 0))
+                throw new InvalidOperationException("Generation A/B fixture coverage incomplete.");
+            _metadata["generation.ab.stored"] = final.Stored.ToString(CultureInfo.InvariantCulture);
+            _metadata["generation.ab.deferred"] = final.Deferred.ToString(CultureInfo.InvariantCulture);
+            _metadata["generation.ab.paused_delta"] = (after.Value.PausedSlices - before.Value.PausedSlices).ToString(CultureInfo.InvariantCulture);
+            _metadata["generation.ab.stored_during_browse"] = (after.Value.Stored - before.Value.Stored).ToString(CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            if (after is not null) throw new InvalidOperationException("Unexpected baseline worker.");
+            _metadata["generation.ab.stored"] = "0";
+            _metadata["generation.ab.deferred"] = "0";
+            _metadata["generation.ab.paused_delta"] = "0";
+            _metadata["generation.ab.stored_during_browse"] = "0";
+        }
+
+        void WriteSamples(string name, List<double> samples)
+        {
+            samples.Sort();
+            double P(double p) => samples[Math.Clamp((int)Math.Ceiling(samples.Count * p) - 1, 0, samples.Count - 1)];
+            _metadata[$"generation.ab.{name}.n"] = samples.Count.ToString(CultureInfo.InvariantCulture);
+            _metadata[$"generation.ab.{name}.p50_ms"] = P(.50).ToString("F3", CultureInfo.InvariantCulture);
+            _metadata[$"generation.ab.{name}.p95_ms"] = P(.95).ToString("F3", CultureInfo.InvariantCulture);
+            _metadata[$"generation.ab.{name}.max_ms"] = samples[^1].ToString("F3", CultureInfo.InvariantCulture);
+        }
+        WriteSamples("scroll", scrollTimes);
+        WriteSamples("detail", detailTimes);
+        _metadata["generation.ab.mode"] = mode;
+        _metadata["generation.ab.result"] = "pass";
+        Program.Host?.Log.Write("acceptance-stage", $"[metadata-825-viewer] mode={mode} scroll={scrollTimes.Count} detail={detailTimes.Count} stored={_metadata["generation.ab.stored"]} paused={_metadata["generation.ab.paused_delta"]}");
     }
 
     private async Task MeasureScrollAsync(

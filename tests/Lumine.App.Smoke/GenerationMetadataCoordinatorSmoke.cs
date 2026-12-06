@@ -12,6 +12,13 @@ internal static class GenerationMetadataCoordinatorSmoke
 
     internal static async Task RunAsync()
     {
+        Require(GenerationIngestionActivation.ShouldStartOnAttach(null, null, null), "default generation activation");
+        Require(GenerationIngestionActivation.ShouldStartOnAttach("default", null, null), "default acceptance activation");
+        Require(!GenerationIngestionActivation.ShouldStartOnAttach("baseline", null, null) &&
+            !GenerationIngestionActivation.ShouldStartOnAttach("preview", null, null), "controlled A/B attachment");
+        Require(!GenerationIngestionActivation.ShouldStartOnAttach(null, "0", null) &&
+            !GenerationIngestionActivation.ShouldStartOnAttach(null, null, "0"), "emergency opt-out");
+        Console.WriteLine("[metadata-825-activation] default, A/B isolation and emergency opt-out passed");
         if (!OperatingSystem.IsWindows()) return;
         string root = Path.Combine(Path.GetTempPath(), "lumine-generation-821-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -75,6 +82,305 @@ internal static class GenerationMetadataCoordinatorSmoke
             try { await service.LoadAsync(library.Id, "invalid.png", cancel.Token); throw new InvalidOperationException("cancel lost"); }
             catch (OperationCanceledException) { }
             Console.WriteLine("[metadata-821-coordinator] real source, guarded commit, cache, explicit refresh and negative outcomes passed");
+
+            // Automatic single-candidate path. These files deliberately never receive
+            // technical dimensions or a Viewer probe.
+            async Task<GenerationMetadataDiscoveryItem> DiscoverFile(string relative, byte[] bytes)
+            {
+                string file = Path.Combine(root, relative);
+                File.WriteAllBytes(file, bytes);
+                var info = new FileInfo(file);
+                await repository.UpsertAssetsAsync(library.Id, [new AssetUpsert(relative, info.Length, new DateTimeOffset(info.LastWriteTimeUtc))]);
+                var asset = await repository.GetAssetAsync(library.Id, relative) ?? throw new InvalidOperationException();
+                var page = await repository.DiscoverGenerationMetadataAsync(asset.Id - 1, asset.Id, 1);
+                var item = page.Items.Single();
+                Require(item.Source.AssetId == asset.Id && item.Source.Identity is null &&
+                    item.Kind == GenerationMetadataDiscoveryKind.NeedsIdentity, "unvisited discovery");
+                return item;
+            }
+            var unvisited = await DiscoverFile("unvisited.png", png);
+            var automatic = await service.LoadDiscoveredAsync(unvisited);
+            Require(automatic.Status == GenerationMetadataLoadStatus.Stored && automatic.MetadataBytesRead > 0 &&
+                automatic.Document?.Stages.Single().SeedDecimal == "18446744073709551615", "actual independent extraction");
+            var document = automatic.Document!;
+            Require(FileSourceIdentityProbe.IsValid(document.Source.Identity) &&
+                FileSourceIdentityProbe.GetKind(document.Source.Identity!) != FileSourceIdentityKind.Sha256, "fast stamp");
+            Require((await repository.GetGenerationMetadataEntryAsync(document.Source))?.IsCompressed == true, "independent compressed persistence");
+            var untouched = await repository.GetAssetAsync(library.Id, "unvisited.png");
+            Require(untouched is not null && untouched.SourceIdentity is null && untouched.Width is null && untouched.Height is null,
+                "no fabricated technical metadata");
+            var repeat = await service.LoadDiscoveredAsync(unvisited);
+            Require(repeat.Status == GenerationMetadataLoadStatus.NoWork && repeat.MetadataBytesRead == 0 && repeat.Document is null,
+                "current envelope avoids source and payload reads");
+            Require(File.ReadAllBytes(Path.Combine(root, "unvisited.png")).SequenceEqual(png), "unvisited original unchanged");
+
+            var unvisitedInvalid = await DiscoverFile("unvisited-invalid.png", png[..20]);
+            var invalidAutomatic = await service.LoadDiscoveredAsync(unvisitedInvalid);
+            Require(invalidAutomatic.Status == GenerationMetadataLoadStatus.Stored && invalidAutomatic.Document?.Status == MetadataStatus.Invalid,
+                "stable independent negative");
+            Require((await service.LoadDiscoveredAsync(unvisitedInvalid)).Status == GenerationMetadataLoadStatus.NoWork, "negative skip");
+
+            var changedCandidate = await DiscoverFile("late-change.png", png);
+            File.WriteAllBytes(Path.Combine(root, "late-change.png"), [1,2,3,4]);
+            Require((await service.LoadDiscoveredAsync(changedCandidate)).Status == GenerationMetadataLoadStatus.SourceChanged,
+                "physical change before catalog update");
+            var updatedCandidate = await DiscoverFile("late-change.png", [1,2,3,4]);
+            Require(updatedCandidate.Source.Revision > changedCandidate.Source.Revision, "catalog revision advanced");
+            Require((await service.LoadDiscoveredAsync(changedCandidate)).Status == GenerationMetadataLoadStatus.SourceChanged,
+                "old discovery revision rejected");
+            var replacement = await service.LoadDiscoveredAsync(updatedCandidate);
+            Require(replacement.Status == GenerationMetadataLoadStatus.Stored && replacement.Document?.Status == MetadataStatus.Unsupported,
+                "new source parsed");
+
+            var disabledCandidate = await DiscoverFile("disabled.png", png);
+            Require(await repository.SetLibraryEnabledAsync(library.Id, false), "disable before work");
+            Require((await service.LoadDiscoveredAsync(disabledCandidate)).Status == GenerationMetadataLoadStatus.SourceChanged,
+                "disabled candidate rejected");
+            Require(await repository.SetLibraryEnabledAsync(library.Id, true), "enable again");
+            Require((await service.LoadDiscoveredAsync(disabledCandidate)).Status == GenerationMetadataLoadStatus.Stored,
+                "enabled retry succeeds");
+
+            var deletedCandidate = await DiscoverFile("deleted.png", png);
+            File.Delete(Path.Combine(root, "deleted.png"));
+            Require((await service.LoadDiscoveredAsync(deletedCandidate)).Status == GenerationMetadataLoadStatus.SourceChanged,
+                "missing physical source not cached");
+            Require(await repository.RemoveAssetAsync(library.Id, "deleted.png"), "catalog remove");
+            Require((await service.LoadDiscoveredAsync(deletedCandidate)).Status == GenerationMetadataLoadStatus.SourceChanged,
+                "deleted catalog candidate rejected");
+            var lockedCandidate = await DiscoverFile("locked.png", png);
+            using (var locked = new FileStream(Path.Combine(root,"locked.png"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Require((await service.LoadDiscoveredAsync(lockedCandidate)).Status == GenerationMetadataLoadStatus.IoFailure,
+                    "sharing violation remains transient");
+            Require((await service.LoadDiscoveredAsync(lockedCandidate)).Status == GenerationMetadataLoadStatus.Stored,
+                "retry after lock released");
+            var cancelCandidate = await DiscoverFile("cancel.png", png);
+            try { await service.LoadDiscoveredAsync(cancelCandidate, cancel.Token); throw new InvalidOperationException("automatic cancel lost"); }
+            catch (OperationCanceledException) { }
+            Require((await service.LoadDiscoveredAsync(cancelCandidate)).Status == GenerationMetadataLoadStatus.Stored, "cancel did not poison gate");
+            Console.WriteLine("[metadata-825-coordinator] real unvisited extraction, compressed save, stable negative skip, changed/disabled/deleted/locked source and cancellation passed");
+
+            var explicitCached = await service.LoadAsync(library.Id, "unvisited.png");
+            Require(explicitCached.Status == GenerationMetadataLoadStatus.Cached && explicitCached.MetadataBytesRead == 0 &&
+                explicitCached.Document?.Source == document.Source, "independent explicit cache read");
+            var explicitRefresh = await service.RefreshAsync(library.Id, "unvisited.png");
+            Require(explicitRefresh.Status == GenerationMetadataLoadStatus.Refreshed && explicitRefresh.MetadataBytesRead > 0 &&
+                explicitRefresh.Document?.Source == document.Source, "independent explicit refresh");
+            var revision = await repository.GetDiscoveredGenerationMetadataEntryAsync(document.Source, "unvisited.png");
+            Require(revision?.CacheRevision == 2, "independent refresh CAS token");
+            Require(!await repository.RefreshDiscoveredGenerationMetadataAsync(document,"unvisited.png",1), "stale independent refresh");
+            Require(await repository.SetLibraryEnabledAsync(library.Id,false), "disable independent library");
+            Require((await service.LoadAsync(library.Id,"unvisited.png")).Document is null &&
+                await repository.GetDiscoveredGenerationMetadataEntryAsync(document.Source,"unvisited.png") is null &&
+                !await repository.RefreshDiscoveredGenerationMetadataAsync(document,"unvisited.png",2), "disabled read and refresh");
+            Require(await repository.SetLibraryEnabledAsync(library.Id,true), "enable independent library");
+
+            // Simulate missed watcher event: rewrite content while keeping stat.
+            // Reconciler must use generation-only fast identity, without needing
+            // a technical row. Change the container signature to an unsupported
+            // one without changing size or modification time.
+            string independentPath = Path.Combine(root,"unvisited.png");
+            DateTime oldTime = File.GetLastWriteTimeUtc(independentPath);
+            byte[] replacementBytes = new byte[png.Length];
+            replacementBytes[0] = 42;
+            File.WriteAllBytes(independentPath,replacementBytes);
+            File.SetLastWriteTimeUtc(independentPath,oldTime);
+            var stat = new FileInfo(independentPath);
+            Require(stat.Length == document.Source.Size && stat.LastWriteTimeUtc.Ticks == document.Source.ModifiedUtcTicks,
+                "same stat fixture");
+            using (var handle = new FileStream(independentPath,FileMode.Open,FileAccess.Read,FileShare.Read))
+            {
+                var changedIdentity = FileSourceIdentityProbe.ReadFast(handle);
+                Require(changedIdentity is not null && changedIdentity.BytesHashed == 0 &&
+                    changedIdentity.Value != document.Source.Identity, "same-stat changed fast identity");
+            }
+            Require((await service.LoadAsync(library.Id,"unvisited.png")).Document is null, "same-stat old cache hidden before reconcile");
+            var reconciled = await new LibraryReconciler(repository).ReconcileAsync(library.Id);
+            Require(reconciled.Completed,"actual reconcile");
+            var revised = await repository.GetAssetAsync(library.Id,"unvisited.png") ?? throw new InvalidOperationException();
+            Require(revised.SourceRevision > document.Source.Revision && revised.SourceIdentity is null,"independent source revision advanced");
+            Require(await repository.GetGenerationMetadataAsync(document.Source) is null,"old independent cache no longer current");
+            var next = (await repository.DiscoverGenerationMetadataAsync(revised.Id-1,revised.Id,1)).Items.Single();
+            var reparsed = await service.LoadDiscoveredAsync(next);
+            Require(reparsed.Status == GenerationMetadataLoadStatus.Stored && reparsed.Document?.Status == MetadataStatus.Unsupported,
+                "same-stat change reprocessed");
+            Console.WriteLine("[metadata-825-reconcile] independent explicit cache/refresh, enabled CAS and same-stat reconciliation passed");
+
+            // Separate catalog isolates pump tests from other smoke fixtures.
+            string pumpRoot=Path.Combine(root,"pump");
+            Directory.CreateDirectory(pumpRoot);
+            var pumpDb=new LibraryDatabase(Path.Combine(pumpRoot,"catalog.db"));
+            await pumpDb.InitializeAsync();
+            var pumpRepo=new LibraryRepository(pumpDb);
+            var pumpLibrary=await pumpRepo.RegisterLibraryAsync("Pump",pumpRoot);
+            var pump=new GenerationMetadataIngestionPump(pumpRepo,new GenerationMetadataCoordinator(pumpRepo));
+            async Task<AssetInfo> AddPumpFile(string name)
+            {
+                string file=Path.Combine(pumpRoot,name);
+                File.WriteAllBytes(file,png);
+                var info=new FileInfo(file);
+                await pumpRepo.UpsertAssetsAsync(pumpLibrary.Id,[new AssetUpsert(name,info.Length,new DateTimeOffset(info.LastWriteTimeUtc))]);
+                return await pumpRepo.GetAssetAsync(pumpLibrary.Id,name)??throw new InvalidOperationException();
+            }
+            var first=await AddPumpFile("first.png");
+            var blocked=await AddPumpFile("blocked.png");
+            for(int i=0;i<9;i++) await AddPumpFile($"extra-{i:D2}.png");
+            var paused=await pump.RunSliceAsync(()=>false);
+            Require(paused.Status==GenerationIngestionSliceStatus.Paused&&paused.Scanned==0&&paused.Attempted==0,"paused before discovery");
+            int checks=0;
+            var partial=await pump.RunSliceAsync(()=>++checks<=2);
+            Require(partial.Status==GenerationIngestionSliceStatus.Paused&&partial.Attempted==1&&partial.Stored==1&&
+                partial.AfterId==first.Id&&partial.Scanned<=GenerationMetadataIngestionPump.SlicePageSize,"pause preserves cursor");
+            var late=await AddPumpFile("late.png");
+            int totalStored=partial.Stored,totalDeferred=0,slices=0;
+            using(var locked=new FileStream(Path.Combine(pumpRoot,"blocked.png"),FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+            {
+                while(true)
+                {
+                    var slice=await pump.RunSliceAsync(()=>true);
+                    Require(slice.Scanned<=8&&slice.Attempted<=8&&slice.Horizon<late.Id,"bounded fixed horizon");
+                    totalStored+=slice.Stored;totalDeferred+=slice.Deferred;
+                    Require(++slices<20,"finite sweep");
+                    if(slice.Status==GenerationIngestionSliceStatus.SweepCompleted)break;
+                }
+            }
+            Require(totalStored==10&&totalDeferred==1,"one locked candidate deferred, late outside horizon");
+            // New pump represents loss of the in-memory cursor on restart:
+            // completed caches persist, deferred and late candidates remain eligible.
+            pump=new GenerationMetadataIngestionPump(pumpRepo,new GenerationMetadataCoordinator(pumpRepo));
+            int nextStored=0;slices=0;
+            while(true)
+            {
+                var slice=await pump.RunSliceAsync(()=>true);
+                nextStored+=slice.Stored;
+                Require(slice.Scanned<=8&&slice.Attempted<=8&&slice.Deferred==0,"restart sweep");
+                Require(++slices<20,"finite restart sweep");
+                if(slice.Status==GenerationIngestionSliceStatus.SweepCompleted)break;
+            }
+            Require(nextStored==2,"restart processes only deferred and late");
+            var finalPage=await pumpRepo.DiscoverGenerationMetadataAsync(0,await pumpRepo.GetGenerationMetadataDiscoveryHorizonAsync());
+            Require(finalPage.Current==12&&finalPage.Items.Count==0,"all current after restart");
+            try { await pump.RunSliceAsync(()=>true,cancel.Token);throw new InvalidOperationException("pump cancel lost"); }
+            catch(OperationCanceledException){}
+            Require(GenerationMetadataIngestionPump.RecommendedDelay(GenerationIngestionSliceStatus.SweepCompleted)>TimeSpan.Zero&&
+                GenerationMetadataIngestionPump.RecommendedDelay(GenerationIngestionSliceStatus.Busy)>TimeSpan.Zero,"bounded retry delay");
+            Console.WriteLine("[metadata-825-pump] bounded slices, pause/resume cursor, deferred lock, finite horizon, restart and cancellation passed");
+
+            string otherRoot=Path.Combine(root,"other-pump");
+            Directory.CreateDirectory(otherRoot);
+            var otherLibrary=await pumpRepo.RegisterLibraryAsync("Other",otherRoot);
+            string otherPath=Path.Combine(otherRoot,"other.png");
+            File.WriteAllBytes(otherPath,png);
+            var otherInfo=new FileInfo(otherPath);
+            await pumpRepo.UpsertAssetsAsync(otherLibrary.Id,[new AssetUpsert("other.png",otherInfo.Length,new DateTimeOffset(otherInfo.LastWriteTimeUtc))]);
+            var scoped=new GenerationMetadataIngestionPump(pumpRepo,new GenerationMetadataCoordinator(pumpRepo),pumpLibrary.Id);
+            int scopedStored=0;slices=0;
+            while(true)
+            {
+                var slice=await scoped.RunSliceAsync(()=>true);
+                scopedStored+=slice.Stored;
+                Require(++slices<20,"finite scoped sweep");
+                if(slice.Status==GenerationIngestionSliceStatus.SweepCompleted)break;
+            }
+            Require(scopedStored==0,"inactive library untouched");
+            var other=await pumpRepo.GetAssetAsync(otherLibrary.Id,"other.png")??throw new InvalidOperationException();
+            Require((await pumpRepo.DiscoverGenerationMetadataAsync(other.Id-1,other.Id,1)).Items.Count==1,"inactive work remains eligible");
+            Console.WriteLine("[metadata-825-scope] attached library scope preserves inactive candidates");
+
+            // Existing 12 current assets precede a dense tail of new files.
+            // A wide discovery page must not turn into a wide extraction slice.
+            for(int i=0;i<20;i++) await AddPumpFile($"adaptive-{i:D2}.png");
+            var adaptive=new GenerationMetadataIngestionPump(pumpRepo,new GenerationMetadataCoordinator(pumpRepo),
+                pumpLibrary.Id,adaptiveDiscovery:true);
+            var headPage=await adaptive.RunSliceAsync(()=>true);
+            Require(headPage.Scanned==8&&headPage.Attempted==0&&
+                headPage.Status==GenerationIngestionSliceStatus.Progress,"adaptive initial narrow page");
+            var widePage=await adaptive.RunSliceAsync(()=>true);
+            Require(widePage.Scanned>8&&widePage.Scanned<=128&&widePage.Attempted is >=1 and <=8&&
+                widePage.Stored==widePage.Attempted&&widePage.Status==GenerationIngestionSliceStatus.Progress,
+                "wide read bounded extraction");
+            long last=widePage.AfterId;
+            var pausedWide=await adaptive.RunSliceAsync(()=>false);
+            Require(pausedWide.AfterId==last&&pausedWide.Attempted==0,"wide cursor retained on pause");
+            int adaptiveStored=widePage.Stored;slices=0;
+            while(true)
+            {
+                var slice=await adaptive.RunSliceAsync(()=>true);
+                Require(slice.Scanned<=128&&slice.Attempted<=8&&slice.Deferred==0,"adaptive bounds");
+                adaptiveStored+=slice.Stored;
+                Require(++slices<30,"adaptive finite sweep");
+                if(slice.Status==GenerationIngestionSliceStatus.SweepCompleted)break;
+            }
+            Require(adaptiveStored==20,"wide page did not lose candidates");
+            var remaining=await pumpRepo.DiscoverGenerationMetadataAsync(0,await pumpRepo.GetGenerationMetadataDiscoveryHorizonAsync());
+            Require(remaining.Current==32&&remaining.Items.Count==1&&remaining.Items[0].Source.LibraryId==otherLibrary.Id,
+                "adaptive scope and all active rows current");
+            Console.WriteLine("[metadata-825-adaptive] sparse-to-dense wide discovery, eight-attempt cap, pause cursor and no lost candidates passed");
+
+            // Fault injection at the real worker's eligibility callback: no
+            // fake successful store, no DB corruption, and real retry delays.
+            var pendingFault=await AddPumpFile("worker-fault.png");
+            var faultPump=new GenerationMetadataIngestionPump(pumpRepo,new GenerationMetadataCoordinator(pumpRepo),pumpLibrary.Id,true);
+            int faultCalls=0;
+            var faultWorker=new GenerationMetadataIngestionWorker(faultPump,()=>
+            {
+                Interlocked.Increment(ref faultCalls);
+                throw new InvalidOperationException("fixture private message must not escape diagnostics");
+            });
+            await using(faultWorker)
+            {
+                await faultWorker.Completion.WaitAsync(TimeSpan.FromSeconds(30));
+                var snapshot=faultWorker.Snapshot();
+                Require(!snapshot.Running&&snapshot.SliceFailures==4&&snapshot.Stored==0&&
+                    snapshot.CompletedSweeps==0&&snapshot.TerminalFault==nameof(InvalidOperationException)&&
+                    Volatile.Read(ref faultCalls)==4,"worker bounded terminal fault and sanitized diagnostics");
+            }
+            await faultWorker.DisposeAsync();
+            Require(faultWorker.Completion.IsCompletedSuccessfully,"terminal worker joined twice");
+            var pendingPage=await pumpRepo.DiscoverGenerationMetadataAsync(pendingFault.Id-1,pendingFault.Id,1);
+            Require(pendingPage.Items.Count==1&&pendingPage.Current==0,"terminal fault leaves pending asset eligible");
+
+            // A transient exception does not poison the gate or become a
+            // negative cache. The same worker can resume and commit.
+            int recoverCalls=0;
+            var recovering=new GenerationMetadataIngestionWorker(faultPump,()=>
+            {
+                if(Interlocked.Increment(ref recoverCalls)==1)throw new IOException("transient fixture");
+                return true;
+            });
+            await using(recovering)
+            {
+                using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                while(recovering.CompletedSweeps==0)
+                {
+                    Require(!recovering.Completion.IsCompleted,"recoverable worker stopped");
+                    await Task.Delay(20,deadline.Token);
+                }
+                var snapshot=recovering.Snapshot();
+                Require(snapshot.Running&&snapshot.Stored==1&&snapshot.Deferred==0&&
+                    snapshot.SliceFailures==1&&snapshot.TerminalFault is null,"transient fault recovered");
+            }
+            Require(recovering.Completion.IsCompletedSuccessfully,"recovered worker joined");
+            Require((await pumpRepo.DiscoverGenerationMetadataAsync(pendingFault.Id-1,pendingFault.Id,1)).Current==1,
+                "recovered worker actually committed");
+
+            // Dispose during real retry backoff. No new attempts after join.
+            var backoffEntered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int backoffCalls=0;
+            var backoffWorker=new GenerationMetadataIngestionWorker(faultPump,()=>
+            {
+                Interlocked.Increment(ref backoffCalls);
+                backoffEntered.TrySetResult();
+                throw new IOException("backoff fixture");
+            });
+            await using(backoffWorker)
+            {
+                await backoffEntered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                await backoffWorker.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+                Require(backoffWorker.Completion.IsCompletedSuccessfully&&
+                    backoffWorker.SliceFailures==1&&backoffWorker.TerminalFault is null&&
+                    Volatile.Read(ref backoffCalls)==1,"cancellation during retry joins without another attempt");
+            }
+            Console.WriteLine("[metadata-825-worker-fault] four-failure stop, sanitized diagnostics, transient recovery and cancellation during backoff passed");
         }
         finally
         {

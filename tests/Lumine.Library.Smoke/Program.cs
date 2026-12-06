@@ -197,6 +197,7 @@ try
     Require(LibraryDatabase.SupportedSchemaVersion == 12, "Unexpected Library schema version.");
 
     await GenerationMetadataPersistenceSmoke.RunAsync(tempRoot);
+    await GenerationMetadataDiscoverySmoke.RunAsync(tempRoot);
 
     // An unsuccessful factory open must not transfer a partially owned
     // SQLite connection. A directory cannot be opened as a database file.
