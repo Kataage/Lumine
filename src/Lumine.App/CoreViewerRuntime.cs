@@ -87,7 +87,10 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
             {
                 var repository = new LibraryRepository(new LibraryDatabase(_databasePath));
                 var coordinator = new GenerationMetadataCoordinator(repository);
-                var pump = new GenerationMetadataIngestionPump(repository, coordinator, Library.Id);
+                // #825 measured sparse sweeps: preserve eight extraction attempts,
+                // widen only after a page without in-scope candidates.
+                var pump = new GenerationMetadataIngestionPump(repository, coordinator, Library.Id,
+                    adaptiveDiscovery: true);
                 MarkGenerationForegroundActivity();
                 _generationWorker = new GenerationMetadataIngestionWorker(pump, CanRunGenerationIngestion);
                 return true;
