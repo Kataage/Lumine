@@ -48,7 +48,13 @@ internal static class ScopedDiscoveryBenchmark
         Require(baselineSmall==noIndexSmall && baselineDense==noIndexDense,
             "existing scoped query preserves exact ordered rows and cache states");
 
+        // ABBA production repository write trials on the same disposable catalog.
+        // Same rows, batch sizes and source revisions; never touch dense assets.
+        int writeCount = Math.Min(count, 10000);
+        await MeasureWritesAsync(db,repo,process,dbPath,small.Id,smallCount,writeCount,stamp,"baseline_a",token);
+
         // Test-only DDL on disposable fixture, never a production migration.
+        beforeBytes = new FileInfo(dbPath).Length;
         var resources = new Resources(process,dbPath);
         var elapsed = Stopwatch.StartNew();
         await using (var connection = await db.OpenConnectionAsync(token))
@@ -70,6 +76,9 @@ internal static class ScopedDiscoveryBenchmark
         Require(indexedSmall==baselineSmall && indexedDense==baselineDense,
             "candidate index preserves exact ordered rows and cache states");
 
+        await MeasureWritesAsync(db,repo,process,dbPath,small.Id,smallCount,writeCount,stamp,"indexed_a",token);
+        await MeasureWritesAsync(db,repo,process,dbPath,small.Id,smallCount,writeCount,stamp,"indexed_b",token);
+
         // Repeat no-index arms after removing the index, to expose ordering
         // and cache effects. File length after drop need not shrink.
         await using (var connection = await db.OpenConnectionAsync(token))
@@ -84,7 +93,66 @@ internal static class ScopedDiscoveryBenchmark
         Require(await MeasureAsync(db,process,dbPath,denseLibraryId,horizon,count,
             count,true,"scoped_existing_dense_repeat",token)==baselineDense,
             "repeat dense exact");
+        await MeasureWritesAsync(db,repo,process,dbPath,small.Id,smallCount,writeCount,stamp,"baseline_b",token);
+        Console.WriteLine($"[metadata-827-index-writes] PASS count_per_arm={writeCount} arms=4 exact_counts=true order=ABBA");
         Console.WriteLine($"[metadata-827-scope] PASS dense={count} small={smallCount} total={count+smallCount} exact_rows_and_states=true candidate_removed=true");
+    }
+
+    // Real repository transactions, including its existing search-dirty and
+    // source-revision handling. Files do not exist; this measures catalog
+    // maintenance only, not filesystem scans or generation payload commits.
+    // File reuse/free pages and runner I/O remain potential order effects.
+    private static async Task MeasureWritesAsync(LibraryDatabase db, LibraryRepository repo,
+        Process process, string dbPath, long libraryId, int originalCount, int count,
+        DateTimeOffset stamp, string mode, CancellationToken token)
+    {
+        const int batchSize = 128;
+        var samples = new List<double>((count+batchSize-1)/batchSize);
+        Require(await repo.CountAssetsAsync(libraryId,token)==originalCount,"write fixture empty");
+        foreach (string phase in new[] {"insert","update","delete"})
+        {
+            await db.CheckpointAsync(token);
+            samples.Clear();
+            var resources = new Resources(process,dbPath);
+            var wall = Stopwatch.StartNew();
+            for(int start=0;start<count;start+=batchSize)
+            {
+                token.ThrowIfCancellationRequested();
+                int size=Math.Min(batchSize,count-start);
+                var paths=new List<string>(size);
+                var batch=new List<AssetUpsert>(size);
+                for(int i=start;i<start+size;i++)
+                {
+                    string path=$"scope-write-{i:D6}.png";
+                    paths.Add(path);
+                    if(phase!="delete")
+                        batch.Add(new AssetUpsert(path,phase=="update"?1025:1024,
+                            phase=="update"?stamp.AddSeconds(1):stamp));
+                }
+                long begun=Stopwatch.GetTimestamp();
+                int affected=phase=="delete"
+                    ? await repo.RemoveAssetsAsync(libraryId,paths,token)
+                    : await repo.UpsertAssetsAsync(libraryId,batch,token);
+                samples.Add(Stopwatch.GetElapsedTime(begun).TotalMilliseconds);
+                Require(affected==size,"write batch affected count");
+                if(samples.Count%16==0)resources.Sample();
+            }
+            wall.Stop();
+            resources.Print("827_index_writes_"+mode+"_"+phase,wall.Elapsed.TotalMilliseconds);
+            Require(await repo.CountAssetsAsync(libraryId,token)==
+                originalCount+(phase=="delete"?0:count),"write phase catalog count");
+            if(phase!="delete")
+            {
+                var first=await repo.GetAssetAsync(libraryId,"scope-write-000000.png",token);
+                Require(first is not null && first.FileSize==(phase=="update"?1025:1024) &&
+                    first.SourceRevision==(phase=="update"?2:1),"write phase revision and size");
+            }
+            samples.Sort();
+            double Quantile(double p)=>samples[Math.Max(0,(int)Math.Ceiling(samples.Count*p)-1)];
+            long checkpointStarted=Stopwatch.GetTimestamp();
+            await db.CheckpointAsync(token);
+            Console.WriteLine($"[metadata-827-index-writes] mode={mode} phase={phase} count={count} batches={samples.Count} wall_ms={wall.Elapsed.TotalMilliseconds:F3} p50_ms={Quantile(.50):F3} p95_ms={Quantile(.95):F3} p99_ms={Quantile(.99):F3} max_ms={samples[^1]:F3} checkpoint_ms={Stopwatch.GetElapsedTime(checkpointStarted).TotalMilliseconds:F3}");
+        }
     }
 
     private static async Task<(long Count,long IdSum,ulong Digest)> MeasureAsync(
