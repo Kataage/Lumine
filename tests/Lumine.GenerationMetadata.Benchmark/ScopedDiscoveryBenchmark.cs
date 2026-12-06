@@ -125,6 +125,7 @@ internal static class ScopedDiscoveryBenchmark
             Require(a==b&&a==c&&a==e,"actual repository adaptive parity");
         }
         await TestWindowEdgesAsync(db,repo,process,dbPath,root,stamp,token);
+        await MeasureMixedDensityAsync(process,root,stamp,token);
         Console.WriteLine($"[metadata-827-index-writes] PASS count_per_arm={writeCount} arms=4 exact_counts=true order=ABBA");
         Console.WriteLine($"[metadata-827-scope] PASS dense={count} small={smallCount} total={count+smallCount} exact_rows_and_states=true candidate_removed=true");
     }
@@ -159,6 +160,116 @@ internal static class ScopedDiscoveryBenchmark
         Require(scanned==expectedScanned&&matched==expectedMatched,"actual scoped totals");
         Console.WriteLine($"[metadata-827-repository-scope] mode={mode} pages={pages} window_pages={windows} scanned={scanned} matched={matched} current={current} candidates={candidates} wall_ms={wall.Elapsed.TotalMilliseconds:F3} digest={digest}");
         return(scanned,matched,current,candidates,digest);
+    }
+
+    // Density changes along the actual rowid order. Compare legacy API,
+    // filtered global, fixed window and two hysteresis policies on identical
+    // immutable catalog-only rows. No timing pass threshold, no schema writes
+    // during timed arms, and no source I/O. Both narrow and wide pump limits.
+    private static async Task MeasureMixedDensityAsync(Process process,string root,
+        DateTimeOffset stamp,CancellationToken token)
+    {
+        foreach(string shape in new[]{"clustered","alternating"})
+        {
+            string dir=Path.Combine(root,"mixed-density-"+shape);
+            string activeRoot=Path.Combine(dir,"active"),foreignRoot=Path.Combine(dir,"foreign");
+            Directory.CreateDirectory(activeRoot);Directory.CreateDirectory(foreignRoot);
+            string path=Path.Combine(dir,"library.db");
+            var db=new LibraryDatabase(path);
+            await db.InitializeAsync(token);
+            var repo=new LibraryRepository(db);
+            var active=await repo.RegisterLibraryAsync("Density active",activeRoot,token);
+            var foreign=await repo.RegisterLibraryAsync("Density foreign",foreignRoot,token);
+            const int width=128,pageCount=32;
+            int expected=0;
+            int[] densities={0,16,32,64,96,128,64,16};
+            for(int page=0;page<pageCount;page++)
+            {
+                int n=shape=="clustered"?densities[page/4]:page%2==0?16:112;
+                expected+=n;
+                // Eight-row chunks interleave libraries, so page-size8 can
+                // observe a different distribution from page-size128.
+                int insertedActive=0;
+                for(int start=0;start<width;start+=8)
+                {
+                    int activeHere=(start+8)*n/width-start*n/width;
+                    var a=new List<AssetUpsert>(8);var b=new List<AssetUpsert>(8);
+                    for(int j=0;j<8;j++)
+                    {
+                        var item=new AssetUpsert($"density-{page:D2}-{start+j:D3}.png",1024,stamp);
+                        if(j<activeHere)a.Add(item);else b.Add(item);
+                    }
+                    if(a.Count>0)Require(await repo.UpsertAssetsAsync(active.Id,a,token)==a.Count,"density active insert");
+                    if(b.Count>0)Require(await repo.UpsertAssetsAsync(foreign.Id,b,token)==b.Count,"density foreign insert");
+                    insertedActive+=a.Count;
+                }
+                Require(insertedActive==n,"density page exact");
+            }
+            Require(await repo.CountAssetsAsync(active.Id,token)==expected&&
+                await repo.CountAssetsAsync(foreign.Id,token)==width*pageCount-expected,"density setup counts");
+            long horizon=await repo.GetGenerationMetadataDiscoveryHorizonAsync(token);
+            await db.CheckpointAsync(token);
+            foreach(int limit in new[]{8,128})
+            {
+                string[] modes={"legacy","global","window","adaptive25_50","adaptive12_25"};
+                GenerationMetadataDiscoveryItem[]? reference=null;
+                for(int pass=0;pass<2;pass++)
+                foreach(string mode in pass==0?modes:modes.Reverse())
+                {
+                    bool useWindow=mode=="window";
+                    int scanned=0,matched=0,pages=0,windows=0,switches=0,misclassified=0;
+                    long after=0;
+                    var exact=new List<GenerationMetadataDiscoveryItem>(expected);
+                    var samples=new List<double>(width*pageCount/limit+1);
+                    var resources=new Resources(process,path);
+                    var wall=Stopwatch.StartNew();
+                    while(true)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        long begin=Stopwatch.GetTimestamp();
+                        var page=mode=="legacy"
+                            ?await repo.DiscoverGenerationMetadataAsync(after,horizon,limit,token)
+                            :await repo.DiscoverScopedGenerationMetadataAsync(active.Id,after,horizon,limit,useWindow,token);
+                        var items=mode=="legacy"?page.Items.Where(x=>x.Source.LibraryId==active.Id):page.Items;
+                        int local=0;
+                        foreach(var item in items)
+                        {
+                            Require(item.Source.LibraryId==active.Id&&item.Kind==GenerationMetadataDiscoveryKind.NeedsIdentity,
+                                "density actual candidate");
+                            exact.Add(item);local++;
+                        }
+                        samples.Add(Stopwatch.GetElapsedTime(begin).TotalMilliseconds);
+                        Require(page.Scanned<=limit&&page.NextAfterId>after&&
+                            (mode=="legacy"||local==page.Matched),"density bounded cursor and count");
+                        scanned+=page.Scanned;matched+=local;pages++;
+                        if(useWindow)windows++;
+                        if((useWindow&&local*2>=page.Scanned)||(!useWindow&&local*4<=page.Scanned))misclassified++;
+                        if(pages%32==0)resources.Sample();
+                        if(page.Completed)break;
+                        after=page.NextAfterId;
+                        bool next=mode switch
+                        {
+                            "window"=>true,
+                            "adaptive25_50"=>GenerationMetadataIngestionPump.NextScopedWindow(useWindow,page),
+                            "adaptive12_25"=>page.Matched*8<=page.Scanned?true:page.Matched*4>=page.Scanned?false:useWindow,
+                            _=>false
+                        };
+                        if(next!=useWindow)switches++;
+                        useWindow=next;
+                    }
+                    wall.Stop();
+                    resources.Print($"827_density_{shape}_{limit}_{mode}_{pass}",wall.Elapsed.TotalMilliseconds);
+                    Require(scanned==width*pageCount&&matched==expected&&pages==width*pageCount/limit,
+                        "density sweep exact counts");
+                    if(reference is null)reference=exact.ToArray();
+                    else Require(exact.SequenceEqual(reference),"density full candidate parity");
+                    samples.Sort();
+                    double Q(double p)=>samples[Math.Max(0,(int)Math.Ceiling(samples.Count*p)-1)];
+                    Console.WriteLine($"[metadata-827-density] shape={shape} limit={limit} mode={mode} pass={pass} scanned={scanned} matched={matched} pages={pages} window_pages={windows} switches={switches} density_mismatch_pages={misclassified} wall_ms={wall.Elapsed.TotalMilliseconds:F3} p50_ms={Q(.5):F5} p95_ms={Q(.95):F5} p99_ms={Q(.99):F5} max_ms={samples[^1]:F5} exact=true");
+                }
+            }
+        }
+        Console.WriteLine("[metadata-827-density] PASS clustered/alternating, limits8/128, legacy/global/window/two adaptive thresholds, forward/reverse order");
     }
 
     private static async Task TestWindowEdgesAsync(LibraryDatabase db,LibraryRepository repo,
