@@ -13,6 +13,35 @@ internal static class ScopedDiscoveryBenchmark
         "WHERE a.library_id = $library AND a.id > $after AND a.id <= $through",
         StringComparison.Ordinal);
 
+    // Materialize a bounded global rowid window BEFORE filtering by library.
+    // Only the active IDs enter metadata joins. One sentinel carries the last
+    // visited global ID and count even when there were zero matching rows.
+    // No new index, no schema change and no per-library full sort.
+    private static string BuildWindowSql()
+    {
+        string sql=LibraryRepository.GenerationMetadataDiscoverySql;
+        string projection=sql.Replace("END AS cache_state","END AS cache_state, 0 AS kind",StringComparison.Ordinal)
+            .Replace("FROM assets AS a","FROM page AS p CROSS JOIN assets AS a ON a.id = p.id",StringComparison.Ordinal)
+            .Replace("WHERE a.id > $after AND a.id <= $through","WHERE p.library_id = $library",StringComparison.Ordinal);
+        int tail=projection.IndexOf("ORDER BY a.id",StringComparison.Ordinal);
+        Require(tail>=0 && projection.Contains("0 AS kind",StringComparison.Ordinal) &&
+            projection.Contains("FROM page AS p",StringComparison.Ordinal) &&
+            projection.Contains("WHERE p.library_id = $library",StringComparison.Ordinal),"window SQL anchors");
+        return """
+            WITH page AS MATERIALIZED (
+                SELECT id, library_id FROM assets
+                WHERE id > $after AND id <= $through
+                ORDER BY id LIMIT $limit
+            )
+            """+"\n"+projection[..tail]+"""
+            UNION ALL
+            SELECT COALESCE(MAX(id), $after), NULL, NULL, NULL, NULL, NULL, NULL,
+                   NULL, NULL, COUNT(*), 1
+            FROM page
+            ORDER BY kind, id;
+            """;
+    }
+
     internal static async Task RunAsync(LibraryDatabase db, LibraryRepository repo, Process process,
         string dbPath, string root, long denseLibraryId, int count, CancellationToken token)
     {
@@ -47,6 +76,13 @@ internal static class ScopedDiscoveryBenchmark
             count,true,"scoped_existing_dense",token);
         Require(baselineSmall==noIndexSmall && baselineDense==noIndexDense,
             "existing scoped query preserves exact ordered rows and cache states");
+
+        // No-index candidate: compare identical sparse/dense windows before
+        // any trial writes or DDL, repeat after index removal below.
+        Require(await MeasureWindowAsync(db,process,dbPath,small.Id,horizon,0,smallCount,
+            count+smallCount,"window_small_a",token)==baselineSmall,"window sparse exact");
+        Require(await MeasureWindowAsync(db,process,dbPath,denseLibraryId,horizon,0,count,
+            count+smallCount,"window_dense_a",token)==baselineDense,"window dense exact");
 
         // ABBA production repository write trials on the same disposable catalog.
         // Same rows, batch sizes and source revisions; never touch dense assets.
@@ -94,8 +130,114 @@ internal static class ScopedDiscoveryBenchmark
             count,true,"scoped_existing_dense_repeat",token)==baselineDense,
             "repeat dense exact");
         await MeasureWritesAsync(db,repo,process,dbPath,small.Id,smallCount,writeCount,stamp,"baseline_b",token);
+        Require(await MeasureWindowAsync(db,process,dbPath,denseLibraryId,horizon,0,count,
+            count+smallCount,"window_dense_b",token)==baselineDense,"window dense repeat exact");
+        Require(await MeasureWindowAsync(db,process,dbPath,small.Id,horizon,0,smallCount,
+            count+smallCount,"window_small_b",token)==baselineSmall,"window sparse repeat exact");
+        await TestWindowEdgesAsync(db,repo,process,dbPath,root,stamp,token);
         Console.WriteLine($"[metadata-827-index-writes] PASS count_per_arm={writeCount} arms=4 exact_counts=true order=ABBA");
         Console.WriteLine($"[metadata-827-scope] PASS dense={count} small={smallCount} total={count+smallCount} exact_rows_and_states=true candidate_removed=true");
+    }
+
+    private static async Task TestWindowEdgesAsync(LibraryDatabase db,LibraryRepository repo,
+        Process process,string dbPath,string root,DateTimeOffset stamp,CancellationToken token)
+    {
+        var roots=new[]{"window-a","window-b","window-empty"};
+        foreach(string name in roots)Directory.CreateDirectory(Path.Combine(root,name));
+        var a=await repo.RegisterLibraryAsync("Window A",Path.Combine(root,roots[0]),token);
+        var b=await repo.RegisterLibraryAsync("Window B",Path.Combine(root,roots[1]),token);
+        var empty=await repo.RegisterLibraryAsync("Window empty",Path.Combine(root,roots[2]),token);
+        long start=await repo.GetGenerationMetadataDiscoveryHorizonAsync(token);
+        // Alternate IDs, then create holes and remove the high-water row.
+        // Include an inactive library and a late insert beyond the fixed horizon.
+        for(int i=0;i<130;i++)
+        {
+            await repo.UpsertAssetsAsync(a.Id,[new AssetUpsert($"a-{i:D3}.png",1024,stamp)],token);
+            await repo.UpsertAssetsAsync(b.Id,[new AssetUpsert($"b-{i:D3}.png",1024,stamp)],token);
+        }
+        long horizon=await repo.GetGenerationMetadataDiscoveryHorizonAsync(token);
+        Require(await repo.RemoveAssetAsync(a.Id,"a-000.png",token),"window first hole");
+        Require(await repo.RemoveAssetAsync(b.Id,"b-129.png",token),"window horizon hole");
+        Require(await repo.SetLibraryEnabledAsync(b.Id,false,token),"window disabled fixture");
+        await repo.UpsertAssetsAsync(a.Id,[new AssetUpsert("late.png",1024,stamp)],token);
+        foreach(var (id,expected,mode) in new[]{(a.Id,129,"interleaved"),(b.Id,129,"disabled"),(empty.Id,0,"empty")})
+        {
+            var baseline=await MeasureAsync(db,process,dbPath,id,horizon,expected,258,false,
+                "global_window_"+mode,token,start);
+            Require(await MeasureWindowAsync(db,process,dbPath,id,horizon,start,expected,258,
+                "window_"+mode,token)==baseline,"window edge exact "+mode);
+        }
+        Console.WriteLine("[metadata-827-window-edges] PASS interleaved, disabled, empty, deleted horizon, late IDs");
+    }
+
+    private static async Task<(long Count,long IdSum,ulong Digest)> MeasureWindowAsync(
+        LibraryDatabase db,Process process,string dbPath,long libraryId,long horizon,long startAfter,
+        int expected,int expectedVisited,string mode,CancellationToken token)
+    {
+        string sql=BuildWindowSql();
+        const int limit=128;
+        void Bind(Microsoft.Data.Sqlite.SqliteCommand command,long after)
+        {
+            command.Parameters.AddWithValue("$after",after);
+            command.Parameters.AddWithValue("$through",horizon);
+            command.Parameters.AddWithValue("$limit",limit);
+            command.Parameters.AddWithValue("$contract",GenerationMetadataVersions.ContractVersion);
+            command.Parameters.AddWithValue("$parser",GenerationMetadataVersions.ParserVersion);
+            command.Parameters.AddWithValue("$library",libraryId);
+        }
+        await using(var connection=await db.OpenConnectionAsync(token))
+        await using(var command=connection.CreateCommand())
+        {
+            command.CommandText="EXPLAIN QUERY PLAN "+sql;
+            Bind(command,startAfter);
+            await using var reader=await command.ExecuteReaderAsync(token);
+            while(await reader.ReadAsync(token))
+                Console.WriteLine($"[metadata-827-window-plan] mode={mode} {reader.GetString(3)}");
+        }
+        var resources=new Resources(process,dbPath);
+        var wall=Stopwatch.StartNew();
+        long afterId=startAfter,visited=0,matched=0,pages=0,sum=0;
+        ulong digest=14695981039346656037UL;
+        while(afterId<horizon)
+        {
+            long last=afterId,windowEnd=afterId;
+            int rows=0,windowCount=-1;
+            await using(var connection=await db.OpenConnectionAsync(token))
+            await using(var command=connection.CreateCommand())
+            {
+                command.CommandText=sql;
+                Bind(command,afterId);
+                await using var reader=await command.ExecuteReaderAsync(token);
+                while(await reader.ReadAsync(token))
+                {
+                    if(reader.GetInt32(10)==1)
+                    {
+                        Require(windowCount==-1,"one sentinel");
+                        windowEnd=reader.GetInt64(0);
+                        windowCount=reader.GetInt32(9);
+                        continue;
+                    }
+                    long id=reader.GetInt64(0);
+                    Require(windowCount==-1&&id>last&&id<=horizon&&reader.GetInt64(1)==libraryId,
+                        "window active rows ordered before sentinel");
+                    last=id;rows++;matched++;sum+=id;
+                    digest=unchecked((digest^(ulong)id)*1099511628211UL);
+                    digest=unchecked((digest^(ulong)reader.GetInt32(9))*1099511628211UL);
+                    digest=unchecked((digest^(reader.IsDBNull(7)?0UL:1UL))*1099511628211UL);
+                    digest=unchecked((digest^(ulong)reader.GetInt64(8))*1099511628211UL);
+                }
+            }
+            Require(windowCount>=0&&windowCount<=limit&&rows<=windowCount&&
+                windowEnd>=last&&windowEnd<=horizon&&
+                (windowCount==0?windowEnd==afterId:windowEnd>afterId),"window sentinel bounds");
+            visited+=windowCount;pages++;afterId=windowEnd;
+            if(pages%32==0)resources.Sample();
+            if(windowCount<limit)break;
+        }
+        wall.Stop();resources.Print("827_"+mode,wall.Elapsed.TotalMilliseconds);
+        Require(matched==expected&&visited==expectedVisited,"window exact counts");
+        Console.WriteLine($"[metadata-827-window] mode={mode} window_rows={visited} matched={matched} sentinels={pages} wall_ms={wall.Elapsed.TotalMilliseconds:F3} id_sum={sum} digest={digest} physical_rows_examined=unknown");
+        return(matched,sum,digest);
     }
 
     // Real repository transactions, including its existing search-dirty and
@@ -157,7 +299,7 @@ internal static class ScopedDiscoveryBenchmark
 
     private static async Task<(long Count,long IdSum,ulong Digest)> MeasureAsync(
         LibraryDatabase db,Process process,string dbPath,long libraryId,long horizon,
-        int expected,int expectedReturned,bool scoped,string mode,CancellationToken token)
+        int expected,int expectedReturned,bool scoped,string mode,CancellationToken token,long startAfter=0)
     {
         string sql=scoped?ScopedSql:LibraryRepository.GenerationMetadataDiscoverySql;
         const int limit=128;
@@ -181,7 +323,7 @@ internal static class ScopedDiscoveryBenchmark
         }
         var resources=new Resources(process,dbPath);
         var wall=Stopwatch.StartNew();
-        long afterId=0,returned=0,matched=0,pages=0,sum=0;
+        long afterId=startAfter,returned=0,matched=0,pages=0,sum=0;
         ulong digest=14695981039346656037UL;
         while(afterId<horizon)
         {
@@ -208,6 +350,7 @@ internal static class ScopedDiscoveryBenchmark
                     digest=unchecked((digest^(ulong)id)*1099511628211UL);
                     digest=unchecked((digest^(ulong)reader.GetInt32(9))*1099511628211UL);
                     digest=unchecked((digest^(reader.IsDBNull(7)?0UL:1UL))*1099511628211UL);
+                    digest=unchecked((digest^(ulong)reader.GetInt64(8))*1099511628211UL);
                 }
             }
             pages++;
