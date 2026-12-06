@@ -19,7 +19,8 @@ internal sealed record GenerationMetadataLoadResult(
 
 // Explicit single-asset service including discovered work. No scheduler or unbounded queue.
 // Keep one instance per application owner. Busy callers retry on demand, not in this service.
-internal sealed class GenerationMetadataCoordinator(LibraryRepository repository)
+internal sealed class GenerationMetadataCoordinator(LibraryRepository repository,
+    Action<GenerationMetadataPersistenceTiming>? observePersistence = null)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
 
@@ -211,7 +212,7 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
             if (!Continue()) return new(GenerationMetadataLoadStatus.ForegroundPaused, null, parsed.MetadataBytesRead);
             // The read-only handle remains open until the guarded SQLite transaction completes.
             bool stored = discovered is not null
-                ? await repository.StoreDiscoveredGenerationMetadataAsync(document, discovered.RelativePath, token).ConfigureAwait(false)
+                ? await repository.StoreDiscoveredGenerationMetadataAsync(document, discovered.RelativePath, token, observePersistence).ConfigureAwait(false)
                 : independent
                     ? refresh && observed is not null
                         ? await repository.RefreshDiscoveredGenerationMetadataAsync(document, relative, observed.CacheRevision, token).ConfigureAwait(false)

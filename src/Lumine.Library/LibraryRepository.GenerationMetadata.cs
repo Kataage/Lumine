@@ -18,6 +18,15 @@ public sealed record GenerationMetadataCacheEntry(MetadataDocument Document, lon
     public bool IsCompressed { get; init; }
 }
 
+// Completed successful save only. Commit includes any SQLite automatic
+// checkpoint work and host scheduling; it does not isolate a disk flush.
+public readonly record struct GenerationMetadataPersistenceTiming(
+    double ValidateMs, double SerializeMs, double CompressMs, double OpenMs,
+    double BeginMs, double PrepareMs, double ExecuteMs, double CommitMs)
+{
+    public double TotalMs => ValidateMs+SerializeMs+CompressMs+OpenMs+BeginMs+PrepareMs+ExecuteMs+CommitMs;
+}
+
 public sealed partial class LibraryRepository
 {
     // Storage ceiling (including JSON escaping and repeated evidence), not a process RAM guarantee.
@@ -131,11 +140,12 @@ public sealed partial class LibraryRepository
     // Discovered path is matched byte-for-byte, and enabled state and format are
     // checked in the same transaction. Ordinary Store retains its stricter contract.
     public Task<bool> StoreDiscoveredGenerationMetadataAsync(MetadataDocument document,
-        string expectedRelativePath, CancellationToken cancellationToken = default)
+        string expectedRelativePath, CancellationToken cancellationToken = default,
+        Action<GenerationMetadataPersistenceTiming>? observeTiming = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedRelativePath);
         return StoreGenerationMetadataCoreAsync(document, null, cancellationToken,
-            discoveredPath: expectedRelativePath);
+            discoveredPath: expectedRelativePath, observeTiming: observeTiming);
     }
 
     public Task<bool> RefreshDiscoveredGenerationMetadataAsync(MetadataDocument document,
@@ -168,15 +178,26 @@ public sealed partial class LibraryRepository
 
     private async Task<bool> StoreGenerationMetadataCoreAsync(MetadataDocument document,
         long? expectedCacheRevision, CancellationToken cancellationToken, Action<long>? commitObserver = null,
-        string? discoveredPath = null)
+        string? discoveredPath = null, Action<GenerationMetadataPersistenceTiming>? observeTiming = null)
     {
+        long phaseStart=observeTiming is null?0:Stopwatch.GetTimestamp();
+        double Mark()
+        {
+            if(observeTiming is null)return 0;
+            long now=Stopwatch.GetTimestamp();
+            double elapsed=Stopwatch.GetElapsedTime(phaseStart,now).TotalMilliseconds;
+            phaseStart=now;
+            return elapsed;
+        }
         ArgumentNullException.ThrowIfNull(document);
         cancellationToken.ThrowIfCancellationRequested();
         if (!IsFastGenerationStamp(document.Source)) return false;
         GenerationMetadataDocumentValidation.Validate(document, cancellationToken);
+        double validate=Mark();
         using var buffer = new GenerationMetadataStorageStream(cancellationToken);
         JsonSerializer.Serialize(buffer, document, GenerationMetadataJsonContext.Default.MetadataDocument);
         byte[] payload = buffer.ToArray();
+        double serialize=Mark();
         int storageEncoding = 0;
         if (_compressGenerationMetadata &&
             GenerationMetadataStorageCodec.TryEncode(payload, cancellationToken) is { } compressed)
@@ -185,8 +206,11 @@ public sealed partial class LibraryRepository
             storageEncoding = 1;
         }
         cancellationToken.ThrowIfCancellationRequested();
+        double compress=Mark();
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        double open=Mark();
         using var transaction = connection.BeginTransaction();
+        double begin=Mark();
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
@@ -251,8 +275,10 @@ public sealed partial class LibraryRepository
         command.Parameters.Add("$document", SqliteType.Blob).Value = payload;
         command.Parameters.AddWithValue("$encoding", storageEncoding);
         command.Parameters.AddWithValue("$parsed", DateTimeOffset.UtcNow.UtcDateTime.Ticks);
+        double prepare=Mark();
         int affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
+        double execute=Mark();
         if (affected != 1)
         {
             transaction.Rollback();
@@ -261,6 +287,8 @@ public sealed partial class LibraryRepository
         long started = commitObserver is null ? 0 : Stopwatch.GetTimestamp();
         transaction.Commit();
         if (commitObserver is not null) commitObserver(Stopwatch.GetElapsedTime(started).Ticks);
+        double commit=Mark();
+        observeTiming?.Invoke(new(validate,serialize,compress,open,begin,prepare,execute,commit));
         return true;
     }
 

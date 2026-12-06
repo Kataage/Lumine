@@ -62,7 +62,20 @@ internal static class AutomaticIngestionBenchmark
                 await Task.Delay(20,token);
             }
             Report("foreground_idle_page64",idle);
-            var coordinator=new GenerationMetadataCoordinator(repo);
+            // All successful discovered saves measured through the actual guarded
+            // repository path. No PRAGMA probes during a timed transaction.
+            var persistenceSamples=new List<GenerationMetadataPersistenceTiming>(count);
+            var slowSaves=new List<(long Slice,long Save,GenerationMetadataPersistenceTiming Timing)>(11);
+            long currentSlice=0;
+            var coordinator=new GenerationMetadataCoordinator(repo, timing=>{
+                persistenceSamples.Add(timing);
+                if(slowSaves.Count<10||timing.TotalMs>slowSaves[^1].Timing.TotalMs)
+                {
+                    slowSaves.Add((currentSlice,persistenceSamples.Count,timing));
+                    slowSaves.Sort((a,b)=>b.Timing.TotalMs.CompareTo(a.Timing.TotalMs));
+                    if(slowSaves.Count>10)slowSaves.RemoveAt(10);
+                }
+            });
             // Exact diagnostic samples, bounded by the fixed fixture size. Allocated
             // before Resources so memory footprint is explicit; not production telemetry.
             var phaseSamples=Enum.GetValues<GenerationIngestionPhase>().ToDictionary(p=>p,p=>new List<double>(count+1));
@@ -95,6 +108,7 @@ internal static class AutomaticIngestionBenchmark
                 {
                     token.ThrowIfCancellationRequested();
                     Array.Clear(slicePhases);
+                    currentSlice=slices+1;
                     var slice=await pump.RunSliceAsync(()=>true,token);
                     if(longestSlices.Count<10||slice.Elapsed.TotalMilliseconds>longestSlices[^1].Elapsed)
                     {
@@ -126,9 +140,28 @@ internal static class AutomaticIngestionBenchmark
                 double measured=slow.Phases.Sum();
                 Console.WriteLine($"[metadata-827-long-slice] seq={slow.Sequence} elapsed_ms={slow.Elapsed:F3} attempted={slow.Attempted} stored={slow.Stored} discovery_ms={slow.Phases[(int)GenerationIngestionPhase.Discovery]:F3} catalog_ms={slow.Phases[(int)GenerationIngestionPhase.Catalog]:F3} identity_guard_ms={slow.Phases[(int)GenerationIngestionPhase.IdentityGuard]:F3} parse_ms={slow.Phases[(int)GenerationIngestionPhase.Parse]:F3} persist_ms={slow.Phases[(int)GenerationIngestionPhase.Persist]:F3} unaccounted_ms={slow.Elapsed-measured:F3}");
             }
+            Require(persistenceSamples.Count==count,"successful guarded saves have exactly one timing");
+            foreach(var (name,select) in new (string Name,Func<GenerationMetadataPersistenceTiming,double> Select)[]
+            {
+                ("validate",x=>x.ValidateMs),("serialize",x=>x.SerializeMs),
+                ("compress",x=>x.CompressMs),("open",x=>x.OpenMs),("begin",x=>x.BeginMs),
+                ("prepare",x=>x.PrepareMs),("execute",x=>x.ExecuteMs),("commit",x=>x.CommitMs),
+                ("total",x=>x.TotalMs)
+            })
+                Report("827_persist_"+name,persistenceSamples.Select(select).ToArray());
+            foreach(var slow in slowSaves)
+            {
+                var t=slow.Timing;
+                Console.WriteLine($"[metadata-827-slow-save] slice={slow.Slice} save={slow.Save} total_ms={t.TotalMs:F3} validate_ms={t.ValidateMs:F3} serialize_ms={t.SerializeMs:F3} compress_ms={t.CompressMs:F3} open_ms={t.OpenMs:F3} begin_ms={t.BeginMs:F3} prepare_ms={t.PrepareMs:F3} execute_ms={t.ExecuteMs:F3} commit_ms={t.CommitMs:F3}");
+            }
+            // Outside the timed arm, report the actual explicit checkpoint
+            // separately. Do not equate this with automatic checkpoint time.
             phaseSamples.Clear();
+            persistenceSamples.Clear();
             Console.WriteLine($"[metadata-825-bench] stored={stored} attempted={attempted} scanned={scanned} slices={slices} active_slice_ms={activeMs:F3} max_slice_ms={maxSlice:F3} soft_overruns={softOverruns} metadata_stream_bytes={bytes}");
+            long checkpointStarted=Stopwatch.GetTimestamp();
             await db.CheckpointAsync(token);
+            Console.WriteLine($"[metadata-827-explicit-checkpoint] elapsed_ms={Stopwatch.GetElapsedTime(checkpointStarted).TotalMilliseconds:F3} outside_timed_ingestion=true");
             Console.WriteLine($"[metadata-825-bench] checkpointed_db={new FileInfo(dbPath).Length} growth={new FileInfo(dbPath).Length-baseline}");
             LibraryDatabase.ClearPools();
             db=new LibraryDatabase(dbPath);await db.InitializeAsync(token);
