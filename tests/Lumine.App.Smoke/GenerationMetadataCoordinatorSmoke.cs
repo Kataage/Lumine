@@ -12,6 +12,13 @@ internal static class GenerationMetadataCoordinatorSmoke
 
     internal static async Task RunAsync()
     {
+        Require(GenerationIngestionActivation.ShouldStartOnAttach(null, null, null), "default generation activation");
+        Require(GenerationIngestionActivation.ShouldStartOnAttach("default", null, null), "default acceptance activation");
+        Require(!GenerationIngestionActivation.ShouldStartOnAttach("baseline", null, null) &&
+            !GenerationIngestionActivation.ShouldStartOnAttach("preview", null, null), "controlled A/B attachment");
+        Require(!GenerationIngestionActivation.ShouldStartOnAttach(null, "0", null) &&
+            !GenerationIngestionActivation.ShouldStartOnAttach(null, null, "0"), "emergency opt-out");
+        Console.WriteLine("[metadata-825-activation] default, A/B isolation and emergency opt-out passed");
         if (!OperatingSystem.IsWindows()) return;
         string root = Path.Combine(Path.GetTempPath(), "lumine-generation-821-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);

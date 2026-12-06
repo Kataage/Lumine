@@ -4085,13 +4085,13 @@ public sealed class MainWindow : Window
         if (runtime.SnapshotGenerationIngestion() is { } generation)
         {
             builder.AppendLine(
-                $"Generation ingestion preview: running={generation.Running}, stored={generation.Stored}, deferred={generation.Deferred}, sweeps={generation.CompletedSweeps}, paused={generation.PausedSlices}, busy={generation.BusySlices}, failures={generation.SliceFailures}");
+                $"Generation ingestion: running={generation.Running}, stored={generation.Stored}, deferred={generation.Deferred}, sweeps={generation.CompletedSweeps}, paused={generation.PausedSlices}, busy={generation.BusySlices}, failures={generation.SliceFailures}");
             if (generation.TerminalFault is { } fault)
                 builder.AppendLine($"Generation ingestion terminal fault: {fault}");
         }
         else
         {
-            builder.AppendLine("Generation ingestion preview: inactive");
+            builder.AppendLine("Generation ingestion: inactive");
         }
 
         var cacheStats =
@@ -4314,15 +4314,28 @@ public sealed class MainWindow : Window
                 "library",
                 $"Opened {_runtime.LibraryRoot} with {_runtime.AssetCount:N0} assets.");
 
-            // Explicit diagnostic opt-in only; do not activate for superseded
-            // local runtimes or before the Viewer is attached.
-            if (string.Equals(Environment.GetEnvironmentVariable("LUMINE_GENERATION_INGESTION_PREVIEW"),
-                    "1", StringComparison.Ordinal))
+            // Default-on for the attached library only, after Viewer setup.
+            // Controlled acceptance arms manage their own start explicitly.
+            string? generationMode = Program.Acceptance is null ? null :
+                Environment.GetEnvironmentVariable("LUMINE_GENERATION_INGESTION_ACCEPTANCE");
+            if (GenerationIngestionActivation.ShouldStartOnAttach(generationMode,
+                    Environment.GetEnvironmentVariable("LUMINE_GENERATION_INGESTION"),
+                    Environment.GetEnvironmentVariable("LUMINE_GENERATION_INGESTION_PREVIEW")))
             {
-                bool started = _runtime.TryStartGenerationIngestion();
-                _host?.Log.Write("generation", started
-                    ? "Generation ingestion preview started."
-                    : "Generation ingestion preview not started: another owner or runtime closing.");
+                try
+                {
+                    bool started = _runtime.TryStartGenerationIngestion();
+                    _host?.Log.Write("generation", started
+                        ? "Generation ingestion started."
+                        : "Generation ingestion not started: another owner or runtime closing.");
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException &&
+                    exception is not OutOfMemoryException && exception is not AccessViolationException)
+                {
+                    // Optional background ingestion must not make the Viewer
+                    // unusable. Acceptance separately verifies owner startup.
+                    _host?.Log.Write("generation", $"Generation ingestion start failed: {exception.GetType().Name}");
+                }
             }
         }
         catch (OperationCanceledException)

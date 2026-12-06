@@ -40,7 +40,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
     private readonly TaskCompletionSource _disposeCompletion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _disposeStarted;
-    // One opt-in worker across overlapping runtime opens/switches in this process.
+    // One worker across overlapping runtime opens/switches in this process.
     private static readonly SemaphoreSlim GenerationOwner = new(1, 1);
     private readonly object _generationGate = new();
     private readonly string _databasePath;
@@ -75,7 +75,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
     }
 
     // Call only after a successfully opened runtime has been attached to its owner.
-    // Default activation remains off until foreground/load acceptance is measured.
+    // Default activation is selected by the attached MainWindow owner.
     internal bool TryStartGenerationIngestion()
     {
         lock (_generationGate)

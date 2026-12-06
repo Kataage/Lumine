@@ -480,7 +480,7 @@ internal sealed class RealLibraryAcceptanceSession
 
         // Dedicated synthetic A/B diagnostic, never part of ordinary acceptance.
         var generationMode = Environment.GetEnvironmentVariable("LUMINE_GENERATION_INGESTION_ACCEPTANCE");
-        if (generationMode is "baseline" or "preview" && Options.Mode == "cold")
+        if (generationMode is "baseline" or "preview" or "default" && Options.Mode == "cold")
             await MeasureGenerationForegroundAsync(runtime, grid, detail, scrollTargets, generationMode);
 
         foreach (var target in scrollTargets)
@@ -750,12 +750,19 @@ internal sealed class RealLibraryAcceptanceSession
         IReadOnlyList<long> targets,
         string mode)
     {
-        bool enabled = mode == "preview";
-        if (runtime.SnapshotGenerationIngestion() is not null)
+        bool defaultMode = mode == "default";
+        bool enabled = mode != "baseline";
+        if (defaultMode)
+        {
+            // No direct start call: prove ordinary MainWindow attachment did it.
+            if (runtime.SnapshotGenerationIngestion() is not { Running: true, TerminalFault: null, SliceFailures: 0 })
+                throw new InvalidOperationException("Generation default attachment did not start a healthy owner.");
+        }
+        else if (runtime.SnapshotGenerationIngestion() is not null)
             throw new InvalidOperationException("Generation A/B must start from a clean owner.");
         if (enabled)
         {
-            if (!runtime.TryStartGenerationIngestion())
+            if (!defaultMode && !runtime.TryStartGenerationIngestion())
                 throw new InvalidOperationException("Generation A/B owner not acquired.");
             await WaitUntilAsync(() =>
             {
@@ -806,7 +813,7 @@ internal sealed class RealLibraryAcceptanceSession
         if (enabled)
         {
             if (after is not { Running: true, TerminalFault: null, SliceFailures: 0 } ||
-                before is null || after.Value.PausedSlices <= before.Value.PausedSlices)
+                before is null || (!defaultMode && after.Value.PausedSlices <= before.Value.PausedSlices))
                 throw new InvalidOperationException("Generation A/B did not observe foreground suppression.");
             // With input released, prove the worker can finish its finite sweep.
             await WaitUntilAsync(() =>
@@ -814,12 +821,14 @@ internal sealed class RealLibraryAcceptanceSession
                 var state = runtime.SnapshotGenerationIngestion();
                 if (state is not { Running: true, TerminalFault: null, SliceFailures: 0 })
                     throw new InvalidOperationException("Generation A/B worker stopped.");
-                return state.Value.CompletedSweeps > 0;
-            }, TimeSpan.FromSeconds(60), "Generation A/B did not complete after browsing.");
+                return state.Value.CompletedSweeps > 0 &&
+                    (!defaultMode || state.Value.Stored == runtime.AssetCount);
+            }, TimeSpan.FromSeconds(defaultMode ? 90 : 60), "Generation A/B did not complete after browsing.");
             var final = runtime.SnapshotGenerationIngestion()!.Value;
-            if (final.Stored != runtime.AssetCount || final.Deferred != 0)
+            if (final.Stored != runtime.AssetCount || (!defaultMode && final.Deferred != 0))
                 throw new InvalidOperationException("Generation A/B fixture coverage incomplete.");
             _metadata["generation.ab.stored"] = final.Stored.ToString(CultureInfo.InvariantCulture);
+            _metadata["generation.ab.deferred"] = final.Deferred.ToString(CultureInfo.InvariantCulture);
             _metadata["generation.ab.paused_delta"] = (after.Value.PausedSlices - before.Value.PausedSlices).ToString(CultureInfo.InvariantCulture);
             _metadata["generation.ab.stored_during_browse"] = (after.Value.Stored - before.Value.Stored).ToString(CultureInfo.InvariantCulture);
         }
@@ -827,6 +836,7 @@ internal sealed class RealLibraryAcceptanceSession
         {
             if (after is not null) throw new InvalidOperationException("Unexpected baseline worker.");
             _metadata["generation.ab.stored"] = "0";
+            _metadata["generation.ab.deferred"] = "0";
             _metadata["generation.ab.paused_delta"] = "0";
             _metadata["generation.ab.stored_during_browse"] = "0";
         }

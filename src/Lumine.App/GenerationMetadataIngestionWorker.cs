@@ -2,6 +2,16 @@ using Lumine.Library;
 
 namespace Lumine.App;
 
+// Ordinary attached libraries ingest by default. Keep an explicit emergency
+// opt-out and isolate the two controlled A/B arms from automatic attachment.
+internal static class GenerationIngestionActivation
+{
+    internal static bool ShouldStartOnAttach(string? acceptanceMode, string? setting, string? legacyPreview) =>
+        acceptanceMode is not ("baseline" or "preview") &&
+        !string.Equals(setting, "0", StringComparison.Ordinal) &&
+        !string.Equals(legacyPreview, "0", StringComparison.Ordinal);
+}
+
 // Diagnostic counters are independent atomic reads, not a transactional snapshot.
 internal readonly record struct GenerationIngestionDiagnostics(
     bool Running, long Stored, long Deferred, long CompletedSweeps,

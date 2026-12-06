@@ -18,12 +18,15 @@ foreach ($i in 0..511) {
 }
 $oldMode = $env:LUMINE_GENERATION_INGESTION_ACCEPTANCE
 $oldPreview = $env:LUMINE_GENERATION_INGESTION_PREVIEW
+$oldSetting = $env:LUMINE_GENERATION_INGESTION
 try {
     $env:LUMINE_GENERATION_INGESTION_PREVIEW = $null
+    $env:LUMINE_GENERATION_INGESTION = $null
     # Fresh data roots for each arm; same exact package and fixture library.
     # ABBA order limits simple monotonic warmup bias, not all host noise.
     $trial = 0
-    foreach ($mode in @('baseline','preview','preview','baseline')) {
+    # The fifth trial is a separate default-attachment proof, not an A/B sample.
+    foreach ($mode in @('baseline','preview','preview','baseline','default')) {
         $trial++
         $env:LUMINE_GENERATION_INGESTION_ACCEPTANCE = $mode
         $trialRoot = Join-Path $root ("trial-$trial")
@@ -44,6 +47,7 @@ try {
                 throw "Generation Viewer trial $trial did not prove actual ingestion and foreground suppression."
             }
             if ($mode -eq 'baseline' -and [int]$m.'generation.ab.stored' -ne 0) { throw 'Baseline ingestion not disabled.' }
+            if ($mode -eq 'default' -and [int]$m.'generation.ab.stored' -ne 512) { throw 'Default attachment did not ingest all fixtures.' }
             Write-Host "[metadata-825-viewer-ab] trial=$trial mode=$mode scroll_p50_ms=$($m.'generation.ab.scroll.p50_ms') scroll_p95_ms=$($m.'generation.ab.scroll.p95_ms') scroll_max_ms=$($m.'generation.ab.scroll.max_ms') detail_p50_ms=$($m.'generation.ab.detail.p50_ms') detail_max_ms=$($m.'generation.ab.detail.max_ms') stored=$($m.'generation.ab.stored') paused=$($m.'generation.ab.paused_delta') during_browse=$($m.'generation.ab.stored_during_browse')"
         }
         catch {
@@ -80,10 +84,11 @@ try {
             throw 'Source fixture changed.'
         }
     }
-    Write-Host '[metadata-825-viewer-ab] PASS four same-runner trials; all sources unchanged.'
+    Write-Host '[metadata-825-viewer-ab] PASS four same-runner comparison trials and default attachment; all sources unchanged.'
 }
 finally {
     $env:LUMINE_GENERATION_INGESTION_ACCEPTANCE = $oldMode
     $env:LUMINE_GENERATION_INGESTION_PREVIEW = $oldPreview
+    $env:LUMINE_GENERATION_INGESTION = $oldSetting
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
