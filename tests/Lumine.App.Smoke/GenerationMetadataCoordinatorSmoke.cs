@@ -308,6 +308,72 @@ internal static class GenerationMetadataCoordinatorSmoke
             Require(remaining.Current==32&&remaining.Items.Count==1&&remaining.Items[0].Source.LibraryId==otherLibrary.Id,
                 "adaptive scope and all active rows current");
             Console.WriteLine("[metadata-825-adaptive] sparse-to-dense wide discovery, eight-attempt cap, pause cursor and no lost candidates passed");
+
+            // Fault injection at the real worker's eligibility callback: no
+            // fake successful store, no DB corruption, and real retry delays.
+            var pendingFault=await AddPumpFile("worker-fault.png");
+            var faultPump=new GenerationMetadataIngestionPump(pumpRepo,new GenerationMetadataCoordinator(pumpRepo),pumpLibrary.Id,true);
+            int faultCalls=0;
+            var faultWorker=new GenerationMetadataIngestionWorker(faultPump,()=>
+            {
+                Interlocked.Increment(ref faultCalls);
+                throw new InvalidOperationException("fixture private message must not escape diagnostics");
+            });
+            await using(faultWorker)
+            {
+                await faultWorker.Completion.WaitAsync(TimeSpan.FromSeconds(30));
+                var snapshot=faultWorker.Snapshot();
+                Require(!snapshot.Running&&snapshot.SliceFailures==4&&snapshot.Stored==0&&
+                    snapshot.CompletedSweeps==0&&snapshot.TerminalFault==nameof(InvalidOperationException)&&
+                    Volatile.Read(ref faultCalls)==4,"worker bounded terminal fault and sanitized diagnostics");
+            }
+            await faultWorker.DisposeAsync();
+            Require(faultWorker.Completion.IsCompletedSuccessfully,"terminal worker joined twice");
+            var pendingPage=await pumpRepo.DiscoverGenerationMetadataAsync(pendingFault.Id-1,pendingFault.Id,1);
+            Require(pendingPage.Items.Count==1&&pendingPage.Current==0,"terminal fault leaves pending asset eligible");
+
+            // A transient exception does not poison the gate or become a
+            // negative cache. The same worker can resume and commit.
+            int recoverCalls=0;
+            var recovering=new GenerationMetadataIngestionWorker(faultPump,()=>
+            {
+                if(Interlocked.Increment(ref recoverCalls)==1)throw new IOException("transient fixture");
+                return true;
+            });
+            await using(recovering)
+            {
+                using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                while(recovering.CompletedSweeps==0)
+                {
+                    Require(!recovering.Completion.IsCompleted,"recoverable worker stopped");
+                    await Task.Delay(20,deadline.Token);
+                }
+                var snapshot=recovering.Snapshot();
+                Require(snapshot.Running&&snapshot.Stored==1&&snapshot.Deferred==0&&
+                    snapshot.SliceFailures==1&&snapshot.TerminalFault is null,"transient fault recovered");
+            }
+            Require(recovering.Completion.IsCompletedSuccessfully,"recovered worker joined");
+            Require((await pumpRepo.DiscoverGenerationMetadataAsync(pendingFault.Id-1,pendingFault.Id,1)).Current==1,
+                "recovered worker actually committed");
+
+            // Dispose during real retry backoff. No new attempts after join.
+            var backoffEntered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int backoffCalls=0;
+            var backoffWorker=new GenerationMetadataIngestionWorker(faultPump,()=>
+            {
+                Interlocked.Increment(ref backoffCalls);
+                backoffEntered.TrySetResult();
+                throw new IOException("backoff fixture");
+            });
+            await using(backoffWorker)
+            {
+                await backoffEntered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                await backoffWorker.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+                Require(backoffWorker.Completion.IsCompletedSuccessfully&&
+                    backoffWorker.SliceFailures==1&&backoffWorker.TerminalFault is null&&
+                    Volatile.Read(ref backoffCalls)==1,"cancellation during retry joins without another attempt");
+            }
+            Console.WriteLine("[metadata-825-worker-fault] four-failure stop, sanitized diagnostics, transient recovery and cancellation during backoff passed");
         }
         finally
         {
