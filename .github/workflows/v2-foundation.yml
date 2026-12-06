@@ -960,6 +960,19 @@ jobs:
             throw "Default NativeAOT acceptance path failed; A/B outcomes are printed above."
           }
 
+      - name: Measure generation ingestion foreground Viewer A/B
+        shell: pwsh
+        run: ./build/Test-GenerationIngestionViewer.ps1 -NativeAotDirectory "./artifacts/native-aot" -OutputDirectory "./artifacts/generation-viewer-evidence" -ExpectedRevision $env:GITHUB_SHA
+
+      - name: Retain generation Viewer evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: generation-viewer-evidence-${{ github.run_id }}
+          path: artifacts/generation-viewer-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
       # Acceptance probes execute the distributable tree; restore a first-run-clean package before upload.
       - name: Sanitize NativeAOT acceptance package
         shell: pwsh
