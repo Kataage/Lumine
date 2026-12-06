@@ -78,6 +78,33 @@ internal static class GenerationMetadataDiscoverySmoke
         Require(all.Select(x=>x.Kind).SequenceEqual(new[]{GenerationMetadataDiscoveryKind.NeedsExtraction,GenerationMetadataDiscoveryKind.NeedsIdentity,
             GenerationMetadataDiscoveryKind.NeedsIdentity,GenerationMetadataDiscoveryKind.NeedsExtraction}),"readiness classification");
         Require(all[^1].Source.Revision==changed.SourceRevision&&all[^1].Source.Size==129,"new source stamp");
+        // Exercise the real scoped repository API on both query paths; counters
+        // partition only matching rows, cursor still covers all global rows.
+        foreach(int limit in new[]{1,2,8,128})
+        foreach(long scope in new[]{library.Id,off.Id,long.MaxValue})
+        {
+            long after=0;
+            int visited=0,matched=0,pagesChecked=0;
+            var found=new List<GenerationMetadataDiscoveryItem>();
+            while(true)
+            {
+                var global=await repo.DiscoverScopedGenerationMetadataAsync(scope,after,horizon,limit,false);
+                var window=await repo.DiscoverScopedGenerationMetadataAsync(scope,after,horizon,limit,true);
+                Require(global.NextAfterId==window.NextAfterId&&global.Completed==window.Completed&&
+                    global.Scanned==window.Scanned&&global.Current==window.Current&&global.Disabled==window.Disabled&&
+                    global.Unsupported==window.Unsupported&&global.Conflicting==window.Conflicting&&
+                    global.Items.SequenceEqual(window.Items)&&window.Matched<=window.Scanned,
+                    "scoped repository page equality");
+                visited+=window.Scanned;matched+=window.Matched;found.AddRange(window.Items);
+                Require(++pagesChecked<=10,"scoped finite");
+                if(window.Completed)break;
+                Require(window.NextAfterId>after,"scoped cursor advances");
+                after=window.NextAfterId;
+            }
+            Require(visited==9&&matched==(scope==library.Id?8:scope==off.Id?1:0)&&
+                found.SequenceEqual(all.Where(x=>x.Source.LibraryId==scope)),"scoped total and candidates");
+        }
+        Console.WriteLine("[metadata-827-scoped-repository] both paths exact classification, bounded cursor, active/disabled/empty and late horizon");
         Require(await repo.StoreGenerationMetadataAsync(Missing(ready)),"cache newly processed");
         Require(await repo.RemoveAssetAsync(library.Id,"waiting.webp"),"remove deferred");
         await repo.UpsertAssetsAsync(library.Id,[new AssetUpsert("current.png",130,modified.AddSeconds(2))]);

@@ -324,16 +324,17 @@ internal static class GenerationMetadataCoordinatorSmoke
             GenerationIngestionPhase? stopAt=null;
             var phasePump=new GenerationMetadataIngestionPump(pumpRepo,phaseService,otherLibrary.Id,
                 adaptiveDiscovery:true,cooperativeCandidate:true,
-                observePhase:(phase,ms)=>{if(phase==stopAt)allowPhase=false;});
+                observePhase:(phase,ms)=>{if(phase==stopAt)allowPhase=false;},adaptiveScopedDiscovery:true);
             var firstNarrow=await phasePump.RunSliceAsync(()=>allowPhase);
             Require(firstNarrow.Status==GenerationIngestionSliceStatus.Progress&&firstNarrow.Attempted==0,
                 "phase pump inactive prefix");
+            Require(!firstNarrow.UsedScopedWindow,"adaptive scope begins global");
             long retained=firstNarrow.AfterId;
             foreach(var phase in new[]{GenerationIngestionPhase.Catalog,GenerationIngestionPhase.IdentityGuard,GenerationIngestionPhase.Parse})
             {
                 stopAt=phase;allowPhase=true;
                 var yielded=await phasePump.RunSliceAsync(()=>allowPhase);
-                Require(yielded.Status==GenerationIngestionSliceStatus.Paused&&yielded.Stored==0&&
+                Require(yielded.UsedScopedWindow&&yielded.Status==GenerationIngestionSliceStatus.Paused&&yielded.Stored==0&&
                     yielded.Deferred==0&&yielded.Attempted==1&&yielded.AfterId==retained,
                     "phase yield preserves cursor "+phase);
                 Require((await pumpRepo.DiscoverGenerationMetadataAsync(other.Id-1,other.Id,1)).Items.Count==1,

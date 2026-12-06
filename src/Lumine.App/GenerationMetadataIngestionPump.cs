@@ -11,7 +11,10 @@ internal enum GenerationIngestionSliceStatus
 internal readonly record struct GenerationIngestionSlice(
     GenerationIngestionSliceStatus Status, long Horizon, long AfterId,
     int Scanned, int Attempted, int Stored, int Skipped, int Deferred,
-    long MetadataBytesRead, TimeSpan Elapsed);
+    long MetadataBytesRead, TimeSpan Elapsed)
+{
+    internal bool UsedScopedWindow { get; init; }
+}
 
 // One owner, one page and one in-flight extraction. A finite catalog sweep
 // replaces a durable or unbounded per-asset queue. A deferred candidate is
@@ -19,7 +22,7 @@ internal readonly record struct GenerationIngestionSlice(
 internal sealed class GenerationMetadataIngestionPump(
     LibraryRepository repository, GenerationMetadataCoordinator coordinator, long? libraryId = null,
     bool adaptiveDiscovery = false, bool cooperativeCandidate = false,
-    Action<GenerationIngestionPhase, double>? observePhase = null)
+    Action<GenerationIngestionPhase, double>? observePhase = null, bool adaptiveScopedDiscovery = false)
 {
     internal const int SlicePageSize = 8;
     internal const int SparseDiscoveryPageSize = LibraryRepository.MaxGenerationMetadataDiscoveryPageSize;
@@ -32,6 +35,13 @@ internal sealed class GenerationMetadataIngestionPump(
     private long? _horizon;
     private long _afterId;
     private bool _wideNext;
+    private bool _windowNext;
+
+    // Experimental thresholds; hysteresis avoids switching at every boundary.
+    // Density is the previous bounded page's actual active share, not a catalog COUNT.
+    internal static bool NextScopedWindow(bool previous, GenerationMetadataDiscoveryPage page) =>
+        page.Scanned == 0 ? previous : page.Matched * 4 <= page.Scanned ? true :
+        page.Matched * 2 >= page.Scanned ? false : previous;
 
     // The owner supplies a cheap thread-safe predicate. Do not start a new
     // file operation while foreground work is active. An in-flight synchronous
@@ -55,9 +65,10 @@ internal sealed class GenerationMetadataIngestionPump(
         long started = Stopwatch.GetTimestamp();
         int scanned = 0, attempted = 0, stored = 0, skipped = 0, deferred = 0;
         long bytes = 0;
+        bool usedWindow = false;
         GenerationIngestionSlice Result(GenerationIngestionSliceStatus status) =>
             new(status, _horizon ?? 0, _afterId, scanned, attempted, stored, skipped, deferred,
-                bytes, Stopwatch.GetElapsedTime(started));
+                bytes, Stopwatch.GetElapsedTime(started)) { UsedScopedWindow = usedWindow };
         if (!canRun()) return Result(GenerationIngestionSliceStatus.Paused);
         token.ThrowIfCancellationRequested();
         _horizon ??= await repository.GetGenerationMetadataDiscoveryHorizonAsync(token).ConfigureAwait(false);
@@ -65,8 +76,17 @@ internal sealed class GenerationMetadataIngestionPump(
         // On a candidate page fall back to eight rows next time; do not retain
         // a page/queue across slices. Cursor stays at last processed candidate.
         int pageSize = adaptiveDiscovery && _wideNext ? SparseDiscoveryPageSize : SlicePageSize;
-        var page = await repository.DiscoverGenerationMetadataAsync(_afterId, _horizon.Value,
-            pageSize, token).ConfigureAwait(false);
+        GenerationMetadataDiscoveryPage page;
+        if(adaptiveScopedDiscovery && libraryId is { } activeLibrary)
+        {
+            usedWindow = _windowNext;
+            page = await repository.DiscoverScopedGenerationMetadataAsync(activeLibrary, _afterId,
+                _horizon.Value, pageSize, usedWindow, token).ConfigureAwait(false);
+            _windowNext = NextScopedWindow(usedWindow, page);
+        }
+        else
+            page = await repository.DiscoverGenerationMetadataAsync(_afterId, _horizon.Value,
+                pageSize, token).ConfigureAwait(false);
         observePhase?.Invoke(GenerationIngestionPhase.Discovery, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         scanned = page.Scanned;
         _wideNext = adaptiveDiscovery && !page.Items.Any(item =>
@@ -118,6 +138,7 @@ internal sealed class GenerationMetadataIngestionPump(
         _horizon = null;
         _afterId = 0;
         _wideNext = false;
+        _windowNext = false;
         return completed;
     }
 

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Lumine.App;
 using Lumine.Core.GenerationMetadata;
 using Lumine.Library;
 
@@ -13,34 +14,8 @@ internal static class ScopedDiscoveryBenchmark
         "WHERE a.library_id = $library AND a.id > $after AND a.id <= $through",
         StringComparison.Ordinal);
 
-    // Materialize a bounded global rowid window BEFORE filtering by library.
-    // Only the active IDs enter metadata joins. One sentinel carries the last
-    // visited global ID and count even when there were zero matching rows.
-    // No new index, no schema change and no per-library full sort.
-    private static string BuildWindowSql()
-    {
-        string sql=LibraryRepository.GenerationMetadataDiscoverySql;
-        string projection=sql.Replace("END AS cache_state","END AS cache_state, 0 AS kind",StringComparison.Ordinal)
-            .Replace("FROM assets AS a","FROM page AS p CROSS JOIN assets AS a ON a.id = p.id",StringComparison.Ordinal)
-            .Replace("WHERE a.id > $after AND a.id <= $through","WHERE p.library_id = $library",StringComparison.Ordinal);
-        int tail=projection.IndexOf("ORDER BY a.id",StringComparison.Ordinal);
-        Require(tail>=0 && projection.Contains("0 AS kind",StringComparison.Ordinal) &&
-            projection.Contains("FROM page AS p",StringComparison.Ordinal) &&
-            projection.Contains("WHERE p.library_id = $library",StringComparison.Ordinal),"window SQL anchors");
-        return """
-            WITH page AS MATERIALIZED (
-                SELECT id, library_id FROM assets
-                WHERE id > $after AND id <= $through
-                ORDER BY id LIMIT $limit
-            )
-            """+"\n"+projection[..tail]+"""
-            UNION ALL
-            SELECT COALESCE(MAX(id), $after), NULL, NULL, NULL, NULL, NULL, NULL,
-                   NULL, NULL, COUNT(*), 1
-            FROM page
-            ORDER BY 11, 1; -- sentinel kind, then asset ID (compound SELECT ordinals)
-            """;
-    }
+    // Identical query used by the opt-in repository path.
+    private static string BuildWindowSql() => LibraryRepository.GenerationMetadataWindowSql;
 
     internal static async Task RunAsync(LibraryDatabase db, LibraryRepository repo, Process process,
         string dbPath, string root, long denseLibraryId, int count, CancellationToken token)
@@ -141,9 +116,49 @@ internal static class ScopedDiscoveryBenchmark
             await VerifyWindowPageParityAsync(db,denseLibraryId,0,horizon,limit,token);
             await VerifyWindowPageParityAsync(db,small.Id,Math.Max(0,horizon-smallCount-1),horizon,limit,token);
         }
+        foreach(var (scope,expected,name) in new[]{(small.Id,smallCount,"small"),(denseLibraryId,count,"dense")})
+        {
+            var a=await MeasureRepositoryScopeAsync(repo,process,dbPath,scope,horizon,count+smallCount,expected,false,name+"_global_a",token);
+            var b=await MeasureRepositoryScopeAsync(repo,process,dbPath,scope,horizon,count+smallCount,expected,true,name+"_adaptive_a",token);
+            var c=await MeasureRepositoryScopeAsync(repo,process,dbPath,scope,horizon,count+smallCount,expected,true,name+"_adaptive_b",token);
+            var e=await MeasureRepositoryScopeAsync(repo,process,dbPath,scope,horizon,count+smallCount,expected,false,name+"_global_b",token);
+            Require(a==b&&a==c&&a==e,"actual repository adaptive parity");
+        }
         await TestWindowEdgesAsync(db,repo,process,dbPath,root,stamp,token);
         Console.WriteLine($"[metadata-827-index-writes] PASS count_per_arm={writeCount} arms=4 exact_counts=true order=ABBA");
         Console.WriteLine($"[metadata-827-scope] PASS dense={count} small={smallCount} total={count+smallCount} exact_rows_and_states=true candidate_removed=true");
+    }
+
+    private static async Task<(long Scanned,long Matched,long Current,long Candidates,ulong Digest)> MeasureRepositoryScopeAsync(
+        LibraryRepository repo,Process process,string dbPath,long scope,long horizon,int expectedScanned,int expectedMatched,
+        bool adaptive,string mode,CancellationToken token)
+    {
+        var resources=new Resources(process,dbPath);
+        var wall=Stopwatch.StartNew();
+        long after=0,scanned=0,matched=0,current=0,candidates=0,pages=0,windows=0;
+        ulong digest=14695981039346656037UL;
+        bool useWindow=false;
+        while(true)
+        {
+            var page=await repo.DiscoverScopedGenerationMetadataAsync(scope,after,horizon,128,useWindow,token);
+            Require(page.Scanned<=128&&page.Matched<=page.Scanned&&page.NextAfterId>after,"actual scoped cursor and bound");
+            scanned+=page.Scanned;matched+=page.Matched;current+=page.Current;candidates+=page.Items.Count;
+            pages++;if(useWindow)windows++;
+            foreach(var item in page.Items)
+            {
+                Require(item.Source.LibraryId==scope,"actual scoped candidate");
+                digest=unchecked((digest^(ulong)item.Source.AssetId)*1099511628211UL);
+                digest=unchecked((digest^(ulong)item.Kind)*1099511628211UL);
+            }
+            if(pages%32==0)resources.Sample();
+            if(page.Completed)break;
+            after=page.NextAfterId;
+            useWindow=adaptive&&GenerationMetadataIngestionPump.NextScopedWindow(useWindow,page);
+        }
+        wall.Stop();resources.Print("827_repository_scope_"+mode,wall.Elapsed.TotalMilliseconds);
+        Require(scanned==expectedScanned&&matched==expectedMatched,"actual scoped totals");
+        Console.WriteLine($"[metadata-827-repository-scope] mode={mode} pages={pages} window_pages={windows} scanned={scanned} matched={matched} current={current} candidates={candidates} wall_ms={wall.Elapsed.TotalMilliseconds:F3} digest={digest}");
+        return(scanned,matched,current,candidates,digest);
     }
 
     private static async Task TestWindowEdgesAsync(LibraryDatabase db,LibraryRepository repo,
