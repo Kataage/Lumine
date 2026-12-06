@@ -316,6 +316,51 @@ internal static class GenerationMetadataCoordinatorSmoke
                 "adaptive scope and all active rows current");
             Console.WriteLine("[metadata-825-adaptive] sparse-to-dense wide discovery, eight-attempt cap, pause cursor and no lost candidates passed");
 
+            // Candidate phase-boundary yield: the inactive-library fixture is
+            // deliberately still unprocessed. Retain the same cursor across all
+            // three yields, and commit only after the foreground gate opens.
+            var phaseService=new GenerationMetadataCoordinator(pumpRepo);
+            bool allowPhase=true;
+            GenerationIngestionPhase? stopAt=null;
+            var phasePump=new GenerationMetadataIngestionPump(pumpRepo,phaseService,otherLibrary.Id,
+                adaptiveDiscovery:true,cooperativeCandidate:true,
+                observePhase:(phase,ms)=>{if(phase==stopAt)allowPhase=false;});
+            var firstNarrow=await phasePump.RunSliceAsync(()=>allowPhase);
+            Require(firstNarrow.Status==GenerationIngestionSliceStatus.Progress&&firstNarrow.Attempted==0,
+                "phase pump inactive prefix");
+            long retained=firstNarrow.AfterId;
+            foreach(var phase in new[]{GenerationIngestionPhase.Catalog,GenerationIngestionPhase.IdentityGuard,GenerationIngestionPhase.Parse})
+            {
+                stopAt=phase;allowPhase=true;
+                var yielded=await phasePump.RunSliceAsync(()=>allowPhase);
+                Require(yielded.Status==GenerationIngestionSliceStatus.Paused&&yielded.Stored==0&&
+                    yielded.Deferred==0&&yielded.Attempted==1&&yielded.AfterId==retained,
+                    "phase yield preserves cursor "+phase);
+                Require((await pumpRepo.DiscoverGenerationMetadataAsync(other.Id-1,other.Id,1)).Items.Count==1,
+                    "phase yield never persisted "+phase);
+                if(phase==GenerationIngestionPhase.Parse)
+                    Require(yielded.MetadataBytesRead>0,"discarded parse bytes accounted");
+                // Opening exclusively proves that the read guard was released on yield.
+                using var exclusive=new FileStream(otherPath,FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+            }
+            stopAt=null;allowPhase=true;
+            int resumedStores=0;
+            for(int i=0;;i++)
+            {
+                Require(i<30,"phase retry finite");
+                var resumed=await phasePump.RunSliceAsync(()=>allowPhase);
+                resumedStores+=resumed.Stored;
+                Require(resumed.Deferred==0,"phase retry no deferred");
+                if(resumed.Status==GenerationIngestionSliceStatus.SweepCompleted)break;
+            }
+            Require(resumedStores==1,"phase retry exactly one store");
+            var phaseCached=await phaseService.LoadAsync(otherLibrary.Id,"other.png");
+            Require(phaseCached.Status==GenerationMetadataLoadStatus.Cached&&
+                phaseCached.Document is not null&&
+                (await pumpRepo.GetGenerationMetadataEntryAsync(phaseCached.Document.Source))?.CacheRevision==1&&
+                File.ReadAllBytes(otherPath).SequenceEqual(png),"phase retry original and cache revision");
+            Console.WriteLine("[metadata-827-phase-yield] catalog/identity/parse pause, cursor and guard release, exactly one resumed store passed");
+
             // Fault injection at the real worker's eligibility callback: no
             // fake successful store, no DB corruption, and real retry delays.
             var pendingFault=await AddPumpFile("worker-fault.png");

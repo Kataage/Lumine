@@ -18,7 +18,8 @@ internal readonly record struct GenerationIngestionSlice(
 // revisited next sweep, never retried in a tight loop.
 internal sealed class GenerationMetadataIngestionPump(
     LibraryRepository repository, GenerationMetadataCoordinator coordinator, long? libraryId = null,
-    bool adaptiveDiscovery = false)
+    bool adaptiveDiscovery = false, bool cooperativeCandidate = false,
+    Action<GenerationIngestionPhase, double>? observePhase = null)
 {
     internal const int SlicePageSize = 8;
     internal const int SparseDiscoveryPageSize = LibraryRepository.MaxGenerationMetadataDiscoveryPageSize;
@@ -66,6 +67,7 @@ internal sealed class GenerationMetadataIngestionPump(
         int pageSize = adaptiveDiscovery && _wideNext ? SparseDiscoveryPageSize : SlicePageSize;
         var page = await repository.DiscoverGenerationMetadataAsync(_afterId, _horizon.Value,
             pageSize, token).ConfigureAwait(false);
+        observePhase?.Invoke(GenerationIngestionPhase.Discovery, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         scanned = page.Scanned;
         _wideNext = adaptiveDiscovery && !page.Items.Any(item =>
             libraryId is null || item.Source.LibraryId == libraryId.Value);
@@ -84,7 +86,8 @@ internal sealed class GenerationMetadataIngestionPump(
             GenerationMetadataLoadResult outcome;
             try
             {
-                outcome = await coordinator.LoadDiscoveredAsync(item, token).ConfigureAwait(false);
+                outcome = await coordinator.LoadDiscoveredAsync(item, token,
+                    cooperativeCandidate ? canRun : null, observePhase).ConfigureAwait(false);
             }
             catch (InvalidDataException)
             {
@@ -98,12 +101,14 @@ internal sealed class GenerationMetadataIngestionPump(
             }
             attempted++;
             bytes += outcome.MetadataBytesRead;
+            if (outcome.Status == GenerationMetadataLoadStatus.ForegroundPaused)
+                return Result(GenerationIngestionSliceStatus.Paused);
             if (outcome.Status == GenerationMetadataLoadStatus.Busy)
                 return Result(GenerationIngestionSliceStatus.Busy);
             if (outcome.Status == GenerationMetadataLoadStatus.Stored) stored++;
             else if (outcome.Status is GenerationMetadataLoadStatus.NoWork or GenerationMetadataLoadStatus.Cached) skipped++;
             else deferred++;
-            // Advance only after a non-busy result. Cancellation/exception
+            // Advance only after a non-busy, non-paused result. Cancellation/exception
             // before this point leaves the item eligible on the next slice.
             _afterId = item.Source.AssetId;
         }

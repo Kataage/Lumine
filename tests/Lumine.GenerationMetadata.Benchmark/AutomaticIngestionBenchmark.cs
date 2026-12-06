@@ -63,7 +63,11 @@ internal static class AutomaticIngestionBenchmark
             }
             Report("foreground_idle_page64",idle);
             var coordinator=new GenerationMetadataCoordinator(repo);
-            var pump=new GenerationMetadataIngestionPump(repo,coordinator,library.Id);
+            // Exact diagnostic samples, bounded by the fixed fixture size. Allocated
+            // before Resources so memory footprint is explicit; not production telemetry.
+            var phaseSamples=Enum.GetValues<GenerationIngestionPhase>().ToDictionary(p=>p,p=>new List<double>(count+1));
+            var pump=new GenerationMetadataIngestionPump(repo,coordinator,library.Id,
+                observePhase:(phase,ms)=>phaseSamples[phase].Add(ms));
             // Real query proxy concurrent with pump, not UI frame timing. Deliberately
             // keep eligibility true here to measure contention instead of hiding it.
             var foreground=new List<double>(4096);
@@ -105,6 +109,9 @@ internal static class AutomaticIngestionBenchmark
             Require(stored==count&&attempted==count&&foreground.Count>0,"all automatic stores");
             resources.Print("825_automatic_ingest_with_delay_and_page_probe",wall.Elapsed.TotalMilliseconds);
             Report("foreground_concurrent_page64",foreground.ToArray());
+            foreach(var (phase,samples) in phaseSamples)
+                if(samples.Count>0)Report("827_completed_phase_"+phase,samples.ToArray());
+            phaseSamples.Clear();
             Console.WriteLine($"[metadata-825-bench] stored={stored} attempted={attempted} scanned={scanned} slices={slices} active_slice_ms={activeMs:F3} max_slice_ms={maxSlice:F3} soft_overruns={softOverruns} metadata_stream_bytes={bytes}");
             await db.CheckpointAsync(token);
             Console.WriteLine($"[metadata-825-bench] checkpointed_db={new FileInfo(dbPath).Length} growth={new FileInfo(dbPath).Length-baseline}");
@@ -170,6 +177,71 @@ internal static class AutomaticIngestionBenchmark
             Require(adaptiveScanned==count&&adaptiveSlices<currentSlices,"adaptive current rows and fewer slices");
             Console.WriteLine($"[metadata-825-bench] PASS stored={stored} readback={count} current_scanned={currentScanned} current_slices={currentSlices} adaptive_scanned={adaptiveScanned} adaptive_slices={adaptiveSlices} current_attempted=0");
             await ScopedDiscoveryBenchmark.RunAsync(db,repo,process,dbPath,root,library.Id,count,token);
+            // Real same-source NativeAOT comparison: trigger a deterministic
+            // synthetic foreground event at parse completion, not a physical UI event.
+            // Isolated DBs keep original 4k/10k/100k cache untouched.
+            foreach(var (mode,candidate) in new[]{("baseline_a",false),("candidate_a",true),("candidate_b",true),("baseline_b",false)})
+            {
+                string armPath=Path.Combine(root,"phase-"+mode,"library.db");
+                var armDb=new LibraryDatabase(armPath);
+                await armDb.InitializeAsync(token);
+                var armRepo=new LibraryRepository(armDb);
+                var armLibrary=await armRepo.RegisterLibraryAsync("Phase comparison",images,token);
+                const int sampleCount=32;
+                var batch=new List<AssetUpsert>(sampleCount);
+                for(int i=0;i<sampleCount;i++)
+                {
+                    var info=new FileInfo(Path.Combine(images,Relative(i)));
+                    batch.Add(new AssetUpsert(Relative(i),info.Length,new DateTimeOffset(info.LastWriteTimeUtc)));
+                }
+                await armRepo.UpsertAssetsAsync(armLibrary.Id,batch,token);
+                var armService=new GenerationMetadataCoordinator(armRepo);
+                int committedAfterPressure=0,pausedBeforeCommit=0,parses=0;
+                long discardedBytes=0;
+                var pressured=new double[sampleCount];var resumed=new double[sampleCount];
+                var elapsed=Stopwatch.StartNew();
+                for(int i=0;i<sampleCount;i++)
+                {
+                    var asset=await armRepo.GetAssetAsync(armLibrary.Id,Relative(i),token)??throw new InvalidOperationException();
+                    var page=await armRepo.DiscoverGenerationMetadataAsync(asset.Id-1,asset.Id,1,token);
+                    var item=page.Items.Single();
+                    bool allow=true;
+                    long began=Stopwatch.GetTimestamp();
+                    var result=await armService.LoadDiscoveredAsync(item,token,
+                        candidate?()=>allow:null,(phase,ms)=>{
+                            if(phase==GenerationIngestionPhase.Parse){parses++;allow=false;}
+                            if(phase==GenerationIngestionPhase.Persist&&!allow)committedAfterPressure++;
+                        });
+                    pressured[i]=Stopwatch.GetElapsedTime(began).TotalMilliseconds;
+                    Require(!allow,"synthetic pressure reached");
+                    began=Stopwatch.GetTimestamp();
+                    if(candidate)
+                    {
+                        Require(result.Status==GenerationMetadataLoadStatus.ForegroundPaused&&result.Document is null,
+                            "candidate yields before persistence");
+                        pausedBeforeCommit++;discardedBytes+=result.MetadataBytesRead;
+                        Require((await armRepo.DiscoverGenerationMetadataAsync(asset.Id-1,asset.Id,1,token)).Items.Single()==item,
+                            "candidate remains eligible");
+                        allow=true;
+                        result=await armService.LoadDiscoveredAsync(item,token,()=>allow,(phase,ms)=>{
+                            if(phase==GenerationIngestionPhase.Parse)parses++;
+                        });
+                    }
+                    resumed[i]=Stopwatch.GetElapsedTime(began).TotalMilliseconds;
+                    Require(result.Status==GenerationMetadataLoadStatus.Stored&&result.Document is not null,
+                        "phase comparison eventual store");
+                    Require((await armRepo.GetGenerationMetadataEntryAsync(result.Document!.Source,token))?.CacheRevision==1,
+                        "exactly one guarded commit");
+                    Require(File.ReadAllBytes(Path.Combine(images,Relative(i))).SequenceEqual(At(i).Bytes),
+                        "phase original unchanged");
+                }
+                elapsed.Stop();
+                Require(committedAfterPressure==(candidate?0:sampleCount)&&pausedBeforeCommit==(candidate?sampleCount:0)&&
+                    parses==(candidate?sampleCount*2:sampleCount),"phase comparison exact effects");
+                Report("827_phase_pressure_"+mode,pressured);
+                if(candidate)Report("827_phase_resume_"+mode,resumed);
+                Console.WriteLine($"[metadata-827-phase-comparison] mode={mode} count={sampleCount} commits_after_signal={committedAfterPressure} pauses={pausedBeforeCommit} parses={parses} discarded_bytes={discardedBytes} wall_ms={elapsed.Elapsed.TotalMilliseconds:F3} source_integrity=true");
+            }
         }
         finally{LibraryDatabase.ClearPools();Directory.Delete(root,true);}
     }
