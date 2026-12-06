@@ -66,8 +66,10 @@ internal static class AutomaticIngestionBenchmark
             // Exact diagnostic samples, bounded by the fixed fixture size. Allocated
             // before Resources so memory footprint is explicit; not production telemetry.
             var phaseSamples=Enum.GetValues<GenerationIngestionPhase>().ToDictionary(p=>p,p=>new List<double>(count+1));
+            var slicePhases=new double[Enum.GetValues<GenerationIngestionPhase>().Length];
+            var longestSlices=new List<(long Sequence,double Elapsed,double[] Phases,int Attempted,int Stored)>(11);
             var pump=new GenerationMetadataIngestionPump(repo,coordinator,library.Id,
-                observePhase:(phase,ms)=>phaseSamples[phase].Add(ms));
+                observePhase:(phase,ms)=>{phaseSamples[phase].Add(ms);slicePhases[(int)phase]+=ms;});
             // Real query proxy concurrent with pump, not UI frame timing. Deliberately
             // keep eligibility true here to measure contention instead of hiding it.
             var foreground=new List<double>(4096);
@@ -92,7 +94,15 @@ internal static class AutomaticIngestionBenchmark
                 while(true)
                 {
                     token.ThrowIfCancellationRequested();
+                    Array.Clear(slicePhases);
                     var slice=await pump.RunSliceAsync(()=>true,token);
+                    if(longestSlices.Count<10||slice.Elapsed.TotalMilliseconds>longestSlices[^1].Elapsed)
+                    {
+                        longestSlices.Add((slices+1,slice.Elapsed.TotalMilliseconds,(double[])slicePhases.Clone(),
+                            slice.Attempted,slice.Stored));
+                        longestSlices.Sort((a,b)=>b.Elapsed.CompareTo(a.Elapsed));
+                        if(longestSlices.Count>10)longestSlices.RemoveAt(10);
+                    }
                     Require(slice.Scanned<=8&&slice.Attempted<=8&&slice.Deferred==0&&
                         slice.Status is GenerationIngestionSliceStatus.Progress or GenerationIngestionSliceStatus.SweepCompleted,
                         "bounded successful automatic slice");
@@ -111,6 +121,11 @@ internal static class AutomaticIngestionBenchmark
             Report("foreground_concurrent_page64",foreground.ToArray());
             foreach(var (phase,samples) in phaseSamples)
                 if(samples.Count>0)Report("827_completed_phase_"+phase,samples.ToArray());
+            foreach(var slow in longestSlices)
+            {
+                double measured=slow.Phases.Sum();
+                Console.WriteLine($"[metadata-827-long-slice] seq={slow.Sequence} elapsed_ms={slow.Elapsed:F3} attempted={slow.Attempted} stored={slow.Stored} discovery_ms={slow.Phases[(int)GenerationIngestionPhase.Discovery]:F3} catalog_ms={slow.Phases[(int)GenerationIngestionPhase.Catalog]:F3} identity_guard_ms={slow.Phases[(int)GenerationIngestionPhase.IdentityGuard]:F3} parse_ms={slow.Phases[(int)GenerationIngestionPhase.Parse]:F3} persist_ms={slow.Phases[(int)GenerationIngestionPhase.Persist]:F3} unaccounted_ms={slow.Elapsed-measured:F3}");
+            }
             phaseSamples.Clear();
             Console.WriteLine($"[metadata-825-bench] stored={stored} attempted={attempted} scanned={scanned} slices={slices} active_slice_ms={activeMs:F3} max_slice_ms={maxSlice:F3} soft_overruns={softOverruns} metadata_stream_bytes={bytes}");
             await db.CheckpointAsync(token);
@@ -241,6 +256,153 @@ internal static class AutomaticIngestionBenchmark
                 Report("827_phase_pressure_"+mode,pressured);
                 if(candidate)Report("827_phase_resume_"+mode,resumed);
                 Console.WriteLine($"[metadata-827-phase-comparison] mode={mode} count={sampleCount} commits_after_signal={committedAfterPressure} pauses={pausedBeforeCommit} parses={parses} discarded_bytes={discardedBytes} wall_ms={elapsed.Elapsed.TotalMilliseconds:F3} source_integrity=true");
+            }
+            // Same actual pump and sources, four isolated catalog arms.
+            // Unlike the direct coordinator test above, exercise cursor, delay,
+            // no-op and foreground catalog queries during scheduled pressure.
+            foreach(var (mode,candidate) in new[]{("baseline_a",false),("candidate_a",true),("candidate_b",true),("baseline_b",false)})
+                await RunPressureArmAsync(mode,candidate);
+
+            async Task RunPressureArmAsync(string mode,bool candidate)
+            {
+                const int sampleCount=128,bursts=8,queriesPerBurst=4;
+                string armPath=Path.Combine(root,"pump-pressure-"+mode,"library.db");
+                var armDb=new LibraryDatabase(armPath);
+                await armDb.InitializeAsync(token);
+                var armRepo=new LibraryRepository(armDb);
+                var armLibrary=await armRepo.RegisterLibraryAsync("Pump pressure comparison",images,token);
+                var batch=new List<AssetUpsert>(sampleCount);
+                for(int i=0;i<sampleCount;i++)
+                {
+                    var info=new FileInfo(Path.Combine(images,Relative(i)));
+                    batch.Add(new AssetUpsert(Relative(i),info.Length,new DateTimeOffset(info.LastWriteTimeUtc)));
+                }
+                await armRepo.UpsertAssetsAsync(armLibrary.Id,batch,token);
+                await armDb.CheckpointAsync(token);
+                var armService=new GenerationMetadataCoordinator(armRepo);
+                int active=0,commitsAfterSignal=0,signals=0,finished=0,overlappingStarts=0;
+                long signaledAt=0;
+                TaskCompletionSource<bool>? pending=null;
+                var armPump=new GenerationMetadataIngestionPump(armRepo,armService,armLibrary.Id,
+                    adaptiveDiscovery:true,cooperativeCandidate:candidate,
+                    observePhase:(phase,ms)=>{
+                        if(phase==GenerationIngestionPhase.Parse&&pending is { } trigger&&
+                            Interlocked.CompareExchange(ref active,1,0)==0)
+                        {
+                            signaledAt=Stopwatch.GetTimestamp();
+                            signals++;
+                            trigger.TrySetResult(true);
+                        }
+                        if(phase==GenerationIngestionPhase.Persist&&Volatile.Read(ref active)!=0)
+                            commitsAfterSignal++;
+                    });
+                bool CanRun()=>Volatile.Read(ref active)==0;
+                var querySamples=new List<double>(bursts*queriesPerBurst);
+                var dispatchSamples=new List<double>(bursts);
+                var pressureSlices=new List<double>(bursts);
+                var allSlices=new List<double>(sampleCount+bursts*2);
+                int stores=0,attempts=0,pauses=0,sliceCount=0;
+                long streamBytes=0;
+                bool completed=false;
+                void Record(GenerationIngestionSlice slice)
+                {
+                    Require(!completed&&slice.Scanned<=128&&slice.Attempted<=8&&slice.Deferred==0&&
+                        slice.Status!=GenerationIngestionSliceStatus.Busy,"pressure pump bounded progress");
+                    stores+=slice.Stored;attempts+=slice.Attempted;streamBytes+=slice.MetadataBytesRead;
+                    allSlices.Add(slice.Elapsed.TotalMilliseconds);
+                    if(slice.Status==GenerationIngestionSliceStatus.Paused)pauses++;
+                    completed=slice.Status==GenerationIngestionSliceStatus.SweepCompleted;
+                    Require(++sliceCount<=sampleCount+bursts*2,"pressure sweep finite");
+                }
+                Task DelayAsync(GenerationIngestionSlice slice)=>completed?Task.CompletedTask:
+                    Task.Delay(GenerationMetadataIngestionPump.RecommendedDelay(slice.Status),token);
+                var armResources=new Resources(process,armPath);
+                var armWall=Stopwatch.StartNew();
+                for(int burst=0;burst<bursts;burst++)
+                {
+                    Require(!completed&&CanRun(),"pressure round starts eligible");
+                    var trigger=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    pending=trigger;
+                    Volatile.Write(ref finished,0);
+                    var queryTask=Task.Run(async ()=>{
+                        if(!await trigger.Task.WaitAsync(token))return;
+                        dispatchSamples.Add(Stopwatch.GetElapsedTime(signaledAt).TotalMilliseconds);
+                        for(int j=0;j<queriesPerBurst;j++)
+                        {
+                            if(Volatile.Read(ref finished)==0)overlappingStarts++;
+                            long t=Stopwatch.GetTimestamp();
+                            var page=await armRepo.GetAssetPageAsync(armLibrary.Id,64,cancellationToken:token);
+                            Require(page.Items.Count==64,"pressure foreground page64");
+                            querySamples.Add(Stopwatch.GetElapsedTime(t).TotalMilliseconds);
+                            if(j+1<queriesPerBurst)await Task.Delay(10,token);
+                        }
+                    },token);
+                    GenerationIngestionSlice pressured;
+                    try{pressured=await armPump.RunSliceAsync(CanRun,token);}
+                    finally
+                    {
+                        Volatile.Write(ref finished,1);
+                        trigger.TrySetResult(false);
+                        try{await queryTask;}
+                        finally{pending=null;Volatile.Write(ref active,0);}
+                    }
+                    Record(pressured);
+                    pressureSlices.Add(pressured.Elapsed.TotalMilliseconds);
+                    Require(signals==burst+1&&pressured.Attempted==1&&
+                        pressured.Stored==(candidate?0:1)&&!completed,"exact pressure pulse outcome");
+                    await DelayAsync(pressured);
+                    var quiet=await armPump.RunSliceAsync(CanRun,token);
+                    Record(quiet);
+                    Require(quiet.Stored>0,"quiet slice guarantees progress");
+                    await DelayAsync(quiet);
+                    armResources.Sample();
+                }
+                while(!completed)
+                {
+                    var quiet=await armPump.RunSliceAsync(CanRun,token);
+                    Record(quiet);
+                    await DelayAsync(quiet);
+                    if(sliceCount%8==0)armResources.Sample();
+                }
+                armWall.Stop();
+                armResources.Print("827_pressure_pump_"+mode,armWall.Elapsed.TotalMilliseconds);
+                Require(stores==sampleCount&&attempts==sampleCount+(candidate?bursts:0)&&
+                    commitsAfterSignal==(candidate?0:bursts)&&querySamples.Count==bursts*queriesPerBurst,
+                    "pressure arm exact stores/attempts/signals/queries");
+                Report("827_pressure_foreground_page64_"+mode,querySamples.ToArray());
+                Report("827_pressure_query_dispatch_"+mode,dispatchSamples.ToArray());
+                Report("827_pressure_triggered_slice_"+mode,pressureSlices.ToArray());
+                Report("827_pressure_all_slices_"+mode,allSlices.ToArray());
+                // Source integrity, exact values and cache revision independent
+                // of pressure scheduling, then a repeat zero-attempt sweep.
+                for(int i=0;i<sampleCount;i++)
+                {
+                    var result=await armService.LoadAsync(armLibrary.Id,Relative(i),token);
+                    Require(result.Status==GenerationMetadataLoadStatus.Cached&&result.Document is not null&&
+                        result.MetadataBytesRead==0,"pressure readback");
+                    var doc=result.Document!;
+                    Require((await armRepo.GetGenerationMetadataEntryAsync(doc.Source,token))?.CacheRevision==1,
+                        "pressure one cache revision");
+                    var fixture=At(i);
+                    if(fixture.Positive is null)Require(doc.Status==MetadataStatus.Missing,"pressure negative readback");
+                    else Require(doc.Stages.Single().SeedDecimal=="18446744073709551615"&&
+                        doc.Stages.Single().Prompts.Any(p=>p.Role=="positive"&&p.Text==fixture.Positive),
+                        "pressure exact prompt/seed");
+                    Require(File.ReadAllBytes(Path.Combine(images,Relative(i))).SequenceEqual(fixture.Bytes),
+                        "pressure original unchanged");
+                }
+                int repeatPages=0,repeatScanned=0;
+                while(true)
+                {
+                    var repeat=await armPump.RunSliceAsync(CanRun,token);
+                    Require(repeat.Attempted==0&&repeat.Stored==0&&repeat.Deferred==0&&repeat.MetadataBytesRead==0&&
+                        ++repeatPages<=sampleCount+1,"pressure no-op sweep");
+                    repeatScanned+=repeat.Scanned;
+                    if(repeat.Status==GenerationIngestionSliceStatus.SweepCompleted)break;
+                    Require(repeat.Status==GenerationIngestionSliceStatus.Progress,"pressure no-op progress");
+                }
+                Require(repeatScanned==sampleCount,"pressure no-op scanned");
+                Console.WriteLine($"[metadata-827-pressure-pump] mode={mode} stored={stores} attempted={attempts} signals={signals} commits_after_signal={commitsAfterSignal} pauses={pauses} slices={sliceCount} stream_bytes={streamBytes} queries={querySamples.Count} queries_started_before_slice_return={overlappingStarts} wall_ms={armWall.Elapsed.TotalMilliseconds:F3} repeat_attempted=0 source_integrity=true");
             }
         }
         finally{LibraryDatabase.ClearPools();Directory.Delete(root,true);}
