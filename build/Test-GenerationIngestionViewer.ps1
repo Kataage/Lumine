@@ -30,7 +30,10 @@ try {
         $evidence = Join-Path $output ("trial-$trial-$mode")
         New-Item -ItemType Directory -Force -Path $evidence | Out-Null
         try {
-            & (Join-Path $PSScriptRoot 'Run-RealLibraryAcceptance.ps1') -Exe $exe -Library $library -OutputDirectory $trialRoot -MinimumAssets 512 -BrowseSeconds 1 -IdleSeconds 1 -MaxFastScrollMs 30000 -Revision $ExpectedRevision
+            # The real acceptance contract is a ten-second idle settle. The
+            # one-second small-wrapper shortcut failed even with ingestion off
+            # on this larger corpus. Keep all queue/worker/failure gates strict.
+            & (Join-Path $PSScriptRoot 'Run-RealLibraryAcceptance.ps1') -Exe $exe -Library $library -OutputDirectory $trialRoot -MinimumAssets 512 -BrowseSeconds 1 -IdleSeconds 10 -MaxFastScrollMs 30000 -Revision $ExpectedRevision
             $cold = Get-Content -LiteralPath (Join-Path $trialRoot 'cold.json') -Raw | ConvertFrom-Json
             $m = $cold.metadata
             if ($m.'generation.ab.mode' -ne $mode -or $m.'generation.ab.result' -ne 'pass' -or
@@ -42,6 +45,22 @@ try {
             }
             if ($mode -eq 'baseline' -and [int]$m.'generation.ab.stored' -ne 0) { throw 'Baseline ingestion not disabled.' }
             Write-Host "[metadata-825-viewer-ab] trial=$trial mode=$mode scroll_p50_ms=$($m.'generation.ab.scroll.p50_ms') scroll_p95_ms=$($m.'generation.ab.scroll.p95_ms') scroll_max_ms=$($m.'generation.ab.scroll.max_ms') detail_p50_ms=$($m.'generation.ab.detail.p50_ms') detail_max_ms=$($m.'generation.ab.detail.max_ms') stored=$($m.'generation.ab.stored') paused=$($m.'generation.ab.paused_delta') during_browse=$($m.'generation.ab.stored_during_browse')"
+        }
+        catch {
+            # Print only synthetic trial diagnostics; retained files remain the
+            # authoritative evidence. Never convert a failed trial into a pass.
+            Write-Host "[metadata-825-viewer-ab] FAIL trial=$trial mode=$mode"
+            $failedResult = Join-Path $trialRoot 'cold.json'
+            if (Test-Path -LiteralPath $failedResult) {
+                try {
+                    $failed = Get-Content -LiteralPath $failedResult -Raw | ConvertFrom-Json
+                    $failed.metadata.PSObject.Properties | Where-Object { $_.Name -like 'generation.ab.*' -or $_.Name -like 'acceptance.failure*' } | ForEach-Object {
+                        Write-Host ("[metadata-825-viewer-ab] {0}={1}" -f $_.Name, $_.Value)
+                    }
+                }
+                catch { Write-Host 'Failed to read partial synthetic trial diagnostics.' }
+            }
+            throw
         }
         finally {
             if (Test-Path -LiteralPath $trialRoot) {
