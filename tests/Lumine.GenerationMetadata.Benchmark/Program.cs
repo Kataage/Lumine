@@ -14,6 +14,7 @@ CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
 if (args.Length == 2 && args[1] == "ingestion")
 {
+    GenerationSearchContractSmoke.Run();
     await AutomaticIngestionBenchmark.RunAsync(args[0]);
     return;
 }
