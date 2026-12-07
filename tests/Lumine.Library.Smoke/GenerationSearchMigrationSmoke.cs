@@ -77,27 +77,38 @@ internal static class GenerationSearchMigrationSmoke
         Require(metadata is {Rating:4,Favorite:true,Notes:"keep"}&&metadata.Tags.SequenceEqual(new[]{"共通"}),"user metadata retained");
         var cached=await repo.GetDiscoveredGenerationMetadataEntryAsync(stamp,relative);
         Require(cached?.Document.Stages.Single().SeedDecimal=="18446744073709551615","cached typed values retained");
-        // Schema-level reference integrity: stage and observations cascade from
-        // deleted cache, shared terms remain for later bounded GC.
-        await ExecuteAsync(db,"""
-            INSERT INTO generation_search_document
-            SELECT g.asset_id,a.library_id,g.source_revision,g.source_size,g.source_modified_utc_ticks,
-              g.source_identity,g.contract_version,g.parser_version,g.cache_revision,1,2,g.status
-            FROM asset_generation_metadata g JOIN assets a ON a.id=g.asset_id;
-            INSERT INTO generation_search_stage SELECT asset_id,0,1,1 FROM generation_search_document;
-            INSERT INTO generation_search_term(value) VALUES('shared');
-            INSERT INTO generation_search_value(asset_id,ordinal,field,role,term_id)
-            SELECT d.asset_id,0,0,'',t.id FROM generation_search_document d CROSS JOIN generation_search_term t;
-            """);
-        try{await ExecuteAsync(db,"DELETE FROM generation_search_term;");throw new InvalidOperationException("dangling term allowed");}
+        // Actual repository publication from the retained cache, not manual SQL.
+        Require(await repo.PublishGenerationSearchAsync(stamp,relative)==GenerationSearchPublishOutcome.Published,"publish existing cache");
+        Require(await repo.PublishGenerationSearchAsync(stamp,relative)==GenerationSearchPublishOutcome.Unchanged,"no-op");
+        Require(await repo.PublishGenerationSearchAsync(stamp,"wrong.png")==GenerationSearchPublishOutcome.Rejected,"wrong path");
+        Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_value")=="2","positive and seed values");
+        Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term WHERE value='18446744073709551615'")=="1","uint64 literal");
+        Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_stage WHERE associated=1 AND complete=1")=="1","scope");
+        var refreshed=doc with {Stages=[doc.Stages[0] with {Prompts=[new("positive","cafe\u0301",origin),new("positive","café",origin),new("positive","",origin),new("positive","character-only",origin,0)]}]};
+        Require(await repo.RefreshDiscoveredGenerationMetadataAsync(refreshed,relative,cached!.CacheRevision),"refresh cache");
+        await ExecuteAsync(db,"CREATE TRIGGER reject_search_observation BEFORE INSERT ON generation_search_value BEGIN SELECT RAISE(ABORT,'injected observation failure'); END;");
+        try{await repo.PublishGenerationSearchAsync(stamp,relative);throw new InvalidOperationException("expected publication failure");}
         catch(SqliteException){}
-        Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_value")=="1","reference retained");
+        Require(await ScalarAsync(db,"SELECT cache_revision FROM generation_search_document")==cached.CacheRevision.ToString(CultureInfo.InvariantCulture),"rollback old envelope");
+        Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term WHERE value='café'")=="0","rollback dictionary");
+        await ExecuteAsync(db,"DROP TRIGGER reject_search_observation;");
+        Require(await repo.PublishGenerationSearchAsync(stamp,relative)==GenerationSearchPublishOutcome.Published,"replace");
+        Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_value")=="4","duplicate observation/empty value preserved");
+        Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term WHERE value='café'")=="1","NFC intern");
+        Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term WHERE value='character-only'")=="0","character excluded");
+        Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term WHERE value=''")=="1","empty observation");
+        await ExecuteAsync(db,"UPDATE generation_search_document SET projection_version=99;");
+        Require(await repo.PublishGenerationSearchAsync(stamp,relative)==GenerationSearchPublishOutcome.Rejected,"future projection protected");
+        await ExecuteAsync(db,"UPDATE generation_search_document SET projection_version=1;");
+        try{await ExecuteAsync(db,"DELETE FROM generation_search_term WHERE value='café';");throw new InvalidOperationException("dangling term allowed");}
+        catch(SqliteException){}
+        Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_value")=="4","reference retained");
         Require(await repo.RemoveAssetAsync(library.Id,relative,CancellationToken.None),"delete asset");
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_document")=="0","document cascade");
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_stage")=="0","stage cascade");
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_value")=="0","observation cascade");
-        Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term")=="1","dictionary retained for GC");
+        Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term")=="4","dictionary retained for GC");
         Require(await ScalarAsync(db,"SELECT count(*) FROM pragma_foreign_key_check")=="0","no dangling references");
-        Console.WriteLine("[metadata-831-migration] PASS v12->v13 rollback/reopen, unchanged cache/user data, pending projection, reference integrity");
+        Console.WriteLine("[metadata-831-migration] PASS v12->v13 rollback/reopen, unchanged cache/user data, pending projection, guarded publication/rollback/refresh, reference integrity");
     }
 }
