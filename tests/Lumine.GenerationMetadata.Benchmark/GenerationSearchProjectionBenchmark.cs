@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using Microsoft.Data.Sqlite;
 using Lumine.App;
 using Lumine.Core.GenerationMetadata;
@@ -63,7 +64,30 @@ internal static partial class GenerationSearchContractSmoke
             if(s.SeedDecimal is { } seed)Value(Field.Seed,"",seed);
         }
     }
-    private static SqliteCommand BuildSearchCommand(SqliteConnection c,Query q,bool truthOnly=false)
+    private enum SearchPlan { Correlated, ValueCandidates, TrigramCandidates }
+    // Static snapshots only. No FTS maintenance triggers or product migration.
+    private static void BuildTrigram(SqliteConnection c)
+    {
+        Execute(c,null,"""
+            CREATE VIRTUAL TABLE search_text USING fts5(value, content='', tokenize='trigram case_sensitive 1');
+            CREATE TABLE search_text_unindexed(id INTEGER PRIMARY KEY);
+            """);
+        using var tx=c.BeginTransaction();
+        Execute(c,tx,"INSERT INTO search_text(rowid,value) SELECT rowid,value FROM search_value WHERE instr(value,char(0))=0;");
+        // Do not assume the tokenizer preserves strings with embedded NUL.
+        Execute(c,tx,"INSERT INTO search_text_unindexed SELECT rowid FROM search_value WHERE instr(value,char(0))>0;");
+        tx.Commit();
+    }
+    private static void DropTrigram(SqliteConnection c)=>
+        Execute(c,null,"DROP TABLE search_text; DROP TABLE search_text_unindexed;");
+    private static bool AtLeastThreeRunes(string text)
+    {
+        int count=0;
+        foreach(var rune in text.EnumerateRunes())if(++count==3)return true;
+        return false;
+    }
+    private static SqliteCommand BuildSearchCommand(SqliteConnection c,Query q,bool truthOnly=false,
+        SearchPlan plan=SearchPlan.Correlated)
     {
         Validate(q);
         var cmd=c.CreateCommand();
@@ -101,8 +125,42 @@ internal static partial class GenerationSearchContractSmoke
         string truth="CASE WHEN d.version_ok=0 THEN 1 "+
             (filters.Count==0?"":"WHEN "+string.Join(" OR ",filters)+" THEN 0 ")+
             "WHEN d.eligible=0 THEN 1 ELSE "+groups+" END";
+        // A TRUE AND group necessarily contains a TRUE positive term, if
+        // present. OR requires candidates from EVERY group; pure exclusion
+        // groups cannot be narrowed this way. Always retain exact truth checks.
+        string candidates="";
+        if(!truthOnly&&plan!=SearchPlan.Correlated)
+        {
+            var anchors=q.Alternatives.Select(g=>g.FirstOrDefault(t=>!t.Exclude&&t.Match==Match.Exact)
+                ??g.FirstOrDefault(t=>!t.Exclude)).ToArray();
+            if(anchors.All(t=>t is not null))
+            {
+                var selects=new List<string>();
+                foreach(var t in anchors)
+                {
+                    if(t is null)throw new InvalidOperationException();
+                    string key=Key(t.Value), field=Param((int)t.Field), value=Param(key);
+                    string role=t.Role is null?"":" AND v.role="+Param(t.Role);
+                    string condition="v.field="+field+role;
+                    if(t.Match==Match.Exact)
+                        selects.Add("SELECT v.asset_id FROM search_value v WHERE "+condition+" AND v.value="+value);
+                    else if(plan==SearchPlan.TrigramCandidates&&AtLeastThreeRunes(key))
+                    {
+                        // FTS query is a quoted literal phrase, never user grammar.
+                        string phrase=Param("\""+key.Replace("\"","\"\"")+"\"");
+                        selects.Add("SELECT v.asset_id FROM search_text JOIN search_value v ON v.rowid=search_text.rowid WHERE search_text MATCH "+phrase+
+                            " AND "+condition+" AND instr(v.value,"+value+")>0");
+                        selects.Add("SELECT v.asset_id FROM search_text_unindexed u JOIN search_value v ON v.rowid=u.id WHERE "+
+                            condition+" AND instr(v.value,"+value+")>0");
+                    }
+                    else // 1/2 Unicode scalar values cannot be found by trigram MATCH.
+                        selects.Add("SELECT v.asset_id FROM search_value v WHERE "+condition+" AND instr(v.value,"+value+")>0");
+                }
+                candidates="d.asset_id IN ("+string.Join(" UNION ",selects)+") AND ";
+            }
+        }
         cmd.CommandText=truthOnly?"SELECT "+truth+" FROM search_doc d":
-            "SELECT d.asset_id FROM search_doc d WHERE ("+truth+")=2 ORDER BY d.asset_id";
+            "SELECT d.asset_id FROM search_doc d WHERE "+candidates+"("+truth+")=2 ORDER BY d.asset_id";
         return cmd;
     }
     internal static async Task ComparePersistedAsync(LibraryRepository repo,Process process,string root,
@@ -118,7 +176,11 @@ internal static partial class GenerationSearchContractSmoke
         var queries=new (string Name,Query Q)[]
         {
             ("seed",Q(seed)),("model",Q(model)),("role_model",Q(model with {Role="model"})),
+            ("japanese1",Q(new Term(Field.Positive,"日",Match.Contains))),
             ("japanese2",Q(new Term(Field.Positive,"日本",Match.Contains))),
+            ("japanese3",Q(new Term(Field.Positive,"日本語",Match.Contains))),
+            ("text3",Q(new Term(Field.Negative,"blu",Match.Contains))),
+            ("text_nohit",Q(new Term(Field.Positive,"absent-829",Match.Contains))),
             ("negative",Q(new Term(Field.Negative,"blur"))),
             ("seed_model",Q(seed,model)),("asset_seed_model",Q(seed,model) with {SameStage=false}),
             ("exclude",Q(new Term(Field.Positive,"absent-829",Match.Contains,Exclude:true))),
@@ -159,18 +221,27 @@ internal static partial class GenerationSearchContractSmoke
         wall.Stop();resources.Sample();resources.Print("829_projection_build",wall.Elapsed.TotalMilliseconds);
         Execute(c,null,"PRAGMA wal_checkpoint(TRUNCATE);");
         Console.WriteLine($"[metadata-829-build] count={count} decode_ms={decode:F3} oracle_ms={oracle:F3} insert_ms={insert:F3} commit_ms={commit:F3} db_bytes={new FileInfo(path).Length}");
+        long normalizedBytes=new FileInfo(path).Length;
+        var indexWall=Stopwatch.StartNew();
+        BuildTrigram(c);
+        indexWall.Stop();resources.Sample();resources.Print("829_trigram_build",indexWall.Elapsed.TotalMilliseconds);
+        Execute(c,null,"PRAGMA wal_checkpoint(TRUNCATE);");
+        Console.WriteLine($"[metadata-829-trigram] build_ms={indexWall.Elapsed.TotalMilliseconds:F3} db_bytes={new FileInfo(path).Length} growth_bytes={new FileInfo(path).Length-normalizedBytes}");
+        // Alternate order per query so one plan is not always measured cold.
         for(int i=0;i<queries.Length;i++)
+        foreach(var mode in (i%2==0?new[]{SearchPlan.Correlated,SearchPlan.ValueCandidates,SearchPlan.TrigramCandidates}:
+            new[]{SearchPlan.TrigramCandidates,SearchPlan.ValueCandidates,SearchPlan.Correlated}))
         {
             token.ThrowIfCancellationRequested();
             var (name,query)=queries[i];
-            using var plan=BuildSearchCommand(c,query);
+            using var plan=BuildSearchCommand(c,query,plan:mode);
             plan.CommandText="EXPLAIN QUERY PLAN "+plan.CommandText;
             using(var reader=plan.ExecuteReader())
-                while(reader.Read())Console.WriteLine($"[metadata-829-plan] query={name} {reader.GetString(3)}");
+                while(reader.Read())Console.WriteLine($"[metadata-829-plan] mode={mode} query={name} {reader.GetString(3)}");
             var samples=new double[5];
             for(int trial=0;trial<samples.Length;trial++)
             {
-                using var command=BuildSearchCommand(c,query);
+                using var command=BuildSearchCommand(c,query,plan:mode);
                 long began=Stopwatch.GetTimestamp();int n=0;
                 using(var reader=command.ExecuteReader())
                     while(reader.Read())
@@ -183,8 +254,8 @@ internal static partial class GenerationSearchContractSmoke
                 if(n!=expected[i].Count)throw new InvalidOperationException("missing projection match "+name);
             }
             Array.Sort(samples);
-            Console.WriteLine($"[metadata-829-query] query={name} matches={expected[i].Count} n={samples.Length} p50_ms={samples[2]:F3} p95_ms={samples[^1]:F3} p99_ms={samples[^1]:F3} max_ms={samples[^1]:F3} exact=true");
+            Console.WriteLine($"[metadata-829-query] mode={mode} query={name} matches={expected[i].Count} n={samples.Length} p50_ms={samples[2]:F3} p95_ms={samples[^1]:F3} p99_ms={samples[^1]:F3} max_ms={samples[^1]:F3} exact=true");
         }
-        Console.WriteLine($"[metadata-829-projection] PASS count={count} queries={queries.Length} ordered parity against actual persisted compressed documents");
+        Console.WriteLine($"[metadata-829-projection] PASS count={count} queries={queries.Length} modes=3 ordered parity against actual persisted compressed documents");
     }
 }

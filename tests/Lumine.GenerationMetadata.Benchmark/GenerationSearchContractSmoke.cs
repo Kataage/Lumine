@@ -123,6 +123,16 @@ internal static partial class GenerationSearchContractSmoke
             using var command=BuildSearchCommand(sql,q,truthOnly:true);
             int observed=Convert.ToInt32(command.ExecuteScalar(),CultureInfo.InvariantCulture);
             if(observed!=SqlTruth(expected))throw new InvalidOperationException("SQL truth mismatch "+checks);
+            BuildTrigram(sql);
+            foreach(var mode in Enum.GetValues<SearchPlan>())
+            {
+                using var candidates=BuildSearchCommand(sql,q,plan:mode);
+                using var reader=candidates.ExecuteReader();
+                bool found=reader.Read();
+                if(found!=(expected==Truth.True)||(found&&(reader.GetInt64(0)!=d.Source.AssetId||reader.Read())))
+                    throw new InvalidOperationException("SQL candidate mismatch "+checks+" "+mode);
+            }
+            DropTrigram(sql);
             checks++;
         }
         Expect(doc,Q(seed,detail),Truth.True);
@@ -132,7 +142,17 @@ internal static partial class GenerationSearchContractSmoke
         Expect(doc,Q(style with {Exclude=true}) with {SameStage=false},Truth.False);
         Expect(doc,Q(new Term(Field.Seed,"42")),Truth.False);
         Expect(doc,Q(new Term(Field.Seed,"42")) with {IncludeUnassociated=true},Truth.True);
+        Expect(doc,Q(new Term(Field.Positive,"金",Match.Contains)),Truth.True);
         Expect(doc,Q(new Term(Field.Positive,"金髪",Match.Contains)),Truth.True);
+        Expect(doc,Q(new Term(Field.Positive,"金髪,",Match.Contains)),Truth.True);
+        Expect(doc,Q(new Term(Field.Positive,"CAF",Match.Contains)),Truth.False);
+        Expect(doc with {Stages=[a with {Prompts=[new("positive","abc\"def",origin)]}]},
+            Q(new Term(Field.Positive,"c\"d",Match.Contains)),Truth.True);
+        Expect(doc with {Stages=[a with {Prompts=[new("positive","abc\0日本語xyz",origin)]}]},
+            Q(new Term(Field.Positive,"日本語",Match.Contains)),Truth.True);
+        Expect(doc with {Stages=[a with {Prompts=[new("positive","a🌸🌸🌸b",origin)]}]},
+            Q(new Term(Field.Positive,"🌸🌸🌸",Match.Contains)),Truth.True);
+        Expect(doc,new Query([[new(Field.Positive,"no-hit",Match.Contains)],[style with {Exclude=true}]]),Truth.True);
         Expect(doc,Q(new Term(Field.Positive,"cafe\u0301",Match.Contains)),Truth.True);
         Expect(doc,Q(new Term(Field.Positive,"[a%_\u0027]",Match.Contains)),Truth.True);
         Expect(doc,Q(new Term(Field.Positive,"blur",Match.Contains)),Truth.False);
