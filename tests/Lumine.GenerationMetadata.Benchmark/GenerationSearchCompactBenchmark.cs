@@ -25,42 +25,12 @@ internal static partial class GenerationSearchContractSmoke
             "SELECT v.id,v.asset_id,v.ordinal,v.field,v.role,t.id FROM "+schema+
             ".search_value v JOIN search_term t ON t.value=v.value WHERE v.asset_id>$p0 AND v.asset_id<=$p1;",after,through);
     }
-    private static void CompareCompact(SqliteConnection baseline,Process process,string baselinePath,string root,int count,long horizon,
+    private static void CompareCompact(SqliteConnection baseline,SqliteConnection c,string baselinePath,string path,int count,long horizon,
         (string Name,Query Q)[] queries,List<long>[] expected,long baselineBytes,CancellationToken token)
     {
-        string path=Path.Combine(root,"search-829-compact.sqlite");
-        using var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,Pooling=false}.ToString());
-        c.Open();Execute(c,null,"PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=1000;");
+        // Both independently built from the same decoded persisted document.
+        // Attachment is for read-only observation parity, not publication.
         Execute(c,null,"ATTACH DATABASE $p0 AS original;",baselinePath);
-        Execute(c,null,"""
-            CREATE TABLE search_doc(
-              asset_id INTEGER PRIMARY KEY, family INTEGER NOT NULL, status INTEGER NOT NULL,
-              version_ok INTEGER NOT NULL, eligible INTEGER NOT NULL);
-            CREATE TABLE search_stage(
-              asset_id INTEGER NOT NULL, ordinal INTEGER NOT NULL,
-              associated INTEGER NOT NULL, complete INTEGER NOT NULL,
-              PRIMARY KEY(asset_id,ordinal)) WITHOUT ROWID;
-            """);
-        CreateCompactValues(c);
-        var resources=new Resources(process,path);var wall=Stopwatch.StartNew();
-        var batches=new List<double>();
-        // Fixed asset-ID windows; fixture IDs contiguous, not a live rebuild.
-        for(long after=0;after<horizon;)
-        {
-            token.ThrowIfCancellationRequested();
-            long through=Math.Min(horizon,after+128);
-            long tick=Stopwatch.GetTimestamp();
-            using(var tx=c.BeginTransaction(deferred:true))
-            {
-                Execute(c,tx,"INSERT INTO search_doc SELECT * FROM original.search_doc WHERE asset_id>$p0 AND asset_id<=$p1;",after,through);
-                Execute(c,tx,"INSERT INTO search_stage SELECT * FROM original.search_stage WHERE asset_id>$p0 AND asset_id<=$p1;",after,through);
-                CopyCompactValues(c,tx,"original",after,through);
-                token.ThrowIfCancellationRequested();tx.Commit();
-            }
-            batches.Add(Stopwatch.GetElapsedTime(tick).TotalMilliseconds);
-            after=through;if(batches.Count%32==0)resources.Sample();
-        }
-        wall.Stop();resources.Print("829_compact_build",wall.Elapsed.TotalMilliseconds);
         long Scalar(string sql)
         {using var cmd=c.CreateCommand();cmd.CommandText=sql;return Convert.ToInt64(cmd.ExecuteScalar(),CultureInfo.InvariantCulture);}
         if(Scalar("SELECT count(*) FROM search_doc")!=count||
@@ -78,8 +48,7 @@ internal static partial class GenerationSearchContractSmoke
         Execute(c,null,"DETACH DATABASE original;");
         Execute(c,null,"PRAGMA wal_checkpoint(TRUNCATE);");
         long bytes=new FileInfo(path).Length;
-        batches.Sort();
-        Console.WriteLine($"[metadata-829-compact] count={count} values={Scalar("SELECT count(*) FROM compact_value")} terms={Scalar("SELECT count(*) FROM search_term")} db_bytes={bytes} baseline_bytes={baselineBytes} build_ms={wall.Elapsed.TotalMilliseconds:F3} batch_p50_ms={batches[(batches.Count-1)/2]:F3} batch_max_ms={batches[^1]:F3}");
+        Console.WriteLine($"[metadata-829-compact] count={count} values={Scalar("SELECT count(*) FROM compact_value")} terms={Scalar("SELECT count(*) FROM search_term")} db_bytes={bytes} baseline_bytes={baselineBytes} direct=true");
         using(var stats=c.CreateCommand())
         {
             stats.CommandText="""

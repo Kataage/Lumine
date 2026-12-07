@@ -12,10 +12,10 @@ using Lumine.Library;
 // Measures explicit guarded single-asset operations, never the existing technical-metadata gate.
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
-if (args.Length == 2 && args[1] is "ingestion" or "search")
+if (args.Length == 2 && args[1] is "ingestion" or "search" or "compact")
 {
     GenerationSearchContractSmoke.Run();
-    await AutomaticIngestionBenchmark.RunAsync(args[0],searchOnly:args[1]=="search");
+    await AutomaticIngestionBenchmark.RunAsync(args[0],searchOnly:args[1]!="ingestion",compactOnly:args[1]=="compact");
     return;
 }
 if (!OperatingSystem.IsWindows() || args.Length is < 1 or > 4 ||

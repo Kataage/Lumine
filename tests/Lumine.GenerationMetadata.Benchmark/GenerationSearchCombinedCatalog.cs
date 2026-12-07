@@ -80,6 +80,7 @@ internal static partial class GenerationSearchContractSmoke
         string dir=Path.Combine(root,"search-829-combined");Directory.CreateDirectory(dir);
         string images=Path.Combine(dir,"images"),other=Path.Combine(dir,"other");
         Directory.CreateDirectory(images);Directory.CreateDirectory(other);
+        Directory.CreateDirectory(images);Directory.CreateDirectory(other);
         var db=new LibraryDatabase(Path.Combine(dir,"catalog.db"));await db.InitializeAsync(token);
         var repo=new LibraryRepository(db);
         var library=await repo.RegisterLibraryAsync("Combined",images,token);

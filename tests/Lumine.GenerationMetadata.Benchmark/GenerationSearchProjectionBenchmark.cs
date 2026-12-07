@@ -18,7 +18,7 @@ internal static partial class GenerationSearchContractSmoke
         for(int i=0;i<values.Length;i++)cmd.Parameters.AddWithValue("$p"+i,values[i]);
         cmd.ExecuteNonQuery();
     }
-    private static void CreateProjection(SqliteConnection c)
+    private static void CreateProjection(SqliteConnection c,bool compact=false)
     {
         Execute(c,null,"""
             CREATE TABLE search_doc(
@@ -28,6 +28,9 @@ internal static partial class GenerationSearchContractSmoke
               asset_id INTEGER NOT NULL, ordinal INTEGER NOT NULL,
               associated INTEGER NOT NULL, complete INTEGER NOT NULL,
               PRIMARY KEY(asset_id,ordinal)) WITHOUT ROWID;
+            """);
+        if(compact){CreateCompactValues(c);return;}
+        Execute(c,null,"""
             CREATE TABLE search_value(
               id INTEGER PRIMARY KEY, asset_id INTEGER NOT NULL, ordinal INTEGER NOT NULL, field INTEGER NOT NULL,
               role TEXT NOT NULL, value TEXT NOT NULL);
@@ -218,13 +221,21 @@ internal static partial class GenerationSearchContractSmoke
         return cmd;
     }
     internal static async Task ComparePersistedAsync(LibraryRepository repo,Process process,string root,
-        long libraryId,int count,Func<int,string> relative,CancellationToken token)
+        long libraryId,int count,Func<int,string> relative,CancellationToken token,bool compactOnly=false)
     {
         string path=Path.Combine(root,"search-829.sqlite");
         using var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,Pooling=false}.ToString());
         c.Open();
         Execute(c,null,"PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=1000;");
         CreateProjection(c);
+        string compactPath=Path.Combine(root,"search-829-compact.sqlite");
+        using var compactDb=compactOnly?new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=compactPath,Pooling=false}.ToString()):null;
+        if(compactDb is not null)
+        {
+            compactDb.Open();
+            Execute(compactDb,null,"PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=1000;");
+            CreateProjection(compactDb,compact:true);
+        }
         Query Q(params Term[] terms)=>new([terms]);
         Term seed=new(Field.Seed,"18446744073709551615"), model=new(Field.Model,"test.safetensors");
         var queries=new (string Name,Query Q)[]
@@ -245,12 +256,18 @@ internal static partial class GenerationSearchContractSmoke
         var coordinator=new GenerationMetadataCoordinator(repo);
         var resources=new Resources(process,path);
         var wall=Stopwatch.StartNew();
-        double decode=0,oracle=0,insert=0,commit=0;
+        double decode=0,oracle=0,insert=0,commit=0,compactInsert=0,compactCommit=0;
+        var inlineBatches=new List<double>();
+        var compactBatches=new List<double>();
+        var compactResources=compactDb is null?null:new Resources(process,compactPath);
         long lastId=0;
         for(int start=0;start<count;start+=128)
         {
             token.ThrowIfCancellationRequested();
             using var tx=c.BeginTransaction();
+            using var compactTx=compactDb?.BeginTransaction();
+            double inlineBatch=0,compactBatch=0;
+            bool compactFirst=(start/128)%2==1;
             for(int i=start;i<Math.Min(start+128,count);i++)
             {
                 token.ThrowIfCancellationRequested();
@@ -265,18 +282,48 @@ internal static partial class GenerationSearchContractSmoke
                 for(int q=0;q<queries.Length;q++)
                     if(Evaluate(doc,queries[q].Q)==Truth.True)expected[q].Add(lastId);
                 oracle+=Stopwatch.GetElapsedTime(tick).TotalMilliseconds;
-                tick=Stopwatch.GetTimestamp();InsertProjection(c,tx,doc);
-                insert+=Stopwatch.GetElapsedTime(tick).TotalMilliseconds;
+                void Inline()
+                {
+                    long began=Stopwatch.GetTimestamp();InsertProjection(c,tx,doc);
+                    double ms=Stopwatch.GetElapsedTime(began).TotalMilliseconds;insert+=ms;inlineBatch+=ms;
+                }
+                void Compact()
+                {
+                    if(compactDb is null||compactTx is null)return;
+                    long began=Stopwatch.GetTimestamp();InsertProjection(compactDb,compactTx,doc,compact:true);
+                    double ms=Stopwatch.GetElapsedTime(began).TotalMilliseconds;compactInsert+=ms;compactBatch+=ms;
+                }
+                if(compactFirst){Compact();Inline();}else{Inline();Compact();}
             }
-            long began=Stopwatch.GetTimestamp();tx.Commit();
-            commit+=Stopwatch.GetElapsedTime(began).TotalMilliseconds;
-            if(start%4096==0)resources.Sample();
+            token.ThrowIfCancellationRequested();
+            void CommitInline()
+            {
+                long began=Stopwatch.GetTimestamp();tx.Commit();
+                double ms=Stopwatch.GetElapsedTime(began).TotalMilliseconds;commit+=ms;inlineBatch+=ms;
+            }
+            void CommitCompact()
+            {
+                if(compactTx is null)return;
+                long began=Stopwatch.GetTimestamp();compactTx.Commit();
+                double ms=Stopwatch.GetElapsedTime(began).TotalMilliseconds;compactCommit+=ms;compactBatch+=ms;
+            }
+            if(compactFirst){CommitCompact();CommitInline();}else{CommitInline();CommitCompact();}
+            if(compactDb is not null){inlineBatches.Add(inlineBatch);compactBatches.Add(compactBatch);}
+            if(start%4096==0){resources.Sample();compactResources?.Sample();}
         }
         wall.Stop();resources.Sample();resources.Print("829_projection_build",wall.Elapsed.TotalMilliseconds);
         Execute(c,null,"PRAGMA wal_checkpoint(TRUNCATE);");
         Console.WriteLine($"[metadata-829-build] count={count} decode_ms={decode:F3} oracle_ms={oracle:F3} insert_ms={insert:F3} commit_ms={commit:F3} db_bytes={new FileInfo(path).Length}");
         long normalizedBytes=new FileInfo(path).Length;
-        CompareCompact(c,process,path,root,count,lastId,queries,expected,normalizedBytes,token);
+        if(compactDb is not null)
+        {
+            compactResources!.Print("829_paired_direct_build",wall.Elapsed.TotalMilliseconds);
+            Execute(compactDb,null,"PRAGMA wal_checkpoint(TRUNCATE);");
+            inlineBatches.Sort();compactBatches.Sort();
+            Console.WriteLine($"[metadata-829-direct] count={count} inline_insert_ms={insert:F3} inline_commit_ms={commit:F3} compact_insert_ms={compactInsert:F3} compact_commit_ms={compactCommit:F3} inline_batch_p50_ms={inlineBatches[(inlineBatches.Count-1)/2]:F3} inline_batch_max_ms={inlineBatches[^1]:F3} compact_batch_p50_ms={compactBatches[(compactBatches.Count-1)/2]:F3} compact_batch_max_ms={compactBatches[^1]:F3} shared_decode_ms={decode:F3}");
+            CompareCompact(c,compactDb,path,compactPath,count,lastId,queries,expected,normalizedBytes,token);
+            return;
+        }
         MeasureValueUpdates(c,process,path,false,"baseline_a",token);
         var indexWall=Stopwatch.StartNew();
         BuildTrigram(c);

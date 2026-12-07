@@ -7,7 +7,7 @@ using Lumine.Library;
 // diagnostic as #823. No Avalonia rendering or fabricated technical stamps.
 internal static class AutomaticIngestionBenchmark
 {
-    internal static async Task RunAsync(string countArg,bool searchOnly=false)
+    internal static async Task RunAsync(string countArg,bool searchOnly=false,bool compactOnly=false)
     {
         if (!OperatingSystem.IsWindows() || !int.TryParse(countArg,out int count) ||
             count is not (4000 or 10000 or 100000))
@@ -172,7 +172,8 @@ internal static class AutomaticIngestionBenchmark
             if(searchOnly)
             {
                 await GenerationSearchContractSmoke.CheckProjectionLifecycleAsync(root,token);
-                await GenerationSearchContractSmoke.ComparePersistedAsync(repo,process,root,library.Id,count,Relative,token);
+                await GenerationSearchContractSmoke.ComparePersistedAsync(repo,process,root,library.Id,count,Relative,token,compactOnly);
+                if(compactOnly)Console.WriteLine("[metadata-829-compact-suite] PASS count="+count);
                 Console.WriteLine("[metadata-829-search-suite] PASS count="+count);
                 return;
             }
