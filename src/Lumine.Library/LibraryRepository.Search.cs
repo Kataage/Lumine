@@ -481,12 +481,15 @@ public sealed partial class LibraryRepository
                 cancellationToken).ConfigureAwait(false);
         }
 
+        var generationAnchors = query.Generation is { } generation
+            ? await ChooseGenerationSearchAnchorsAsync(connection,generation,cancellationToken).ConfigureAwait(false)
+            : null;
         await using var command = connection.CreateCommand();
         var where = BuildQueryPredicate(
             command,
             libraryId,
             query,
-            cursor: null);
+            cursor: null, generationAnchors: generationAnchors);
 
         command.CommandText =
             $"""
@@ -529,13 +532,16 @@ public sealed partial class LibraryRepository
                 .ConfigureAwait(false);
         }
 
+        var generationAnchors = query.Generation is { } generation
+            ? await ChooseGenerationSearchAnchorsAsync(connection,generation,cancellationToken).ConfigureAwait(false)
+            : null;
         await using var command = connection.CreateCommand();
         var where =
             BuildQueryPredicate(
                 command,
                 libraryId,
                 query,
-                cursor: null);
+                cursor: null, generationAnchors: generationAnchors);
         var orderBy =
             GetOrderBy(query.SortOrder);
 
@@ -600,13 +606,16 @@ public sealed partial class LibraryRepository
                 .ConfigureAwait(false);
         }
 
+        var generationAnchors = query.Generation is { } generation
+            ? await ChooseGenerationSearchAnchorsAsync(connection,generation,cancellationToken).ConfigureAwait(false)
+            : null;
         await using var command = connection.CreateCommand();
         var where =
             BuildQueryPredicate(
                 command,
                 libraryId,
                 query,
-                cursor: null);
+                cursor: null, generationAnchors: generationAnchors);
         var orderBy =
             GetOrderBy(query.SortOrder);
 
@@ -794,12 +803,15 @@ public sealed partial class LibraryRepository
                 cancellationToken).ConfigureAwait(false);
         }
 
+        var generationAnchors = query.Generation is { } generation
+            ? await ChooseGenerationSearchAnchorsAsync(connection,generation,cancellationToken).ConfigureAwait(false)
+            : null;
         await using var command = connection.CreateCommand();
         var where = BuildQueryPredicate(
             command,
             libraryId,
             query,
-            cursor);
+            cursor, generationAnchors: generationAnchors);
         var orderBy = GetOrderBy(query.SortOrder);
 
         command.CommandText =
@@ -1317,7 +1329,8 @@ public sealed partial class LibraryRepository
         SqliteCommand command,
         long libraryId,
         AssetQuery query,
-        AssetQueryCursor? cursor)
+        AssetQueryCursor? cursor,
+        IReadOnlyList<GenerationSearchTerm>? generationAnchors = null)
     {
         var conditions = new List<string>
         {
@@ -1636,7 +1649,7 @@ public sealed partial class LibraryRepository
         }
 
         if (query.Generation is { } generation)
-            conditions.Add(BuildGenerationSearchPredicate(command,generation));
+            conditions.Add(BuildGenerationSearchPredicate(command,generation,generationAnchors));
 
         return string.Join(
             Environment.NewLine + "AND ",

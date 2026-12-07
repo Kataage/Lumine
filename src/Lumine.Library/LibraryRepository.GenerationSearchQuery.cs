@@ -49,7 +49,8 @@ public sealed partial class LibraryRepository
     // into the result. All literals are bound parameters, not FTS grammar.
     // 0=false,1=unknown,2=true; only true matches. A nonmatching recorded
     // field in a complete associated stage can be false; absent is unknown.
-    private static string BuildGenerationSearchPredicate(SqliteCommand cmd,GenerationSearchQuery q)
+    private static string BuildGenerationSearchPredicate(SqliteCommand cmd,GenerationSearchQuery q,
+        IReadOnlyList<GenerationSearchTerm>? anchors)
     {
         int n=0;
         string Param(object value)
@@ -95,7 +96,25 @@ public sealed partial class LibraryRepository
             conditions.Add("p.status IN ("+Param((int)MetadataStatus.Recognized)+","+Param((int)MetadataStatus.Partial)+")");
             conditions.Add("("+truth+")=2");
         }
-        return """
+        string candidates="";
+        if(anchors is { Count: >0 })
+        {
+            // Candidate superset only: every OR group has a positive anchor.
+            // Reevaluate literal matches in this statement, never reuse sampled
+            // IDs. Concurrent changes after the probe cannot truncate results.
+            var selects=new List<string>(anchors.Count);
+            foreach(var t in anchors)
+            {
+                string field=Param((int)t.Field),value=Param(t.Value.Normalize(NormalizationForm.FormC));
+                string match=t.Match==GenerationSearchMatch.Exact
+                    ?"v.term_id=(SELECT id FROM generation_search_term WHERE value="+value+")"
+                    :"v.term_id IN (SELECT id FROM generation_search_term WHERE instr(value,"+value+")>0)";
+                string role=t.Role is null?"":" AND v.role="+Param(t.Role);
+                selects.Add("SELECT v.asset_id FROM generation_search_value v WHERE v.field="+field+" AND "+match+role);
+            }
+            candidates="a.id IN ("+string.Join(" UNION ALL ",selects)+") AND ";
+        }
+        return candidates+"""
             EXISTS(SELECT 1 FROM generation_search_document p
               JOIN libraries l ON l.id=p.library_id
               JOIN asset_generation_metadata g ON g.asset_id=p.asset_id

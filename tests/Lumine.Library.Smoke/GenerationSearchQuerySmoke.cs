@@ -70,12 +70,53 @@ internal static class GenerationSearchQuerySmoke
             Require(actual.Order().SequenceEqual(expected.Select(i=>ids[i]).Order()),"typed matches");
             Require(await repo.CountAssetsAsync(library.Id,q)==expected.Length,"typed count");
         }
+        await using(var c=await db.OpenConnectionAsync(CancellationToken.None))
+        {
+            var sparse=await LibraryRepository.ChooseGenerationSearchAnchorsAsync(c,Q(jp,model),CancellationToken.None);
+            Require(sparse is {Count:1},"bounded candidate route");
+            Require(await LibraryRepository.ChooseGenerationSearchAnchorsAsync(c,Q(model with {Exclude=true}),CancellationToken.None) is null,
+                "pure exclusion catalog route");
+            var absent=new GenerationSearchTerm(GenerationSearchField.Model,"absent");
+            var zero=await LibraryRepository.ChooseGenerationSearchAnchorsAsync(c,Q(absent),CancellationToken.None);
+            Require(zero is {Count:1},"zero posting candidate route");
+            // More dictionary entries than the probe budget: substring
+            // must conservatively fall back instead of counting all terms.
+            using(var cmd=c.CreateCommand())
+            {
+                cmd.CommandText="""
+                    WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<129)
+                    INSERT INTO generation_search_term(value) SELECT 'probe-'||i FROM seq;
+                    """;
+                await cmd.ExecuteNonQueryAsync();
+            }
+            Require(await LibraryRepository.ChooseGenerationSearchAnchorsAsync(c,Q(jp),CancellationToken.None) is null,
+                "large dictionary catalog route");
+            Require(await LibraryRepository.ChooseGenerationSearchAnchorsAsync(c,Q(jp,model),CancellationToken.None) is {Count:1},
+                "exact anchor remains bounded");
+            using(var cmd=c.CreateCommand())
+            {
+                cmd.CommandText="""
+                    WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<129)
+                    INSERT INTO generation_search_value(asset_id,ordinal,field,role,term_id)
+                    SELECT v.asset_id,v.ordinal,v.field,v.role,v.term_id FROM seq CROSS JOIN
+                    (SELECT v.* FROM generation_search_value v JOIN generation_search_term t ON t.id=v.term_id
+                     WHERE v.field=2 AND t.value='m' LIMIT 1) v;
+                    """;
+                await cmd.ExecuteNonQueryAsync();
+            }
+            Require(await LibraryRepository.ChooseGenerationSearchAnchorsAsync(c,Q(model),CancellationToken.None) is null,
+                "dense postings catalog route");
+        }
         await Hits(Q(jp,model),0,1);
         await Hits(Q(jp,model) with {SameStage=false},0,1,2);
         await Hits(Q(jp,model) with {IncludeUnassociated=true},0,1,4);
         await Hits(Q(new GenerationSearchTerm(GenerationSearchField.Positive,"日本語 cafe\u0301")),0,1);
         // Missing recorded model and partial nonmatch stay unknown under NOT.
         await Hits(Q(model with {Exclude=true}),2);
+        await Hits(Q(model with {Exclude=true}) with {SameStage=false});
+        await Hits(Q(new GenerationSearchTerm(GenerationSearchField.Model,"absent")));
+        await Hits(new GenerationSearchQuery([[model],[jp with {Exclude=true}]]),0,1,2,3);
+        await Hits(Q(new GenerationSearchTerm(GenerationSearchField.Positive,"' OR 1=1 --",GenerationSearchMatch.Contains)));
         await Hits(new GenerationSearchQuery([[jp],[model]]),0,1,2,3);
         await Hits(new GenerationSearchQuery([],Status:MetadataStatus.Missing),6);
         await Hits(new GenerationSearchQuery([],Status:MetadataStatus.Recognized),0,1,2,3,4);
