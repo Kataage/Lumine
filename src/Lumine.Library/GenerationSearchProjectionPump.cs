@@ -13,7 +13,7 @@ public readonly record struct GenerationSearchSlice(
 // does not start a timer, hold a read transaction across calls, or keep a queue.
 // Cursor is only advanced after work completes; process restart from zero
 // safely skips envelope-current rows. No durable cursor required for correctness.
-public sealed class GenerationSearchProjectionPump(LibraryRepository repository)
+public sealed class GenerationSearchProjectionPump(LibraryRepository repository,long? libraryId=null)
 {
     public const int MaxWritesPerSlice=8;
     public static readonly TimeSpan SoftSliceBudget=TimeSpan.FromMilliseconds(100);
@@ -45,6 +45,8 @@ public sealed class GenerationSearchProjectionPump(LibraryRepository repository)
         foreach(var item in page.Items)
         {
             token.ThrowIfCancellationRequested();
+            // Same attached-library policy as acquisition; global keyset remains bounded.
+            if(libraryId is { } scope&&item.Source.LibraryId!=scope)continue;
             if(!canRun())return Result(GenerationSearchSliceStatus.Paused);
             if(attempted>=MaxWritesPerSlice||(attempted>0&&Stopwatch.GetElapsedTime(started)>=SoftSliceBudget))
                 return Result(GenerationSearchSliceStatus.Progress);

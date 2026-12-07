@@ -156,16 +156,23 @@ internal static class GenerationMetadataRuntimeSmoke
                             ?? throw new InvalidOperationException("Runtime ingestion owner missing.");
                         Require(snapshot.Running && snapshot.TerminalFault is null &&
                             snapshot.SliceFailures == 0, "AOT owner healthy");
-                        if (snapshot.CompletedSweeps > 0)
+                        if (snapshot.CompletedSweeps > 0 && snapshot.ProjectionCompletedSweeps > 0 &&
+                            snapshot.ProjectionPublished >= (iteration==0?2:0))
                         {
                             Require(snapshot.Stored == (iteration == 0 ? 2 : 0) &&
                                 snapshot.Deferred == 0, "AOT owner first ingest and reopen no-op");
+                            Require(snapshot.ProjectionPublished==(iteration==0?2:0)&&snapshot.ProjectionDeferred==0,
+                                "AOT owner first projection and reopen no-op");
                             break;
                         }
                         await Task.Delay(25, ownerDeadline.Token).ConfigureAwait(false);
                     }
                     // Verify exact cache contents, not merely worker counters.
                     var runtimeRepository = new LibraryRepository(new LibraryDatabase(runtimePaths.DatabasePath));
+                    var projectionPage=await runtimeRepository.DiscoverGenerationSearchAsync(0,
+                        await runtimeRepository.GetGenerationMetadataDiscoveryHorizonAsync(token).ConfigureAwait(false),token:token).ConfigureAwait(false);
+                    Require(projectionPage.Completed&&projectionPage.Current==2&&projectionPage.Items.Count==0,
+                        "AOT actual automatic current projection");
                     var runtimeCoordinator = new GenerationMetadataCoordinator(runtimeRepository);
                     foreach (string name in new[] { relative, unvisited })
                     {
@@ -180,6 +187,7 @@ internal static class GenerationMetadataRuntimeSmoke
                     "AOT disposed runtime cannot restart");
             }
             log.Write("product-smoke", "[metadata-825-owner] actual Core Viewer ownership, input pause, two automatic stores, guarded cache, joined teardown and reopen no-op passed.");
+            log.Write("product-smoke", "[metadata-831-owner] automatic compact projection, cache-current reopen no-op and joined teardown passed.");
 
             await VerifyOverlappingOwnersAsync(root, png, resourcePolicy, token).ConfigureAwait(false);
             log.Write("product-smoke", "[metadata-827-runtime-handoff] actual overlapping runtimes, cancelled waiter, retained owner through shutdown, automatic acquisition and guarded cache passed.");
@@ -215,11 +223,12 @@ internal static class GenerationMetadataRuntimeSmoke
                 var state = runtime.SnapshotGenerationIngestion();
                 Require(state is { Running: true, TerminalFault: null, SliceFailures: 0 },
                     "AOT handoff owner healthy");
-                if (state!.Value.CompletedSweeps > 0) break;
+                if (state!.Value.CompletedSweeps > 0 && state.Value.ProjectionCompletedSweeps > 0 &&
+                    state.Value.ProjectionPublished>=1) break;
                 await Task.Delay(20, deadline.Token).ConfigureAwait(false);
             }
             Require(runtime.SnapshotGenerationIngestion() is
-                { WaitingForOwner: false, Stored: 1, Deferred: 0 }, "AOT handoff exact store");
+                { WaitingForOwner: false, Stored: 1, Deferred: 0, ProjectionPublished: 1, ProjectionDeferred: 0 }, "AOT handoff exact store and projection");
         }
 
         await using var old = await OpenAsync("old").ConfigureAwait(false);
@@ -241,7 +250,7 @@ internal static class GenerationMetadataRuntimeSmoke
         await using var next = await OpenAsync("next").ConfigureAwait(false);
         Require(next.TryStartGenerationIngestion(), "AOT handoff successor scheduled");
         Require(next.SnapshotGenerationIngestion() is
-            { Running: true, WaitingForOwner: true, Stored: 0, CompletedSweeps: 0 },
+            { Running: true, WaitingForOwner: true, Stored: 0, CompletedSweeps: 0, ProjectionPublished: 0 },
             "AOT successor initially waits");
         var nextPaths = AppDataPaths.FromRoot(Path.Combine(root, "handoff-data-next"));
         var nextRepository = new LibraryRepository(new LibraryDatabase(nextPaths.DatabasePath));
@@ -258,7 +267,7 @@ internal static class GenerationMetadataRuntimeSmoke
         {
             Interlocked.Increment(ref observedShutdown);
             if (next.SnapshotGenerationIngestion() is not
-                { WaitingForOwner: true, Stored: 0, CompletedSweeps: 0 })
+                { WaitingForOwner: true, Stored: 0, CompletedSweeps: 0, ProjectionPublished: 0 })
                 Interlocked.Exchange(ref violated, 1);
         };
         await old.DisposeAsync().AsTask().WaitAsync(deadline.Token).ConfigureAwait(false);

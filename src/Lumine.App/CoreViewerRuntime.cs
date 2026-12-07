@@ -77,7 +77,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
 
     // Call only after a successfully opened runtime has been attached to its owner.
     // Default activation is selected by the attached MainWindow owner.
-    internal bool TryStartGenerationIngestion()
+    internal bool TryStartGenerationIngestion(bool includeSearchProjection=true)
     {
         lock (_generationGate)
         {
@@ -95,7 +95,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
             // The owned task waits cancellably; never block attachment/UI or
             // abandon a new runtime because an old one is still tearing down.
             _generationWorker = new GenerationMetadataIngestionWorker(pump, CanRunGenerationIngestion,
-                _generationLease);
+                _generationLease,includeSearchProjection?repository:null,Library.Id);
             return true;
         }
     }
