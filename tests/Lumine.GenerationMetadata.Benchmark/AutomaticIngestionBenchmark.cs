@@ -7,7 +7,7 @@ using Lumine.Library;
 // diagnostic as #823. No Avalonia rendering or fabricated technical stamps.
 internal static class AutomaticIngestionBenchmark
 {
-    internal static async Task RunAsync(string countArg)
+    internal static async Task RunAsync(string countArg,bool searchOnly=false)
     {
         if (!OperatingSystem.IsWindows() || !int.TryParse(countArg,out int count) ||
             count is not (4000 or 10000 or 100000))
@@ -166,6 +166,16 @@ internal static class AutomaticIngestionBenchmark
             LibraryDatabase.ClearPools();
             db=new LibraryDatabase(dbPath);await db.InitializeAsync(token);
             repo=new LibraryRepository(db);
+            // Separate diagnostic process/job with its own unchanged 40-minute
+            // budget. The existing ingestion invocation still executes every
+            // original discovery, readback, no-op and pressure regression.
+            if(searchOnly)
+            {
+                await GenerationSearchContractSmoke.CheckProjectionLifecycleAsync(root,token);
+                await GenerationSearchContractSmoke.ComparePersistedAsync(repo,process,root,library.Id,count,Relative,token);
+                Console.WriteLine("[metadata-829-search-suite] PASS count="+count);
+                return;
+            }
             await DiscoveryAsync(repo,process,dbPath,count,128,true,token);
             await DiscoveryAsync(repo,process,dbPath,count,8,true,token);
             coordinator=new GenerationMetadataCoordinator(repo);
@@ -224,8 +234,6 @@ internal static class AutomaticIngestionBenchmark
             wall.Stop();resources.Print("825_adaptive_current_pump_with_delay",wall.Elapsed.TotalMilliseconds);
             Require(adaptiveScanned==count&&adaptiveSlices<currentSlices,"adaptive current rows and fewer slices");
             Console.WriteLine($"[metadata-825-bench] PASS stored={stored} readback={count} current_scanned={currentScanned} current_slices={currentSlices} adaptive_scanned={adaptiveScanned} adaptive_slices={adaptiveSlices} current_attempted=0");
-            await GenerationSearchContractSmoke.CheckProjectionLifecycleAsync(root,token);
-            await GenerationSearchContractSmoke.ComparePersistedAsync(repo,process,root,library.Id,count,Relative,token);
             await ScopedDiscoveryBenchmark.RunAsync(db,repo,process,dbPath,root,library.Id,count,token);
             // Real same-source NativeAOT comparison: trigger a deterministic
             // synthetic foreground event at parse completion, not a physical UI event.

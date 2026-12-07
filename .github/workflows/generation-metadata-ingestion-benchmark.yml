@@ -55,3 +55,39 @@ jobs:
           path: artifacts/generation-ingestion-evidence/
           if-no-files-found: warn
           retention-days: 14
+
+  search-projection:
+    runs-on: windows-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        count: [4000, 10000, 100000]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.401
+      - name: Publish NativeAOT search diagnostic
+        run: dotnet publish tests/Lumine.GenerationMetadata.Benchmark/Lumine.GenerationMetadata.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/generation-benchmark
+      - name: Measure generation search projection and index candidates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $PWD 'artifacts/generation-search-evidence'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          "revision=$env:GITHUB_SHA" | Set-Content (Join-Path $out 'revision.txt')
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | Out-String | Add-Content (Join-Path $out 'revision.txt')
+          Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory | Out-String | Add-Content (Join-Path $out 'revision.txt')
+          $exe = Join-Path $PWD 'artifacts/generation-benchmark/Lumine.GenerationMetadata.Benchmark.exe'
+          & $exe '${{ matrix.count }}' 'search' 2>&1 | Tee-Object -FilePath (Join-Path $out 'benchmark.log')
+          if ($LASTEXITCODE -ne 0) { throw "Search projection benchmark failed ($LASTEXITCODE)" }
+          if (-not (Select-String -Path (Join-Path $out 'benchmark.log') -SimpleMatch "[metadata-829-search-suite] PASS count=${{ matrix.count }}" -Quiet)) { throw "Missing search suite completion evidence" }
+      - name: Retain search evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: generation-search-${{ matrix.count }}-${{ github.run_id }}
+          path: artifacts/generation-search-evidence/
+          if-no-files-found: warn
+          retention-days: 14

@@ -295,9 +295,8 @@ internal static partial class GenerationSearchContractSmoke
             Console.WriteLine($"[metadata-829-query] mode={mode} query={name} matches={expected[i].Count} n={samples.Length} p50_ms={samples[2]:F3} p95_ms={samples[^1]:F3} p99_ms={samples[^1]:F3} max_ms={samples[^1]:F3} exact=true");
             // First useful page and continued keyset retrieval must not be
             // inferred from full-result enumeration. Bound returned rows only.
-            foreach(int offset in new[]{0,64,Math.Max(0,expected[i].Count-64)}.Distinct())
+            foreach(int start in new[]{0,Math.Min(64,expected[i].Count),Math.Max(0,expected[i].Count-64)}.Distinct())
             {
-                int start=Math.Min(offset,expected[i].Count);
                 long after=start==0?0:expected[i][start-1];
                 var page=expected[i].Skip(start).Take(64).ToArray();
                 var timings=new double[5];
