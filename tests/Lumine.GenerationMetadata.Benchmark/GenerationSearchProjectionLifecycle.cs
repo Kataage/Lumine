@@ -67,6 +67,7 @@ internal static partial class GenerationSearchContractSmoke
     {
         await CheckProjectionLifecycleArmAsync(root,false,token);
         await CheckProjectionLifecycleArmAsync(root,true,token);
+        await CheckCombinedCatalogAsync(root,token);
     }
 
     private static async Task CheckProjectionLifecycleArmAsync(string root,bool compact,CancellationToken token)
