@@ -133,6 +133,24 @@ internal static partial class GenerationSearchContractSmoke
                     throw new InvalidOperationException("SQL candidate mismatch "+checks+" "+mode);
             }
             DropTrigram(sql);
+            CreateCompactValues(sql);
+            using(var tx=sql.BeginTransaction())
+            {
+                CopyCompactValues(sql,tx,"main",0,long.MaxValue);
+                tx.Commit();
+            }
+            using(var compactTruth=BuildSearchCommand(sql,q,truthOnly:true,compact:true))
+                if(Convert.ToInt32(compactTruth.ExecuteScalar(),CultureInfo.InvariantCulture)!=SqlTruth(expected))
+                    throw new InvalidOperationException("compact SQL truth mismatch "+checks);
+            foreach(var mode in new[]{SearchPlan.Correlated,SearchPlan.ValueCandidates})
+            {
+                using var candidates=BuildSearchCommand(sql,q,plan:mode,compact:true);
+                using var reader=candidates.ExecuteReader();
+                bool found=reader.Read();
+                if(found!=(expected==Truth.True)||(found&&(reader.GetInt64(0)!=d.Source.AssetId||reader.Read())))
+                    throw new InvalidOperationException("compact SQL candidate mismatch "+checks+" "+mode);
+            }
+            Execute(sql,null,"DROP TABLE compact_value; DROP TABLE search_term;");
             checks++;
         }
         Expect(doc,Q(seed,detail),Truth.True);

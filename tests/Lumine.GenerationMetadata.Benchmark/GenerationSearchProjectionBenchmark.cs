@@ -109,9 +109,16 @@ internal static partial class GenerationSearchContractSmoke
     }
     private static SqliteCommand BuildSearchCommand(SqliteConnection c,Query q,bool truthOnly=false,
         SearchPlan plan=SearchPlan.Correlated,long? currentLibrary=null,
-        long afterId=0,long throughId=long.MaxValue,int? pageSize=null)
+        long afterId=0,long throughId=long.MaxValue,int? pageSize=null,bool compact=false)
     {
         Validate(q);
+        if(compact&&plan==SearchPlan.TrigramCandidates)throw new ArgumentException("Compact candidate has no trigram index.");
+        string valueTable=compact?"compact_value":"search_value";
+        string MatchValue(Term t,string parameter)=>compact
+            ?(t.Match==Match.Exact
+                ?"v.term_id=(SELECT id FROM search_term WHERE value="+parameter+")"
+                :"v.term_id IN (SELECT id FROM search_term WHERE instr(value,"+parameter+")>0)")
+            :(t.Match==Match.Exact?"v.value="+parameter:"instr(v.value,"+parameter+")>0");
         if(afterId<0||throughId<afterId||(pageSize is not null&&(pageSize.Value<1||pageSize.Value>128)))
             throw new ArgumentOutOfRangeException(nameof(pageSize));
         var cmd=c.CreateCommand();
@@ -134,9 +141,9 @@ internal static partial class GenerationSearchContractSmoke
             string field=Param((int)t.Field), value=Param(Key(t.Value));
             string where="v.asset_id=s.asset_id AND v.ordinal=s.ordinal AND v.field="+field;
             if(t.Role is not null)where+=" AND v.role="+Param(t.Role);
-            string match=t.Match==Match.Exact?"v.value="+value:"instr(v.value,"+value+")>0";
-            return "(CASE WHEN EXISTS(SELECT 1 FROM search_value v WHERE "+where+" AND "+match+
-                ") THEN 2 WHEN s.complete=1 AND EXISTS(SELECT 1 FROM search_value v WHERE "+where+
+            string match=MatchValue(t,value);
+            return "(CASE WHEN EXISTS(SELECT 1 FROM "+valueTable+" v WHERE "+where+" AND "+match+
+                ") THEN 2 WHEN s.complete=1 AND EXISTS(SELECT 1 FROM "+valueTable+" v WHERE "+where+
                 ") THEN 0 ELSE 1 END)";
         }
         string Apply(string expression,Term t)=>t.Exclude?"(2-"+expression+")":expression;
@@ -176,8 +183,8 @@ internal static partial class GenerationSearchContractSmoke
                     string key=Key(t.Value), field=Param((int)t.Field), value=Param(key);
                     string role=t.Role is null?"":" AND v.role="+Param(t.Role);
                     string condition="v.field="+field+role+candidateRange;
-                    if(t.Match==Match.Exact)
-                        selects.Add("SELECT v.asset_id FROM search_value v WHERE "+condition+" AND v.value="+value);
+                    if(compact||t.Match==Match.Exact)
+                        selects.Add("SELECT v.asset_id FROM "+valueTable+" v WHERE "+condition+" AND "+MatchValue(t,value));
                     else if(plan==SearchPlan.TrigramCandidates&&AtLeastThreeRunes(key))
                     {
                         // FTS query is a quoted literal phrase, never user grammar.
@@ -259,6 +266,7 @@ internal static partial class GenerationSearchContractSmoke
         Execute(c,null,"PRAGMA wal_checkpoint(TRUNCATE);");
         Console.WriteLine($"[metadata-829-build] count={count} decode_ms={decode:F3} oracle_ms={oracle:F3} insert_ms={insert:F3} commit_ms={commit:F3} db_bytes={new FileInfo(path).Length}");
         long normalizedBytes=new FileInfo(path).Length;
+        CompareCompact(c,process,path,root,count,lastId,queries,expected,normalizedBytes,token);
         MeasureValueUpdates(c,process,path,false,"baseline_a",token);
         var indexWall=Stopwatch.StartNew();
         BuildTrigram(c);
