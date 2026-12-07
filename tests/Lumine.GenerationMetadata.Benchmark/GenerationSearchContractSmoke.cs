@@ -4,7 +4,7 @@ using Lumine.Core.GenerationMetadata;
 
 // Candidate reference semantics only: deliberately scans a single decoded document.
 // Do not use this as a catalog search path. Typed projection rows must match it.
-internal static class GenerationSearchContractSmoke
+internal static partial class GenerationSearchContractSmoke
 {
     private enum Truth { Unknown, False, True }
     private enum Field { Positive, Negative, Model, Lora, Seed }
@@ -107,11 +107,22 @@ internal static class GenerationSearchContractSmoke
             [],[],[a,b,c],[],[],null,null);
         Query Q(params Term[] terms)=>new([terms]);
         Term seed=new(Field.Seed,"18446744073709551615"), style=new(Field.Lora,"style"), detail=new(Field.Lora,"detail");
+        using var sql=new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+        sql.Open(); CreateProjection(sql);
         int checks=0;
         void Expect(MetadataDocument d,Query q,Truth expected)
         {
             var actual=Evaluate(d,q);
             if(actual!=expected)throw new InvalidOperationException("generation search truth mismatch "+checks+": "+actual+" != "+expected);
+            using(var tx=sql.BeginTransaction())
+            {
+                Execute(sql,tx,"DELETE FROM search_value; DELETE FROM search_stage; DELETE FROM search_doc;");
+                InsertProjection(sql,tx,d);
+                tx.Commit();
+            }
+            using var command=BuildSearchCommand(sql,q,truthOnly:true);
+            int observed=Convert.ToInt32(command.ExecuteScalar(),CultureInfo.InvariantCulture);
+            if(observed!=SqlTruth(expected))throw new InvalidOperationException("SQL truth mismatch "+checks);
             checks++;
         }
         Expect(doc,Q(seed,detail),Truth.True);
@@ -142,6 +153,6 @@ internal static class GenerationSearchContractSmoke
             try{Evaluate(doc,Q(new Term(Field.Seed,bad)));throw new InvalidOperationException("invalid seed accepted");}
             catch(ArgumentException){checks++;}
         }
-        Console.WriteLine("[metadata-829-contract] PASS "+checks+" typed golden checks; candidate decoded-document semantics only");
+        Console.WriteLine("[metadata-829-contract] PASS "+checks+" typed golden checks; decoded DTO and normalized SQLite truth parity");
     }
 }

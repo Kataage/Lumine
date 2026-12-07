@@ -224,6 +224,7 @@ internal static class AutomaticIngestionBenchmark
             wall.Stop();resources.Print("825_adaptive_current_pump_with_delay",wall.Elapsed.TotalMilliseconds);
             Require(adaptiveScanned==count&&adaptiveSlices<currentSlices,"adaptive current rows and fewer slices");
             Console.WriteLine($"[metadata-825-bench] PASS stored={stored} readback={count} current_scanned={currentScanned} current_slices={currentSlices} adaptive_scanned={adaptiveScanned} adaptive_slices={adaptiveSlices} current_attempted=0");
+            await GenerationSearchContractSmoke.ComparePersistedAsync(repo,process,root,library.Id,count,Relative,token);
             await ScopedDiscoveryBenchmark.RunAsync(db,repo,process,dbPath,root,library.Id,count,token);
             // Real same-source NativeAOT comparison: trigger a deterministic
             // synthetic foreground event at parse completion, not a physical UI event.

@@ -1,0 +1,190 @@
+using System.Diagnostics;
+using System.Globalization;
+using Microsoft.Data.Sqlite;
+using Lumine.App;
+using Lumine.Core.GenerationMetadata;
+using Lumine.Library;
+
+// Diagnostic schema only. No migration of product catalog; no source payload
+// or raw workflow in this isolated DB. Stage ordinal is not a graph node ID.
+internal static partial class GenerationSearchContractSmoke
+{
+    private static int SqlTruth(Truth t)=>t switch {Truth.False=>0,Truth.Unknown=>1,_=>2};
+    private static void Execute(SqliteConnection c,SqliteTransaction? tx,string sql,params object[] values)
+    {
+        using var cmd=c.CreateCommand();
+        cmd.Transaction=tx;cmd.CommandText=sql;
+        for(int i=0;i<values.Length;i++)cmd.Parameters.AddWithValue("$p"+i,values[i]);
+        cmd.ExecuteNonQuery();
+    }
+    private static void CreateProjection(SqliteConnection c)
+    {
+        Execute(c,null,"""
+            CREATE TABLE search_doc(
+              asset_id INTEGER PRIMARY KEY, family INTEGER NOT NULL, status INTEGER NOT NULL,
+              version_ok INTEGER NOT NULL, eligible INTEGER NOT NULL);
+            CREATE TABLE search_stage(
+              asset_id INTEGER NOT NULL, ordinal INTEGER NOT NULL,
+              associated INTEGER NOT NULL, complete INTEGER NOT NULL,
+              PRIMARY KEY(asset_id,ordinal)) WITHOUT ROWID;
+            CREATE TABLE search_value(
+              asset_id INTEGER NOT NULL, ordinal INTEGER NOT NULL, field INTEGER NOT NULL,
+              role TEXT NOT NULL, value TEXT NOT NULL);
+            CREATE INDEX search_value_stage ON search_value(asset_id,ordinal,field,role,value);
+            CREATE INDEX search_value_exact ON search_value(field,value,asset_id,ordinal,role);
+            """);
+    }
+    private static void InsertProjection(SqliteConnection c,SqliteTransaction tx,MetadataDocument d)
+    {
+        bool version=d.ContractVersion==GenerationMetadataVersions.ContractVersion&&
+            d.ParserVersion==GenerationMetadataVersions.ParserVersion;
+        bool eligible=d.Status is MetadataStatus.Recognized or MetadataStatus.Partial;
+        Execute(c,tx,"INSERT INTO search_doc VALUES($p0,$p1,$p2,$p3,$p4)",
+            d.Source.AssetId,(int)d.Family,(int)d.Status,version?1:0,eligible?1:0);
+        if(!version||!eligible)return;
+        for(int i=0;i<d.Stages.Count;i++)
+        {
+            var s=d.Stages[i];
+            bool associated=s.Scope!=ProjectionScope.Unassociated;
+            bool complete=associated&&d.Status==MetadataStatus.Recognized&&d.Issues.Count==0&&s.Issues.Count==0;
+            Execute(c,tx,"INSERT INTO search_stage VALUES($p0,$p1,$p2,$p3)",
+                d.Source.AssetId,i,associated?1:0,complete?1:0);
+            void Value(Field field,string role,string value)=>Execute(c,tx,
+                "INSERT INTO search_value VALUES($p0,$p1,$p2,$p3,$p4)",
+                d.Source.AssetId,i,(int)field,role,Key(value));
+            foreach(var p in s.Prompts)
+            {
+                if(p.CharacterIndex is not null)continue;
+                if(p.Role=="positive")Value(Field.Positive,"",p.Text);
+                else if(p.Role=="negative")Value(Field.Negative,"",p.Text);
+            }
+            foreach(var m in s.Models)Value(Field.Model,m.Role,m.Name);
+            foreach(var l in s.Loras)Value(Field.Lora,l.Role,l.Name);
+            if(s.SeedDecimal is { } seed)Value(Field.Seed,"",seed);
+        }
+    }
+    private static SqliteCommand BuildSearchCommand(SqliteConnection c,Query q,bool truthOnly=false)
+    {
+        Validate(q);
+        var cmd=c.CreateCommand();
+        int n=0;
+        string Param(object value)
+        {
+            string key="$q"+n++;
+            cmd.Parameters.AddWithValue(key,value);
+            return key;
+        }
+        string Reduce(string op,IEnumerable<string> args)
+        {
+            var a=args.ToArray();
+            return a.Length==1?a[0]:op+"("+string.Join(",",a)+")";
+        }
+        string Stages=q.IncludeUnassociated?"s.asset_id=d.asset_id":"s.asset_id=d.asset_id AND s.associated=1";
+        string Across(string expression)=>"(SELECT COALESCE(MAX("+expression+"),1) FROM search_stage s WHERE "+Stages+")";
+        string ObserveTerm(Term t)
+        {
+            string field=Param((int)t.Field), value=Param(Key(t.Value));
+            string where="v.asset_id=s.asset_id AND v.ordinal=s.ordinal AND v.field="+field;
+            if(t.Role is not null)where+=" AND v.role="+Param(t.Role);
+            string match=t.Match==Match.Exact?"v.value="+value:"instr(v.value,"+value+")>0";
+            return "(CASE WHEN EXISTS(SELECT 1 FROM search_value v WHERE "+where+" AND "+match+
+                ") THEN 2 WHEN s.complete=1 AND EXISTS(SELECT 1 FROM search_value v WHERE "+where+
+                ") THEN 0 ELSE 1 END)";
+        }
+        string Apply(string expression,Term t)=>t.Exclude?"(2-"+expression+")":expression;
+        string groups=q.SameStage
+            ?Across(Reduce("MAX",q.Alternatives.Select(g=>Reduce("MIN",g.Select(t=>Apply(ObserveTerm(t),t))))))
+            :Reduce("MAX",q.Alternatives.Select(g=>Reduce("MIN",g.Select(t=>Apply(Across(ObserveTerm(t)),t)))));
+        var filters=new List<string>();
+        if(q.Family is { } family)filters.Add("d.family<>"+Param((int)family));
+        if(q.Status is { } status)filters.Add("d.status<>"+Param((int)status));
+        string truth="CASE WHEN d.version_ok=0 THEN 1 "+
+            (filters.Count==0?"":"WHEN "+string.Join(" OR ",filters)+" THEN 0 ")+
+            "WHEN d.eligible=0 THEN 1 ELSE "+groups+" END";
+        cmd.CommandText=truthOnly?"SELECT "+truth+" FROM search_doc d":
+            "SELECT d.asset_id FROM search_doc d WHERE ("+truth+")=2 ORDER BY d.asset_id";
+        return cmd;
+    }
+    internal static async Task ComparePersistedAsync(LibraryRepository repo,Process process,string root,
+        long libraryId,int count,Func<int,string> relative,CancellationToken token)
+    {
+        string path=Path.Combine(root,"search-829.sqlite");
+        using var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,Pooling=false}.ToString());
+        c.Open();
+        Execute(c,null,"PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=1000;");
+        CreateProjection(c);
+        Query Q(params Term[] terms)=>new([terms]);
+        Term seed=new(Field.Seed,"18446744073709551615"), model=new(Field.Model,"test.safetensors");
+        var queries=new (string Name,Query Q)[]
+        {
+            ("seed",Q(seed)),("model",Q(model)),("role_model",Q(model with {Role="model"})),
+            ("japanese2",Q(new Term(Field.Positive,"日本",Match.Contains))),
+            ("negative",Q(new Term(Field.Negative,"blur"))),
+            ("seed_model",Q(seed,model)),("asset_seed_model",Q(seed,model) with {SameStage=false}),
+            ("exclude",Q(new Term(Field.Positive,"absent-829",Match.Contains,Exclude:true))),
+            ("or",new Query([[model],[new Term(Field.Negative,"blur")]])),
+            ("nohit",Q(new Term(Field.Lora,"absent-829")))
+        };
+        var expected=queries.Select(_=>new List<long>()).ToArray();
+        var coordinator=new GenerationMetadataCoordinator(repo);
+        var resources=new Resources(process,path);
+        var wall=Stopwatch.StartNew();
+        double decode=0,oracle=0,insert=0,commit=0;
+        long lastId=0;
+        for(int start=0;start<count;start+=128)
+        {
+            token.ThrowIfCancellationRequested();
+            using var tx=c.BeginTransaction();
+            for(int i=start;i<Math.Min(start+128,count);i++)
+            {
+                token.ThrowIfCancellationRequested();
+                long tick=Stopwatch.GetTimestamp();
+                var result=await coordinator.LoadAsync(libraryId,relative(i),token);
+                var doc=result.Document;
+                decode+=Stopwatch.GetElapsedTime(tick).TotalMilliseconds;
+                if(result.Status!=GenerationMetadataLoadStatus.Cached||result.MetadataBytesRead!=0||doc is null||
+                    doc.Source.AssetId<=lastId)throw new InvalidOperationException("actual cached ordered document required");
+                lastId=doc.Source.AssetId;
+                tick=Stopwatch.GetTimestamp();
+                for(int q=0;q<queries.Length;q++)
+                    if(Evaluate(doc,queries[q].Q)==Truth.True)expected[q].Add(lastId);
+                oracle+=Stopwatch.GetElapsedTime(tick).TotalMilliseconds;
+                tick=Stopwatch.GetTimestamp();InsertProjection(c,tx,doc);
+                insert+=Stopwatch.GetElapsedTime(tick).TotalMilliseconds;
+            }
+            long began=Stopwatch.GetTimestamp();tx.Commit();
+            commit+=Stopwatch.GetElapsedTime(began).TotalMilliseconds;
+            if(start%4096==0)resources.Sample();
+        }
+        wall.Stop();resources.Sample();resources.Print("829_projection_build",wall.Elapsed.TotalMilliseconds);
+        Execute(c,null,"PRAGMA wal_checkpoint(TRUNCATE);");
+        Console.WriteLine($"[metadata-829-build] count={count} decode_ms={decode:F3} oracle_ms={oracle:F3} insert_ms={insert:F3} commit_ms={commit:F3} db_bytes={new FileInfo(path).Length}");
+        for(int i=0;i<queries.Length;i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var (name,query)=queries[i];
+            using var plan=BuildSearchCommand(c,query);
+            plan.CommandText="EXPLAIN QUERY PLAN "+plan.CommandText;
+            using(var reader=plan.ExecuteReader())
+                while(reader.Read())Console.WriteLine($"[metadata-829-plan] query={name} {reader.GetString(3)}");
+            var samples=new double[5];
+            for(int trial=0;trial<samples.Length;trial++)
+            {
+                using var command=BuildSearchCommand(c,query);
+                long began=Stopwatch.GetTimestamp();int n=0;
+                using(var reader=command.ExecuteReader())
+                    while(reader.Read())
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if(n>=expected[i].Count||reader.GetInt64(0)!=expected[i][n++])
+                            throw new InvalidOperationException("ordered projection parity "+name);
+                    }
+                samples[trial]=Stopwatch.GetElapsedTime(began).TotalMilliseconds;
+                if(n!=expected[i].Count)throw new InvalidOperationException("missing projection match "+name);
+            }
+            Array.Sort(samples);
+            Console.WriteLine($"[metadata-829-query] query={name} matches={expected[i].Count} n={samples.Length} p50_ms={samples[2]:F3} p95_ms={samples[^1]:F3} p99_ms={samples[^1]:F3} max_ms={samples[^1]:F3} exact=true");
+        }
+        Console.WriteLine($"[metadata-829-projection] PASS count={count} queries={queries.Length} ordered parity against actual persisted compressed documents");
+    }
+}
