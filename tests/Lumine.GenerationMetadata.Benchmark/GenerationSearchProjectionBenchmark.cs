@@ -87,7 +87,7 @@ internal static partial class GenerationSearchContractSmoke
         return false;
     }
     private static SqliteCommand BuildSearchCommand(SqliteConnection c,Query q,bool truthOnly=false,
-        SearchPlan plan=SearchPlan.Correlated)
+        SearchPlan plan=SearchPlan.Correlated,long? currentLibrary=null)
     {
         Validate(q);
         var cmd=c.CreateCommand();
@@ -159,8 +159,11 @@ internal static partial class GenerationSearchContractSmoke
                 candidates="d.asset_id IN ("+string.Join(" UNION ",selects)+") AND ";
             }
         }
+        string current=currentLibrary is { } library
+            ?"EXISTS(SELECT 1 FROM search_stamp p WHERE p.asset_id=d.asset_id AND p.library_id="+Param(library)+
+                " AND "+CurrentEnvelopeSql+") AND ":"";
         cmd.CommandText=truthOnly?"SELECT "+truth+" FROM search_doc d":
-            "SELECT d.asset_id FROM search_doc d WHERE "+candidates+"("+truth+")=2 ORDER BY d.asset_id";
+            "SELECT d.asset_id FROM search_doc d WHERE "+current+candidates+"("+truth+")=2 ORDER BY d.asset_id";
         return cmd;
     }
     internal static async Task ComparePersistedAsync(LibraryRepository repo,Process process,string root,
