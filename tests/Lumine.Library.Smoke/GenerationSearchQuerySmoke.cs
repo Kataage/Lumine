@@ -60,6 +60,38 @@ internal static class GenerationSearchQuerySmoke
         }
         // Cache refresh invalidates prior projection without requiring synchronous deletion.
         Require(await repo.RefreshDiscoveredGenerationMetadataAsync(docs[7]! with {Stages=[Stage("a","changed","m")]},paths[7],1),"refresh stale");
+        async Task Coverage(GenerationSearchCoverage coverage,params int[] expected)
+        {
+            var q=new AssetQuery(RequiredTags:["共通"],SortOrder:AssetSortOrder.ModifiedOldest){GenerationCoverage=coverage};
+            var actual=await repo.GetOrderedAssetIdsAsync(library.Id,q);
+            Require(actual.Order().SequenceEqual(expected.Select(i=>ids[i]).Order()),"coverage ids "+coverage);
+            Require(await repo.CountAssetsAsync(library.Id,q)==expected.Length,"coverage count");
+            var read=new List<long>();AssetQueryCursor? cursor=null;
+            do
+            {
+                var page=await repo.GetAssetPageAsync(library.Id,q,1,cursor);
+                read.AddRange(page.Items.Select(x=>x.Id));cursor=page.NextCursor;
+                Require(read.Count<=expected.Length,"coverage page bound");
+            }while(cursor is not null);
+            Require(read.SequenceEqual(actual),"coverage keyset");
+        }
+        await Coverage(GenerationSearchCoverage.Current,0,1,2,3,4,5,6);
+        await Coverage(GenerationSearchCoverage.AwaitingMetadata,8);
+        await Coverage(GenerationSearchCoverage.AwaitingProjection,7,9);
+        await Coverage(GenerationSearchCoverage.ConflictingVersionOrIdentity);
+        var knownMissing=new AssetQuery{GenerationCoverage=GenerationSearchCoverage.Current,
+            Generation=new GenerationSearchQuery([],Status:MetadataStatus.Missing)};
+        Require((await repo.GetOrderedAssetIdsAsync(library.Id,knownMissing)).SequenceEqual(new[]{ids[6]}),"known missing not pending");
+        await using(var c=await db.OpenConnectionAsync(CancellationToken.None))
+        {
+            using var cmd=c.CreateCommand();
+            cmd.CommandText="UPDATE generation_search_document SET projection_version=99 WHERE asset_id=$asset;";
+            cmd.Parameters.AddWithValue("$asset",ids[3]);await cmd.ExecuteNonQueryAsync();
+            await Coverage(GenerationSearchCoverage.ConflictingVersionOrIdentity,3);
+            await Coverage(GenerationSearchCoverage.Current,0,1,2,4,5,6);
+            cmd.CommandText="UPDATE generation_search_document SET projection_version=1 WHERE asset_id=$asset;";
+            await cmd.ExecuteNonQueryAsync();
+        }
         GenerationSearchTerm jp=new(GenerationSearchField.Positive,"日本",GenerationSearchMatch.Contains);
         GenerationSearchTerm model=new(GenerationSearchField.Model,"m",Role:"model");
         GenerationSearchQuery Q(params GenerationSearchTerm[] ts)=>new([ts]);

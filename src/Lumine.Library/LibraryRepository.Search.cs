@@ -1648,6 +1648,8 @@ public sealed partial class LibraryRepository
             }
         }
 
+        if (query.GenerationCoverage is { } coverage)
+            conditions.Add(BuildGenerationSearchCoveragePredicate(command,coverage));
         if (query.Generation is { } generation)
             conditions.Add(BuildGenerationSearchPredicate(command,generation,generationAnchors));
 
@@ -1787,6 +1789,8 @@ public sealed partial class LibraryRepository
 
     private static void ValidateQuery(AssetQuery query)
     {
+        if(query.GenerationCoverage is { } coverage&&!Enum.IsDefined(coverage))
+            throw new ArgumentException("Invalid generation search coverage.",nameof(query));
         if(query.Generation is { } generation)ValidateGenerationSearchQuery(generation);
         if ((query.SearchText?.Length ?? 0) > MaxSearchTextLength)
         {

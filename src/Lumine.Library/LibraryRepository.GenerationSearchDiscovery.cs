@@ -4,6 +4,13 @@ using Microsoft.Data.Sqlite;
 
 namespace Lumine.Library;
 
+// Stable values shared by the discovery and ordinary coverage predicates.
+public enum GenerationSearchCoverage
+{
+    AwaitingProjection=0, AwaitingMetadata=1, ConflictingVersionOrIdentity=2,
+    DisabledLibrary=3, UnsupportedFormat=4, Current=5
+}
+
 public sealed record GenerationSearchDiscoveryItem(SourceStamp Source,string RelativePath);
 public sealed record GenerationSearchDiscoveryPage(
     long NextAfterId,bool Completed,int Scanned,int Current,int AwaitingCache,int Conflicting,
@@ -28,6 +35,52 @@ public sealed partial class LibraryRepository
         LEFT JOIN asset_generation_metadata g ON g.asset_id=a.id
         LEFT JOIN generation_search_document p ON p.asset_id=a.id
         """;
+    // Current means the guarded catalog envelope is current. No physical
+    // file validation or payload integrity audit. Stale source/cache stamps
+    // are acquisition work, stale projection stamps are projection work.
+    // Match canonical fast identity syntax used by IsFastGenerationStamp.
+    private const string GenerationSearchFastIdentitySql="""
+        ((length(g.source_identity)=42 AND substr(g.source_identity,1,9)='ntfs-usn:'
+            AND substr(g.source_identity,26,1)=':'
+            AND substr(g.source_identity,10,16) NOT GLOB '*[^0-9a-f]*'
+            AND substr(g.source_identity,27,16) NOT GLOB '*[^0-9a-f]*')
+         OR (length(g.source_identity)=78 AND substr(g.source_identity,1,14)='win-fileid-v1:'
+            AND substr(g.source_identity,15,64) NOT GLOB '*[^0-9a-f]*'))
+        """;
+    private const string GenerationSearchCoverageSql=
+        """
+        CASE WHEN l.is_enabled=0 THEN 3
+             WHEN a.extension NOT IN ('png','jpg','jpeg','webp') THEN 4
+             WHEN g.contract_version>$contract OR g.parser_version>$parser
+                  OR p.projection_version>$projection THEN 2
+             WHEN NOT COALESCE((
+        """+" "+GenerationSearchCacheCurrentSql+"""
+        ),0) THEN 1
+             WHEN NOT COALESCE((
+        """+" "+GenerationSearchFastIdentitySql+"""
+        ),0) THEN 2
+             WHEN p.projection_version=$projection AND
+        """+" "+GenerationSearchCurrentEnvelopeSql+"""
+         THEN 5 ELSE 0 END
+        """;
+
+    // Coverage uses ordinary catalog predicates/cursors, without decoding
+    // cache BLOBs. Independent of typed values: pending is not Missing.
+    private static string BuildGenerationSearchCoveragePredicate(SqliteCommand cmd,GenerationSearchCoverage coverage)
+    {
+        cmd.Parameters.AddWithValue("$contract",GenerationMetadataVersions.ContractVersion);
+        cmd.Parameters.AddWithValue("$parser",GenerationMetadataVersions.ParserVersion);
+        cmd.Parameters.AddWithValue("$projection",GenerationSearchProjectionVersion);
+        cmd.Parameters.AddWithValue("$generation_coverage",(int)coverage);
+        return "(SELECT "+GenerationSearchCoverageSql+"""
+             FROM libraries l
+             LEFT JOIN asset_technical_metadata t ON t.asset_id=a.id AND t.source_revision=a.source_revision
+             LEFT JOIN asset_generation_metadata g ON g.asset_id=a.id
+             LEFT JOIN generation_search_document p ON p.asset_id=a.id
+             WHERE l.id=a.library_id)=$generation_coverage
+            """;
+    }
+
     // Null means actual publication work is required. The fast return is
     // snapshot-current only, not a payload integrity audit. Later publication
     // and future indexed reads recheck freshness in their own snapshot.
@@ -85,17 +138,7 @@ public sealed partial class LibraryRepository
         cmd.CommandText="""
             SELECT a.id,a.library_id,a.relative_path,a.source_revision,a.file_size,
                    a.modified_at_utc_ticks,g.source_identity,
-              CASE WHEN l.is_enabled=0 THEN 3
-                   WHEN a.extension NOT IN ('png','jpg','jpeg','webp') THEN 4
-                   WHEN g.contract_version>$contract OR g.parser_version>$parser
-                     OR p.projection_version>$projection THEN 2
-                   WHEN NOT COALESCE((
-            """+" "+GenerationSearchCacheCurrentSql+"""
-            ),0) THEN 1
-                   WHEN p.projection_version=$projection AND
-            """+" "+GenerationSearchCurrentEnvelopeSql+"""
-             THEN 5 ELSE 0 END
-            """+" "+GenerationSearchJoinsSql+"""
+            """+" "+GenerationSearchCoverageSql+" "+GenerationSearchJoinsSql+"""
              WHERE a.id>$after AND a.id<=$through ORDER BY a.id LIMIT $limit;
             """;
         var items=new List<GenerationSearchDiscoveryItem>(limit);
@@ -108,15 +151,15 @@ public sealed partial class LibraryRepository
             last=r.GetInt64(0);scanned++;
             switch(r.GetInt32(7))
             {
-                case 1: awaiting++;continue;
-                case 2: conflict++;continue;
-                case 3: disabled++;continue;
-                case 4: unsupported++;continue;
+                case (int)GenerationSearchCoverage.AwaitingMetadata: awaiting++;continue;
+                case (int)GenerationSearchCoverage.ConflictingVersionOrIdentity: conflict++;continue;
+                case (int)GenerationSearchCoverage.DisabledLibrary: disabled++;continue;
+                case (int)GenerationSearchCoverage.UnsupportedFormat: unsupported++;continue;
             }
             var stamp=new SourceStamp(r.GetInt64(1),last,r.GetInt64(3),r.GetInt64(4),r.GetInt64(5),
                 r.IsDBNull(6)?null:r.GetString(6));
             if(!IsFastGenerationStamp(stamp)){conflict++;continue;}
-            if(r.GetInt32(7)==5){current++;continue;}
+            if(r.GetInt32(7)==(int)GenerationSearchCoverage.Current){current++;continue;}
             items.Add(new(stamp,r.GetString(2)));
         }
         token.ThrowIfCancellationRequested();
