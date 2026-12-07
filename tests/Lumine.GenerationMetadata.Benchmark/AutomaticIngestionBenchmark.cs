@@ -7,7 +7,7 @@ using Lumine.Library;
 // diagnostic as #823. No Avalonia rendering or fabricated technical stamps.
 internal static class AutomaticIngestionBenchmark
 {
-    internal static async Task RunAsync(string countArg,bool searchOnly=false,bool compactOnly=false)
+    internal static async Task RunAsync(string countArg,bool searchOnly=false,bool compactOnly=false,bool productOnly=false)
     {
         if (!OperatingSystem.IsWindows() || !int.TryParse(countArg,out int count) ||
             count is not (4000 or 10000 or 100000))
@@ -21,8 +21,13 @@ internal static class AutomaticIngestionBenchmark
         {
             var originals=Fixtures.Create();
             var variants=Fixtures.CreateVariants(originals);
-            Fixture At(int i)=>variants[i%originals.Length][(i/originals.Length)%32];
-            string Relative(int i)=>$"set-{i/1000:D3}/{i:D6}-{At(i).Name}";
+            // Product arm mixes the previous repeated multi-format corpus
+            // with unique parser-backed PNG prompts and seeds. Generate once
+            // per setup item; only the product arm uses the changed corpus.
+            byte[] empty=originals.Single(x=>x.Name=="missing.png").Bytes;
+            Fixture At(int i)=>productOnly&&i%2==0?Fixtures.CreateUniqueProductFixture(empty,i):
+                variants[i%originals.Length][(i/originals.Length)%32];
+            string Relative(int i)=>$"set-{i/1000:D3}/{i:D6}-{(productOnly&&i%2==0?"unique.png":originals[i%originals.Length].Name)}";
             var db=new LibraryDatabase(dbPath);
             await db.InitializeAsync(token);
             var repo=new LibraryRepository(db);
@@ -169,6 +174,12 @@ internal static class AutomaticIngestionBenchmark
             // Separate diagnostic process/job with its own unchanged 40-minute
             // budget. The existing ingestion invocation still executes every
             // original discovery, readback, no-op and pressure regression.
+            if(productOnly)
+            {
+                await GenerationSearchContractSmoke.CompareProductAsync(repo,db,process,dbPath,library.Id,count,Relative,token);
+                Console.WriteLine("[metadata-831-product-suite] PASS count="+count);
+                return;
+            }
             if(searchOnly)
             {
                 await GenerationSearchContractSmoke.CheckProjectionLifecycleAsync(root,token);
