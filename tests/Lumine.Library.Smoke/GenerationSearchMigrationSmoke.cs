@@ -77,15 +77,34 @@ internal static class GenerationSearchMigrationSmoke
         Require(metadata is {Rating:4,Favorite:true,Notes:"keep"}&&metadata.Tags.SequenceEqual(new[]{"共通"}),"user metadata retained");
         var cached=await repo.GetDiscoveredGenerationMetadataEntryAsync(stamp,relative);
         Require(cached?.Document.Stages.Single().SeedDecimal=="18446744073709551615","cached typed values retained");
+        long horizon=await repo.GetGenerationMetadataDiscoveryHorizonAsync();
+        var pending=await repo.DiscoverGenerationSearchAsync(0,horizon,1);
+        Require(pending.Completed&&pending.Scanned==1&&pending.Items.Count==1&&pending.Items[0].Source==stamp,"pending envelope discovery");
         // Actual repository publication from the retained cache, not manual SQL.
         Require(await repo.PublishGenerationSearchAsync(stamp,relative)==GenerationSearchPublishOutcome.Published,"publish existing cache");
         Require(await repo.PublishGenerationSearchAsync(stamp,relative)==GenerationSearchPublishOutcome.Unchanged,"no-op");
+        var currentPage=await repo.DiscoverGenerationSearchAsync(0,horizon,1);
+        Require(currentPage.Current==1&&currentPage.Items.Count==0&&currentPage.Completed,"current discovery");
+        // Prove the current path does not decode payload. Corrupt only a
+        // disposable fixture, then restore exact bytes in the same DB.
+        await ExecuteAsync(db,"CREATE TABLE test_payload AS SELECT document FROM asset_generation_metadata; UPDATE asset_generation_metadata SET document=X'00';");
+        try
+        {
+            Require(await repo.PublishGenerationSearchAsync(stamp,relative)==GenerationSearchPublishOutcome.Unchanged,"envelope-only no-op");
+            Require((await repo.DiscoverGenerationSearchAsync(0,horizon,1)).Current==1,"envelope-only discovery");
+        }
+        finally
+        {
+            await ExecuteAsync(db,"UPDATE asset_generation_metadata SET document=(SELECT document FROM test_payload); DROP TABLE test_payload;");
+        }
+        Require(await ScalarAsync(db,envelopeSql)==before,"exact fixture restored");
         Require(await repo.PublishGenerationSearchAsync(stamp,"wrong.png")==GenerationSearchPublishOutcome.Rejected,"wrong path");
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_value")=="2","positive and seed values");
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term WHERE value='18446744073709551615'")=="1","uint64 literal");
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_stage WHERE associated=1 AND complete=1")=="1","scope");
         var refreshed=doc with {Stages=[doc.Stages[0] with {Prompts=[new("positive","cafe\u0301",origin),new("positive","café",origin),new("positive","",origin),new("positive","character-only",origin,0)]}]};
         Require(await repo.RefreshDiscoveredGenerationMetadataAsync(refreshed,relative,cached!.CacheRevision),"refresh cache");
+        Require((await repo.DiscoverGenerationSearchAsync(0,horizon,1)).Items.Count==1,"refresh rediscovered");
         await ExecuteAsync(db,"CREATE TRIGGER reject_search_observation BEFORE INSERT ON generation_search_value BEGIN SELECT RAISE(ABORT,'injected observation failure'); END;");
         try{await repo.PublishGenerationSearchAsync(stamp,relative);throw new InvalidOperationException("expected publication failure");}
         catch(SqliteException){}
@@ -99,6 +118,7 @@ internal static class GenerationSearchMigrationSmoke
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term WHERE value=''")=="1","empty observation");
         await ExecuteAsync(db,"UPDATE generation_search_document SET projection_version=99;");
         Require(await repo.PublishGenerationSearchAsync(stamp,relative)==GenerationSearchPublishOutcome.Rejected,"future projection protected");
+        Require((await repo.DiscoverGenerationSearchAsync(0,horizon,1)).Conflicting==1,"future projection discovery");
         await ExecuteAsync(db,"UPDATE generation_search_document SET projection_version=1;");
         try{await ExecuteAsync(db,"DELETE FROM generation_search_term WHERE value='café';");throw new InvalidOperationException("dangling term allowed");}
         catch(SqliteException){}
@@ -109,6 +129,18 @@ internal static class GenerationSearchMigrationSmoke
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_value")=="0","observation cascade");
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term")=="4","dictionary retained for GC");
         Require(await ScalarAsync(db,"SELECT count(*) FROM pragma_foreign_key_check")=="0","no dangling references");
+        await repo.UpsertAssetsAsync(library.Id,[new AssetUpsert("pending.png",128,modified),new AssetUpsert("unsupported.gif",128,modified)]);
+        Require((await repo.DiscoverGenerationSearchAsync(0,horizon,1)).Completed,"fixed horizon excludes late IDs");
+        long nextHorizon=await repo.GetGenerationMetadataDiscoveryHorizonAsync();
+        var firstPage=await repo.DiscoverGenerationSearchAsync(0,nextHorizon,1);
+        var secondPage=await repo.DiscoverGenerationSearchAsync(firstPage.NextAfterId,nextHorizon,1);
+        Require(firstPage.Scanned==1&&secondPage.Scanned==1&&secondPage.Completed&&
+            firstPage.AwaitingCache+secondPage.AwaitingCache==1&&firstPage.Unsupported+secondPage.Unsupported==1,
+            "bounded global cursor and pending cache/unsupported separation");
+        using var cancelled=new CancellationTokenSource();cancelled.Cancel();
+        try{await repo.DiscoverGenerationSearchAsync(0,nextHorizon,1,cancelled.Token);throw new InvalidOperationException("cancel ignored");}
+        catch(OperationCanceledException){}
+
         Console.WriteLine("[metadata-831-migration] PASS v12->v13 rollback/reopen, unchanged cache/user data, pending projection, guarded publication/rollback/refresh, reference integrity");
     }
 }

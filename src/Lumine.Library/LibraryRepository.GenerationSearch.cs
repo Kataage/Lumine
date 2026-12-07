@@ -37,6 +37,10 @@ public sealed partial class LibraryRepository
         SourceStamp source,string expectedRelativePath,CancellationToken cancellationToken=default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedRelativePath);
+        cancellationToken.ThrowIfCancellationRequested();
+        if(!IsFastGenerationStamp(source))return GenerationSearchPublishOutcome.Rejected;
+        var disposition=await GetGenerationSearchDispositionAsync(source,expectedRelativePath,cancellationToken).ConfigureAwait(false);
+        if(disposition is { } finished)return finished;
         var entry=await GetDiscoveredGenerationMetadataEntryAsync(source,expectedRelativePath,cancellationToken)
             .ConfigureAwait(false);
         if(entry is null)return GenerationSearchPublishOutcome.Rejected;
@@ -70,7 +74,7 @@ public sealed partial class LibraryRepository
                 JOIN asset_generation_metadata g ON g.asset_id=a.id
                 LEFT JOIN asset_technical_metadata t ON t.asset_id=a.id AND t.source_revision=a.source_revision
                 WHERE a.relative_path=$path COLLATE BINARY AND
-            """+GenerationSearchCurrentEnvelopeSql+");";
+            """+" "+GenerationSearchCurrentEnvelopeSql+");";
         if(Convert.ToInt32(guard.ExecuteScalar(),CultureInfo.InvariantCulture)!=1)
             return GenerationSearchPublishOutcome.Rejected;
         guard.CommandText="""
