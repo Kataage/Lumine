@@ -108,9 +108,12 @@ internal static partial class GenerationSearchContractSmoke
         return false;
     }
     private static SqliteCommand BuildSearchCommand(SqliteConnection c,Query q,bool truthOnly=false,
-        SearchPlan plan=SearchPlan.Correlated,long? currentLibrary=null)
+        SearchPlan plan=SearchPlan.Correlated,long? currentLibrary=null,
+        long afterId=0,long throughId=long.MaxValue,int? pageSize=null)
     {
         Validate(q);
+        if(afterId<0||throughId<afterId||(pageSize is not null&&(pageSize.Value<1||pageSize.Value>128)))
+            throw new ArgumentOutOfRangeException(nameof(pageSize));
         var cmd=c.CreateCommand();
         int n=0;
         string Param(object value)
@@ -149,6 +152,16 @@ internal static partial class GenerationSearchContractSmoke
         // A TRUE AND group necessarily contains a TRUE positive term, if
         // present. OR requires candidates from EVERY group; pure exclusion
         // groups cannot be narrowed this way. Always retain exact truth checks.
+        string range="";
+        string candidateRange="";
+        string tail="";
+        if(!truthOnly&&pageSize is { } limit)
+        {
+            string after=Param(afterId),through=Param(throughId);
+            range="d.asset_id>"+after+" AND d.asset_id<="+through+" AND ";
+            candidateRange=" AND v.asset_id>"+after+" AND v.asset_id<="+through;
+            tail=" LIMIT "+Param(limit);
+        }
         string candidates="";
         if(!truthOnly&&plan!=SearchPlan.Correlated)
         {
@@ -162,16 +175,16 @@ internal static partial class GenerationSearchContractSmoke
                     if(t is null)throw new InvalidOperationException();
                     string key=Key(t.Value), field=Param((int)t.Field), value=Param(key);
                     string role=t.Role is null?"":" AND v.role="+Param(t.Role);
-                    string condition="v.field="+field+role;
+                    string condition="v.field="+field+role+candidateRange;
                     if(t.Match==Match.Exact)
                         selects.Add("SELECT v.asset_id FROM search_value v WHERE "+condition+" AND v.value="+value);
                     else if(plan==SearchPlan.TrigramCandidates&&AtLeastThreeRunes(key))
                     {
                         // FTS query is a quoted literal phrase, never user grammar.
                         string phrase=Param("\""+key.Replace("\"","\"\"")+"\"");
-                        selects.Add("SELECT v.asset_id FROM search_text JOIN search_value v ON v.rowid=search_text.rowid WHERE search_text MATCH "+phrase+
+                        selects.Add("SELECT v.asset_id FROM search_text CROSS JOIN search_value v ON v.id=search_text.rowid WHERE search_text MATCH "+phrase+
                             " AND "+condition+" AND instr(v.value,"+value+")>0");
-                        selects.Add("SELECT v.asset_id FROM search_text_unindexed u JOIN search_value v ON v.rowid=u.id WHERE "+
+                        selects.Add("SELECT v.asset_id FROM search_text_unindexed u CROSS JOIN search_value v ON v.id=u.id WHERE "+
                             condition+" AND instr(v.value,"+value+")>0");
                     }
                     else // 1/2 Unicode scalar values cannot be found by trigram MATCH.
@@ -184,7 +197,7 @@ internal static partial class GenerationSearchContractSmoke
             ?"EXISTS(SELECT 1 FROM search_stamp p WHERE p.asset_id=d.asset_id AND p.library_id="+Param(library)+
                 " AND "+CurrentEnvelopeSql+") AND ":"";
         cmd.CommandText=truthOnly?"SELECT "+truth+" FROM search_doc d":
-            "SELECT d.asset_id FROM search_doc d WHERE "+current+candidates+"("+truth+")=2 ORDER BY d.asset_id";
+            "SELECT d.asset_id FROM search_doc d WHERE "+range+current+candidates+"("+truth+")=2 ORDER BY d.asset_id"+tail;
         return cmd;
     }
     internal static async Task ComparePersistedAsync(LibraryRepository repo,Process process,string root,
@@ -280,6 +293,43 @@ internal static partial class GenerationSearchContractSmoke
             }
             Array.Sort(samples);
             Console.WriteLine($"[metadata-829-query] mode={mode} query={name} matches={expected[i].Count} n={samples.Length} p50_ms={samples[2]:F3} p95_ms={samples[^1]:F3} p99_ms={samples[^1]:F3} max_ms={samples[^1]:F3} exact=true");
+            // First useful page and continued keyset retrieval must not be
+            // inferred from full-result enumeration. Bound returned rows only.
+            foreach(int offset in new[]{0,64,Math.Max(0,expected[i].Count-64)}.Distinct())
+            {
+                int start=Math.Min(offset,expected[i].Count);
+                long after=start==0?0:expected[i][start-1];
+                var page=expected[i].Skip(start).Take(64).ToArray();
+                var timings=new double[5];
+                for(int trial=0;trial<timings.Length;trial++)
+                {
+                    using var command=BuildSearchCommand(c,query,plan:mode,afterId:after,throughId:lastId,pageSize:64);
+                    long began=Stopwatch.GetTimestamp();int n=0;
+                    using(var reader=command.ExecuteReader())
+                        while(reader.Read())
+                        {
+                            if(n>=page.Length||reader.GetInt64(0)!=page[n++])
+                                throw new InvalidOperationException("829 keyset ordered parity "+name);
+                        }
+                    timings[trial]=Stopwatch.GetElapsedTime(began).TotalMilliseconds;
+                    if(n!=page.Length)throw new InvalidOperationException("829 missing keyset row "+name);
+                }
+                Array.Sort(timings);
+                Console.WriteLine($"[metadata-829-page64] mode={mode} query={name} offset={start} rows={page.Length} n=5 p50_ms={timings[2]:F3} max_ms={timings[^1]:F3} exact=true");
+            }
+            using(var empty=BuildSearchCommand(c,query,plan:mode,afterId:lastId,throughId:lastId,pageSize:64))
+            using(var reader=empty.ExecuteReader())
+                if(reader.Read())throw new InvalidOperationException("829 keyset horizon exceeded");
+            using(var limited=BuildSearchCommand(c,query,plan:mode,throughId:Math.Max(0,lastId-1),pageSize:64))
+            using(var reader=limited.ExecuteReader())
+            {
+                var bounded=expected[i].Where(id=>id<lastId).Take(64).ToArray();
+                int n=0;
+                while(reader.Read())
+                    if(n>=bounded.Length||reader.GetInt64(0)!=bounded[n++])
+                        throw new InvalidOperationException("829 keyset truncated horizon mismatch");
+                if(n!=bounded.Length)throw new InvalidOperationException("829 keyset truncated horizon count");
+            }
         }
         MeasureValueUpdates(c,process,path,true,"indexed_a",token);
         MeasureValueUpdates(c,process,path,true,"indexed_b",token);
