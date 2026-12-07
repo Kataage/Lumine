@@ -5,7 +5,7 @@ using Microsoft.Data.Sqlite;
 
 namespace Lumine.Library;
 
-public enum GenerationSearchPublishOutcome { Rejected, Unchanged, Published }
+public enum GenerationSearchPublishOutcome { Rejected, Unchanged, Published, Paused }
 
 // Persisted field IDs. Reordering requires a new projection version.
 public enum GenerationSearchField { Positive=0, Negative=1, Model=2, Lora=3, Seed=4 }
@@ -34,27 +34,32 @@ public sealed partial class LibraryRepository
     // projection values or open image files. Decode outside the write
     // transaction, then recheck the exact observed envelope.
     public async Task<GenerationSearchPublishOutcome> PublishGenerationSearchAsync(
-        SourceStamp source,string expectedRelativePath,CancellationToken cancellationToken=default)
+        SourceStamp source,string expectedRelativePath,CancellationToken cancellationToken=default,
+        Func<bool>? canRun=null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedRelativePath);
         cancellationToken.ThrowIfCancellationRequested();
         if(!IsFastGenerationStamp(source))return GenerationSearchPublishOutcome.Rejected;
+        if(canRun is not null&&!canRun())return GenerationSearchPublishOutcome.Paused;
         var disposition=await GetGenerationSearchDispositionAsync(source,expectedRelativePath,cancellationToken).ConfigureAwait(false);
         if(disposition is { } finished)return finished;
+        if(canRun is not null&&!canRun())return GenerationSearchPublishOutcome.Paused;
         var entry=await GetDiscoveredGenerationMetadataEntryAsync(source,expectedRelativePath,cancellationToken)
             .ConfigureAwait(false);
         if(entry is null)return GenerationSearchPublishOutcome.Rejected;
-        return await PublishGenerationSearchEntryAsync(entry,expectedRelativePath,cancellationToken).ConfigureAwait(false);
+        return await PublishGenerationSearchEntryAsync(entry,expectedRelativePath,cancellationToken,canRun).ConfigureAwait(false);
     }
 
     private async Task<GenerationSearchPublishOutcome> PublishGenerationSearchEntryAsync(
-        GenerationMetadataCacheEntry entry,string expectedRelativePath,CancellationToken token)
+        GenerationMetadataCacheEntry entry,string expectedRelativePath,CancellationToken token,Func<bool>? canRun)
     {
         token.ThrowIfCancellationRequested();
         var d=entry.Document;var s=d.Source;
         if(!IsFastGenerationStamp(s)||!d.IsCurrent(s,GenerationMetadataVersions.ParserVersion)||entry.CacheRevision<=0)
             return GenerationSearchPublishOutcome.Rejected;
         await using var c=await _database.OpenConnectionAsync(token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if(canRun is not null&&!canRun())return GenerationSearchPublishOutcome.Paused;
         using var tx=c.BeginTransaction();
         using var guard=c.CreateCommand();guard.Transaction=tx;
         BindGenerationStamp(guard,s);
@@ -90,6 +95,7 @@ public sealed partial class LibraryRepository
         if(existing==2)return GenerationSearchPublishOutcome.Rejected;
         if(existing==1)return GenerationSearchPublishOutcome.Unchanged;
         token.ThrowIfCancellationRequested();
+        if(canRun is not null&&!canRun())return GenerationSearchPublishOutcome.Paused;
         guard.CommandText="DELETE FROM generation_search_document WHERE asset_id=$asset;";
         guard.ExecuteNonQuery();
         guard.CommandText="""
@@ -150,6 +156,7 @@ public sealed partial class LibraryRepository
             }
         }
         token.ThrowIfCancellationRequested();
+        if(canRun is not null&&!canRun())return GenerationSearchPublishOutcome.Paused;
         tx.Commit();
         return GenerationSearchPublishOutcome.Published;
     }

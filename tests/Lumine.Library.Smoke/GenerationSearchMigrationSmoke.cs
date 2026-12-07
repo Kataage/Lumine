@@ -81,7 +81,12 @@ internal static class GenerationSearchMigrationSmoke
         var pending=await repo.DiscoverGenerationSearchAsync(0,horizon,1);
         Require(pending.Completed&&pending.Scanned==1&&pending.Items.Count==1&&pending.Items[0].Source==stamp,"pending envelope discovery");
         // Actual repository publication from the retained cache, not manual SQL.
-        Require(await repo.PublishGenerationSearchAsync(stamp,relative)==GenerationSearchPublishOutcome.Published,"publish existing cache");
+        var pump=new GenerationSearchProjectionPump(repo);
+        Require((await pump.RunSliceAsync(()=>false)).Status==GenerationSearchSliceStatus.Paused,"foreground pause");
+        var slice=await pump.RunSliceAsync(()=>true);
+        Require(slice.Status==GenerationSearchSliceStatus.SweepCompleted&&slice.Published==1,"pump publishes existing cache");
+        var restart=new GenerationSearchProjectionPump(repo);
+        Require((await restart.RunSliceAsync(()=>true)).Attempted==0,"restart skips current");
         Require(await repo.PublishGenerationSearchAsync(stamp,relative)==GenerationSearchPublishOutcome.Unchanged,"no-op");
         var currentPage=await repo.DiscoverGenerationSearchAsync(0,horizon,1);
         Require(currentPage.Current==1&&currentPage.Items.Count==0&&currentPage.Completed,"current discovery");
@@ -111,6 +116,9 @@ internal static class GenerationSearchMigrationSmoke
         Require(await ScalarAsync(db,"SELECT cache_revision FROM generation_search_document")==cached.CacheRevision.ToString(CultureInfo.InvariantCulture),"rollback old envelope");
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term WHERE value='café'")=="0","rollback dictionary");
         await ExecuteAsync(db,"DROP TRIGGER reject_search_observation;");
+        int checks=0;
+        Require(await repo.PublishGenerationSearchAsync(stamp,relative,canRun:()=>++checks<4)==GenerationSearchPublishOutcome.Paused,"pause before write");
+        Require(await ScalarAsync(db,"SELECT cache_revision FROM generation_search_document")==cached.CacheRevision.ToString(CultureInfo.InvariantCulture),"pause retains old projection");
         Require(await repo.PublishGenerationSearchAsync(stamp,relative)==GenerationSearchPublishOutcome.Published,"replace");
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_value")=="4","duplicate observation/empty value preserved");
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term WHERE value='café'")=="1","NFC intern");
@@ -123,12 +131,23 @@ internal static class GenerationSearchMigrationSmoke
         try{await ExecuteAsync(db,"DELETE FROM generation_search_term WHERE value='café';");throw new InvalidOperationException("dangling term allowed");}
         catch(SqliteException){}
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_value")=="4","reference retained");
+        long termHorizon=await repo.GetGenerationSearchTermHorizonAsync();
+        int removed=0;long termAfter=0;
+        while(termAfter<termHorizon)
+        {
+            var collected=await repo.CollectGenerationSearchTermsAsync(termAfter,termHorizon,1);
+            Require(collected.Visited<=1&&collected.NextAfterId>termAfter,"bounded term cursor");
+            removed+=collected.Deleted;termAfter=collected.NextAfterId;
+        }
+        Require(removed==1&&await ScalarAsync(db,"SELECT count(*) FROM generation_search_term")=="3","live terms retained, old prompt collected");
         Require(await repo.RemoveAssetAsync(library.Id,relative,CancellationToken.None),"delete asset");
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_document")=="0","document cascade");
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_stage")=="0","stage cascade");
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_value")=="0","observation cascade");
-        Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term")=="4","dictionary retained for GC");
+        Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term")=="3","dictionary retained for GC");
         Require(await ScalarAsync(db,"SELECT count(*) FROM pragma_foreign_key_check")=="0","no dangling references");
+        var finalGc=await repo.CollectGenerationSearchTermsAsync(0,await repo.GetGenerationSearchTermHorizonAsync());
+        Require(finalGc.Completed&&finalGc.Deleted==3,"deleted asset terms collected");
         await repo.UpsertAssetsAsync(library.Id,[new AssetUpsert("pending.png",128,modified),new AssetUpsert("unsupported.gif",128,modified)]);
         Require((await repo.DiscoverGenerationSearchAsync(0,horizon,1)).Completed,"fixed horizon excludes late IDs");
         long nextHorizon=await repo.GetGenerationMetadataDiscoveryHorizonAsync();
