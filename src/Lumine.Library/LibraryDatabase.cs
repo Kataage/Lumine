@@ -599,6 +599,62 @@ public sealed class LibraryDatabase
             ALTER TABLE asset_generation_metadata
                 ADD COLUMN storage_encoding INTEGER NOT NULL DEFAULT 0
                 CHECK(storage_encoding IN (0, 1));
+            """),
+        new(
+            13,
+            "generation-search-compact-projection",
+            """
+            -- Derived data only. Do not read or backfill generation documents
+            -- during initialization. Missing projection means pending.
+            CREATE TABLE generation_search_document (
+                asset_id INTEGER PRIMARY KEY,
+                library_id INTEGER NOT NULL,
+                source_revision INTEGER NOT NULL CHECK(source_revision > 0),
+                source_size INTEGER NOT NULL CHECK(source_size >= 0),
+                source_modified_utc_ticks INTEGER NOT NULL,
+                source_identity TEXT NOT NULL CHECK(length(source_identity) BETWEEN 18 AND 80),
+                contract_version INTEGER NOT NULL CHECK(contract_version > 0),
+                parser_version INTEGER NOT NULL CHECK(parser_version > 0),
+                cache_revision INTEGER NOT NULL CHECK(cache_revision > 0),
+                projection_version INTEGER NOT NULL CHECK(projection_version > 0),
+                family INTEGER NOT NULL CHECK(family BETWEEN 0 AND 4),
+                status INTEGER NOT NULL CHECK(status BETWEEN 0 AND 5),
+                FOREIGN KEY(asset_id) REFERENCES asset_generation_metadata(asset_id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX idx_generation_search_document_library
+                ON generation_search_document(library_id, asset_id);
+
+            CREATE TABLE generation_search_stage (
+                asset_id INTEGER NOT NULL,
+                ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 127),
+                associated INTEGER NOT NULL CHECK(associated IN (0, 1)),
+                complete INTEGER NOT NULL CHECK(complete IN (0, 1) AND complete <= associated),
+                PRIMARY KEY(asset_id, ordinal),
+                FOREIGN KEY(asset_id) REFERENCES generation_search_document(asset_id) ON DELETE CASCADE
+            ) WITHOUT ROWID;
+
+            CREATE TABLE generation_search_term (
+                id INTEGER PRIMARY KEY,
+                value TEXT NOT NULL UNIQUE COLLATE BINARY
+            );
+
+            CREATE TABLE generation_search_value (
+                id INTEGER PRIMARY KEY,
+                asset_id INTEGER NOT NULL,
+                ordinal INTEGER NOT NULL,
+                field INTEGER NOT NULL CHECK(field BETWEEN 0 AND 4),
+                role TEXT NOT NULL COLLATE BINARY,
+                term_id INTEGER NOT NULL,
+                FOREIGN KEY(asset_id, ordinal) REFERENCES generation_search_stage(asset_id, ordinal) ON DELETE CASCADE,
+                FOREIGN KEY(term_id) REFERENCES generation_search_term(id) ON DELETE RESTRICT
+            );
+
+            CREATE INDEX idx_generation_search_value_stage
+                ON generation_search_value(asset_id, ordinal, field, role, term_id);
+
+            CREATE INDEX idx_generation_search_value_term
+                ON generation_search_value(term_id, field, asset_id, ordinal, role);
             """)
     ];
 
