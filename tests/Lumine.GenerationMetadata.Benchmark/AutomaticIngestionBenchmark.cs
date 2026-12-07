@@ -172,7 +172,7 @@ internal static class AutomaticIngestionBenchmark
             if(searchOnly)
             {
                 await GenerationSearchContractSmoke.CheckProjectionLifecycleAsync(root,token);
-                await GenerationSearchContractSmoke.ComparePersistedAsync(repo,process,root,library.Id,count,Relative,token,compactOnly);
+                await GenerationSearchContractSmoke.ComparePersistedAsync(repo,db,process,root,library.Id,count,Relative,token,compactOnly);
                 if(compactOnly)Console.WriteLine("[metadata-829-compact-suite] PASS count="+count);
                 Console.WriteLine("[metadata-829-search-suite] PASS count="+count);
                 return;

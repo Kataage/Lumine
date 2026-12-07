@@ -122,7 +122,7 @@ internal static partial class GenerationSearchContractSmoke
     }
     private static SqliteCommand BuildSearchCommand(SqliteConnection c,Query q,bool truthOnly=false,
         SearchPlan plan=SearchPlan.Correlated,long? currentLibrary=null,
-        long afterId=0,long throughId=long.MaxValue,int? pageSize=null,bool compact=false)
+        long afterId=0,long throughId=long.MaxValue,int? pageSize=null,bool compact=false,bool catalogCorrelated=false)
     {
         Validate(q);
         if(compact&&plan==SearchPlan.TrigramCandidates)throw new ArgumentException("Compact candidate has no trigram index.");
@@ -220,12 +220,15 @@ internal static partial class GenerationSearchContractSmoke
         }
         string current=currentLibrary is { } library
             ?"EXISTS(SELECT 1 FROM search_stamp p WHERE p.asset_id=d.asset_id AND p.library_id="+Param(library)+
+                " AND p.contract_version="+Param(GenerationMetadataVersions.ContractVersion)+
+                " AND p.parser_version="+Param(GenerationMetadataVersions.ParserVersion)+
                 " AND "+CurrentEnvelopeSql+") AND ":"";
+        if(catalogCorrelated)current="d.asset_id=a.id AND "+current;
         cmd.CommandText=truthOnly?"SELECT "+truth+" FROM search_doc d":
             "SELECT d.asset_id FROM search_doc d WHERE "+range+current+candidates+"("+truth+")=2 ORDER BY d.asset_id"+tail;
         return cmd;
     }
-    internal static async Task ComparePersistedAsync(LibraryRepository repo,Process process,string root,
+    internal static async Task ComparePersistedAsync(LibraryRepository repo,LibraryDatabase db,Process process,string root,
         long libraryId,int count,Func<int,string> relative,CancellationToken token,bool compactOnly=false)
     {
         string path=Path.Combine(root,"search-829.sqlite");
@@ -327,6 +330,7 @@ internal static partial class GenerationSearchContractSmoke
             inlineBatches.Sort();compactBatches.Sort();
             Console.WriteLine($"[metadata-829-direct] count={count} inline_insert_ms={insert:F3} inline_commit_ms={commit:F3} compact_insert_ms={compactInsert:F3} compact_commit_ms={compactCommit:F3} inline_batch_p50_ms={inlineBatches[(inlineBatches.Count-1)/2]:F3} inline_batch_max_ms={inlineBatches[^1]:F3} compact_batch_p50_ms={compactBatches[(compactBatches.Count-1)/2]:F3} compact_batch_max_ms={compactBatches[^1]:F3} shared_decode_ms={decode:F3}");
             CompareCompact(c,compactDb,path,compactPath,count,lastId,queries,expected,normalizedBytes,token);
+            await CompareGuardedCatalogAsync(db,repo,process,compactPath,libraryId,count,lastId,relative,queries,expected,token);
             return;
         }
         MeasureValueUpdates(c,process,path,false,"baseline_a",token);

@@ -17,7 +17,8 @@ internal static partial class GenerationSearchContractSmoke
             throw new ArgumentException("Ordinary text search not in this comparison.");
         if(limit is <1 or >128 || (cursor is not null&&limit is null) || (count&&limit is not null))
             throw new ArgumentException("Invalid combined page.");
-        var cmd=BuildSearchCommand(c,generation,plan:mode,currentLibrary:libraryId,compact:true);
+        bool catalogFirst=mode==SearchPlan.Correlated;
+        var cmd=BuildSearchCommand(c,generation,plan:mode,currentLibrary:libraryId,compact:true,catalogCorrelated:catalogFirst);
         string sub=cmd.CommandText;
         int n=0;
         string Param(object value)
@@ -25,7 +26,8 @@ internal static partial class GenerationSearchContractSmoke
             string key="$catalog"+n++;
             cmd.Parameters.AddWithValue(key,value);return key;
         }
-        var conditions=new List<string>{"a.library_id="+Param(libraryId),"a.id IN ("+sub+")"};
+        var conditions=new List<string>{"a.library_id="+Param(libraryId),
+            catalogFirst?"EXISTS ("+sub+")":"a.id IN ("+sub+")"};
         if(catalog.RequiredTags is { } tags)
         {
             if(tags.Count>128)throw new ArgumentException("Tag budget.");
@@ -79,7 +81,6 @@ internal static partial class GenerationSearchContractSmoke
     {
         string dir=Path.Combine(root,"search-829-combined");Directory.CreateDirectory(dir);
         string images=Path.Combine(dir,"images"),other=Path.Combine(dir,"other");
-        Directory.CreateDirectory(images);Directory.CreateDirectory(other);
         Directory.CreateDirectory(images);Directory.CreateDirectory(other);
         var db=new LibraryDatabase(Path.Combine(dir,"catalog.db"));await db.InitializeAsync(token);
         var repo=new LibraryRepository(db);
