@@ -72,7 +72,7 @@ internal static partial class GenerationSearchContractSmoke
         var library=await repo.RegisterLibraryAsync("Search lifecycle",images,token);
         var foreign=await repo.RegisterLibraryAsync("Foreign",other,token);
         using var c=await db.OpenConnectionAsync(token);
-        CreateProjection(c);CreateStamp(c);
+        CreateProjection(c);CreateStamp(c);BuildTrigram(c);
         const string fast="win-fileid-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         const string conflict="win-fileid-v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         var modified=new DateTimeOffset(2026,12,1,0,0,0,TimeSpan.Zero);
@@ -92,8 +92,8 @@ internal static partial class GenerationSearchContractSmoke
             await repo.GetDiscoveredGenerationMetadataEntryAsync(s,rel,token)??throw new InvalidOperationException("current cache required");
         void Hits(long id,string value,params long[] expected)
         {
-            var q=new Query([[new(Field.Positive,value)]]);
-            foreach(var mode in new[]{SearchPlan.Correlated,SearchPlan.ValueCandidates})
+            var q=new Query([[new(Field.Positive,value,Match.Contains)]]);
+            foreach(var mode in Enum.GetValues<SearchPlan>())
             {
                 using var cmd=BuildSearchCommand(c,q,plan:mode,currentLibrary:id);
                 using var reader=cmd.ExecuteReader();var actual=new List<long>();
@@ -128,6 +128,13 @@ internal static partial class GenerationSearchContractSmoke
         Hits(library.Id,"old");Hits(library.Id,"new");
         Require(PublishCurrent(c,second,token)==PublishOutcome.Published,"refresh projection");
         Hits(library.Id,"new",s.AssetId);Hits(library.Id,"old");
+        using(var verify=c.CreateCommand())
+        {
+            // Inspect raw postings, without the exact verifier masking stale tokens.
+            verify.CommandText="SELECT count(*) FROM search_text WHERE search_text MATCH 'old'";
+            Require(Convert.ToInt32(verify.ExecuteScalar(),CultureInfo.InvariantCulture)==1,
+                "only foreign old posting remains");
+        }
         Require(await repo.RenameAssetAsync(library.Id,"old.png",new AssetUpsert("renamed.png",128,modified),token),"same-stat rename");
         Hits(library.Id,"new",s.AssetId);
         Require(await repo.RenameAssetAsync(library.Id,"renamed.png",new AssetUpsert("renamed.gif",128,modified),token),"unsupported rename");
@@ -153,6 +160,22 @@ internal static partial class GenerationSearchContractSmoke
         Require(await repo.RemoveAssetAsync(library.Id,"renamed.png",token),"delete");
         Hits(library.Id,"latest");Hits(foreign.Id,"old",f.AssetId);
         Require(PublishCurrent(c,third,token)==PublishOutcome.Rejected,"deleted asset");
+        // Bounded orphan cleanup is a separate transaction from source deletion.
+        // Never delete disabled/temporarily stale rows just because they are hidden.
+        using(var tx=c.BeginTransaction())
+        {
+            Execute(c,tx,"DELETE FROM search_value WHERE asset_id IN (SELECT p.asset_id FROM search_stamp p WHERE NOT EXISTS(SELECT 1 FROM assets a WHERE a.id=p.asset_id) ORDER BY p.asset_id LIMIT 128);");
+            Execute(c,tx,"DELETE FROM search_stage WHERE asset_id IN (SELECT p.asset_id FROM search_stamp p WHERE NOT EXISTS(SELECT 1 FROM assets a WHERE a.id=p.asset_id) ORDER BY p.asset_id LIMIT 128);");
+            Execute(c,tx,"DELETE FROM search_doc WHERE asset_id IN (SELECT p.asset_id FROM search_stamp p WHERE NOT EXISTS(SELECT 1 FROM assets a WHERE a.id=p.asset_id) ORDER BY p.asset_id LIMIT 128);");
+            Execute(c,tx,"DELETE FROM search_stamp WHERE asset_id IN (SELECT p.asset_id FROM search_stamp p WHERE NOT EXISTS(SELECT 1 FROM assets a WHERE a.id=p.asset_id) ORDER BY p.asset_id LIMIT 128);");
+            tx.Commit();
+        }
+        using(var verify=c.CreateCommand())
+        {
+            verify.CommandText="SELECT count(*) FROM search_text WHERE search_text MATCH 'latest'";
+            Require(Convert.ToInt32(verify.ExecuteScalar(),CultureInfo.InvariantCulture)==0,"orphan postings removed");
+        }
+        Hits(foreign.Id,"old",f.AssetId);
         Console.WriteLine("[metadata-829-lifecycle] PASS "+checks+" checks; actual catalog envelope/refresh/revision/rollback/rename/disable/conflict/future/delete/scope; synthetic stamps");
     }
 }

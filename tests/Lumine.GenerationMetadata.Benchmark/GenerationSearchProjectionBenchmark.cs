@@ -29,7 +29,7 @@ internal static partial class GenerationSearchContractSmoke
               associated INTEGER NOT NULL, complete INTEGER NOT NULL,
               PRIMARY KEY(asset_id,ordinal)) WITHOUT ROWID;
             CREATE TABLE search_value(
-              asset_id INTEGER NOT NULL, ordinal INTEGER NOT NULL, field INTEGER NOT NULL,
+              id INTEGER PRIMARY KEY, asset_id INTEGER NOT NULL, ordinal INTEGER NOT NULL, field INTEGER NOT NULL,
               role TEXT NOT NULL, value TEXT NOT NULL);
             CREATE INDEX search_value_stage ON search_value(asset_id,ordinal,field,role,value);
             CREATE INDEX search_value_exact ON search_value(field,value,asset_id,ordinal,role);
@@ -51,7 +51,7 @@ internal static partial class GenerationSearchContractSmoke
             Execute(c,tx,"INSERT INTO search_stage VALUES($p0,$p1,$p2,$p3)",
                 d.Source.AssetId,i,associated?1:0,complete?1:0);
             void Value(Field field,string role,string value)=>Execute(c,tx,
-                "INSERT INTO search_value VALUES($p0,$p1,$p2,$p3,$p4)",
+                "INSERT INTO search_value(asset_id,ordinal,field,role,value) VALUES($p0,$p1,$p2,$p3,$p4)",
                 d.Source.AssetId,i,(int)field,role,Key(value));
             foreach(var p in s.Prompts)
             {
@@ -65,7 +65,8 @@ internal static partial class GenerationSearchContractSmoke
         }
     }
     private enum SearchPlan { Correlated, ValueCandidates, TrigramCandidates }
-    // Static snapshots only. No FTS maintenance triggers or product migration.
+    // Diagnostic only. Stable INTEGER PRIMARY KEY survives VACUUM.
+    // Contentless delete requires the exact original indexed value.
     private static void BuildTrigram(SqliteConnection c)
     {
         Execute(c,null,"""
@@ -76,10 +77,30 @@ internal static partial class GenerationSearchContractSmoke
         Execute(c,tx,"INSERT INTO search_text(rowid,value) SELECT rowid,value FROM search_value WHERE instr(value,char(0))=0;");
         // Do not assume the tokenizer preserves strings with embedded NUL.
         Execute(c,tx,"INSERT INTO search_text_unindexed SELECT rowid FROM search_value WHERE instr(value,char(0))>0;");
+        Execute(c,tx,"""
+            CREATE TRIGGER search_text_insert AFTER INSERT ON search_value BEGIN
+                INSERT INTO search_text(rowid,value)
+                    SELECT new.id,new.value WHERE instr(new.value,char(0))=0;
+                INSERT INTO search_text_unindexed SELECT new.id WHERE instr(new.value,char(0))>0;
+            END;
+            CREATE TRIGGER search_text_delete BEFORE DELETE ON search_value BEGIN
+                INSERT INTO search_text(search_text,rowid,value)
+                    SELECT 'delete',old.id,old.value WHERE instr(old.value,char(0))=0;
+                DELETE FROM search_text_unindexed WHERE id=old.id;
+            END;
+            CREATE TRIGGER search_text_update AFTER UPDATE OF id,value ON search_value BEGIN
+                INSERT INTO search_text(search_text,rowid,value)
+                    SELECT 'delete',old.id,old.value WHERE instr(old.value,char(0))=0;
+                DELETE FROM search_text_unindexed WHERE id=old.id;
+                INSERT INTO search_text(rowid,value)
+                    SELECT new.id,new.value WHERE instr(new.value,char(0))=0;
+                INSERT INTO search_text_unindexed SELECT new.id WHERE instr(new.value,char(0))>0;
+            END;
+            """);
         tx.Commit();
     }
     private static void DropTrigram(SqliteConnection c)=>
-        Execute(c,null,"DROP TABLE search_text; DROP TABLE search_text_unindexed;");
+        Execute(c,null,"DROP TRIGGER search_text_insert; DROP TRIGGER search_text_delete; DROP TRIGGER search_text_update; DROP TABLE search_text; DROP TABLE search_text_unindexed;");
     private static bool AtLeastThreeRunes(string text)
     {
         int count=0;
@@ -225,6 +246,7 @@ internal static partial class GenerationSearchContractSmoke
         Execute(c,null,"PRAGMA wal_checkpoint(TRUNCATE);");
         Console.WriteLine($"[metadata-829-build] count={count} decode_ms={decode:F3} oracle_ms={oracle:F3} insert_ms={insert:F3} commit_ms={commit:F3} db_bytes={new FileInfo(path).Length}");
         long normalizedBytes=new FileInfo(path).Length;
+        MeasureValueUpdates(c,process,path,false,"baseline_a",token);
         var indexWall=Stopwatch.StartNew();
         BuildTrigram(c);
         indexWall.Stop();resources.Sample();resources.Print("829_trigram_build",indexWall.Elapsed.TotalMilliseconds);
@@ -259,6 +281,10 @@ internal static partial class GenerationSearchContractSmoke
             Array.Sort(samples);
             Console.WriteLine($"[metadata-829-query] mode={mode} query={name} matches={expected[i].Count} n={samples.Length} p50_ms={samples[2]:F3} p95_ms={samples[^1]:F3} p99_ms={samples[^1]:F3} max_ms={samples[^1]:F3} exact=true");
         }
+        MeasureValueUpdates(c,process,path,true,"indexed_a",token);
+        MeasureValueUpdates(c,process,path,true,"indexed_b",token);
+        DropTrigram(c);
+        MeasureValueUpdates(c,process,path,false,"baseline_b",token);
         Console.WriteLine($"[metadata-829-projection] PASS count={count} queries={queries.Length} modes=3 ordered parity against actual persisted compressed documents");
     }
 }
