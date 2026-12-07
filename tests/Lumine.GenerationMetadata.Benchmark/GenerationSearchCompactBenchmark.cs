@@ -10,9 +10,10 @@ internal static partial class GenerationSearchContractSmoke
         CREATE TABLE search_term(id INTEGER PRIMARY KEY,value TEXT NOT NULL UNIQUE);
         CREATE TABLE compact_value(
             id INTEGER PRIMARY KEY,asset_id INTEGER NOT NULL,ordinal INTEGER NOT NULL,
-            field INTEGER NOT NULL,role TEXT NOT NULL,term_id INTEGER NOT NULL);
+            field INTEGER NOT NULL,role TEXT NOT NULL,term_id INTEGER NOT NULL REFERENCES search_term(id) ON DELETE RESTRICT);
         CREATE INDEX compact_stage ON compact_value(asset_id,ordinal,field,role,term_id);
-        CREATE INDEX compact_exact ON compact_value(field,term_id,asset_id,ordinal,role);
+        -- Term-first serves both field equality and reference-existence checks.
+        CREATE INDEX compact_exact ON compact_value(term_id,field,asset_id,ordinal,role);
         """);
     private static void CopyCompactValues(SqliteConnection c,SqliteTransaction tx,string schema,long after,long through)
     {
@@ -29,7 +30,7 @@ internal static partial class GenerationSearchContractSmoke
     {
         string path=Path.Combine(root,"search-829-compact.sqlite");
         using var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,Pooling=false}.ToString());
-        c.Open();Execute(c,null,"PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=1000;");
+        c.Open();Execute(c,null,"PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=1000;");
         Execute(c,null,"ATTACH DATABASE $p0 AS original;",baselinePath);
         Execute(c,null,"""
             CREATE TABLE search_doc(

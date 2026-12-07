@@ -35,7 +35,7 @@ internal static partial class GenerationSearchContractSmoke
           cache_revision INTEGER NOT NULL);
         """);
     private static PublishOutcome PublishCurrent(SqliteConnection c,GenerationMetadataCacheEntry entry,
-        CancellationToken token,bool abortAfterDelete=false)
+        CancellationToken token,bool abortAfterDelete=false,bool compact=false,bool abortBeforeCommit=false)
     {
         token.ThrowIfCancellationRequested();
         var d=entry.Document;var s=d.Source;
@@ -53,18 +53,25 @@ internal static partial class GenerationSearchContractSmoke
         if(Convert.ToInt32(guard.ExecuteScalar(),CultureInfo.InvariantCulture)!=1)return PublishOutcome.Rejected;
         guard.CommandText="SELECT EXISTS(SELECT 1 FROM search_stamp WHERE asset_id=$id AND library_id=$library AND source_revision=$rev AND source_size=$size AND source_modified=$mtime AND source_identity=$identity AND contract_version=$contract AND parser_version=$parser AND cache_revision=$cache)";
         if(Convert.ToInt32(guard.ExecuteScalar(),CultureInfo.InvariantCulture)==1)return PublishOutcome.Unchanged;
-        Execute(c,tx,"DELETE FROM search_value WHERE asset_id=$p0; DELETE FROM search_stage WHERE asset_id=$p0; DELETE FROM search_doc WHERE asset_id=$p0; DELETE FROM search_stamp WHERE asset_id=$p0;",s.AssetId);
+        Execute(c,tx,"DELETE FROM "+(compact?"compact_value":"search_value")+" WHERE asset_id=$p0; DELETE FROM search_stage WHERE asset_id=$p0; DELETE FROM search_doc WHERE asset_id=$p0; DELETE FROM search_stamp WHERE asset_id=$p0;",s.AssetId);
         if(abortAfterDelete)throw new OperationCanceledException("synthetic interrupt after delete");
         token.ThrowIfCancellationRequested();
-        InsertProjection(c,tx,d);
+        InsertProjection(c,tx,d,compact);
         Execute(c,tx,"INSERT INTO search_stamp VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8)",
             s.AssetId,s.LibraryId,s.Revision,s.Size,s.ModifiedUtcTicks,s.Identity,d.ContractVersion,d.ParserVersion,entry.CacheRevision);
+        if(abortBeforeCommit)throw new OperationCanceledException("synthetic interrupt before publication commit");
         token.ThrowIfCancellationRequested();tx.Commit();
         return PublishOutcome.Published;
     }
     internal static async Task CheckProjectionLifecycleAsync(string root,CancellationToken token)
     {
-        string dir=Path.Combine(root,"search-lifecycle-829");Directory.CreateDirectory(dir);
+        await CheckProjectionLifecycleArmAsync(root,false,token);
+        await CheckProjectionLifecycleArmAsync(root,true,token);
+    }
+
+    private static async Task CheckProjectionLifecycleArmAsync(string root,bool compact,CancellationToken token)
+    {
+        string dir=Path.Combine(root,compact?"search-lifecycle-829-compact":"search-lifecycle-829");Directory.CreateDirectory(dir);
         string path=Path.Combine(dir,"catalog.db"), images=Path.Combine(dir,"images"), other=Path.Combine(dir,"other");
         Directory.CreateDirectory(images);Directory.CreateDirectory(other);
         var db=new LibraryDatabase(path);await db.InitializeAsync(token);
@@ -72,7 +79,12 @@ internal static partial class GenerationSearchContractSmoke
         var library=await repo.RegisterLibraryAsync("Search lifecycle",images,token);
         var foreign=await repo.RegisterLibraryAsync("Foreign",other,token);
         using var c=await db.OpenConnectionAsync(token);
-        CreateProjection(c);CreateStamp(c);BuildTrigram(c);
+        CreateProjection(c);CreateStamp(c);
+        Execute(c,null,"PRAGMA foreign_keys=ON;");
+        if(compact)CreateCompactValues(c);else BuildTrigram(c);
+        PublishOutcome Publish(GenerationMetadataCacheEntry entry,CancellationToken ct,
+            bool abortAfterDelete=false,bool abortBeforeCommit=false)=>
+            PublishCurrent(c,entry,ct,abortAfterDelete,compact,abortBeforeCommit);
         const string fast="win-fileid-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         const string conflict="win-fileid-v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         var modified=new DateTimeOffset(2026,12,1,0,0,0,TimeSpan.Zero);
@@ -93,9 +105,9 @@ internal static partial class GenerationSearchContractSmoke
         void Hits(long id,string value,params long[] expected)
         {
             var q=new Query([[new(Field.Positive,value,Match.Contains)]]);
-            foreach(var mode in Enum.GetValues<SearchPlan>())
+            foreach(var mode in compact?new[]{SearchPlan.Correlated,SearchPlan.ValueCandidates}:Enum.GetValues<SearchPlan>())
             {
-                using var cmd=BuildSearchCommand(c,q,plan:mode,currentLibrary:id);
+                using var cmd=BuildSearchCommand(c,q,plan:mode,currentLibrary:id,compact:compact);
                 using var reader=cmd.ExecuteReader();var actual=new List<long>();
                 while(reader.Read())actual.Add(reader.GetInt64(0));
                 Require(actual.SequenceEqual(expected),"current projection parity "+value+" "+mode);
@@ -105,33 +117,45 @@ internal static partial class GenerationSearchContractSmoke
         Require(await repo.StoreDiscoveredGenerationMetadataAsync(Doc(s,"old"),"old.png",token),"initial independent store");
         var first=await Read(s,"old.png");
         Hits(library.Id,"old"); // current cache without projection is pending, not a match
-        Require(PublishCurrent(c,first,token)==PublishOutcome.Published,"first projection");
-        Require(PublishCurrent(c,first,token)==PublishOutcome.Unchanged,"no-op publication");
+        Require(Publish(first,token)==PublishOutcome.Published,"first projection");
+        Require(Publish(first,token)==PublishOutcome.Unchanged,"no-op publication");
         Hits(library.Id,"old",s.AssetId);
         var f=await Add(foreign.Id,"foreign.png",128,modified);
         Require(await repo.StoreDiscoveredGenerationMetadataAsync(Doc(f,"old"),"foreign.png",token),"foreign store");
-        Require(PublishCurrent(c,await Read(f,"foreign.png"),token)==PublishOutcome.Published,"foreign projection");
+        Require(Publish(await Read(f,"foreign.png"),token)==PublishOutcome.Published,"foreign projection");
         Hits(library.Id,"old",s.AssetId);Hits(foreign.Id,"old",f.AssetId);
         Require(await repo.RefreshDiscoveredGenerationMetadataAsync(Doc(s,"new"),"old.png",first.CacheRevision,token),"same-source refresh");
         var second=await Read(s,"old.png");
         Require(second.CacheRevision==first.CacheRevision+1,"cache revision increment");
         Hits(library.Id,"old");Hits(library.Id,"new");
-        Require(PublishCurrent(c,first,token)==PublishOutcome.Rejected,"stale refresh publication");
-        try{PublishCurrent(c,second,token,abortAfterDelete:true);throw new InvalidOperationException("interrupt not observed");}
+        Require(Publish(first,token)==PublishOutcome.Rejected,"stale refresh publication");
+        try{Publish(second,token,abortAfterDelete:true);throw new InvalidOperationException("interrupt not observed");}
         catch(OperationCanceledException){checks++;}
         using(var verify=c.CreateCommand())
         {
-            verify.CommandText="SELECT count(*) FROM search_value WHERE asset_id=$id AND value='old'";
+            verify.CommandText=compact
+                ?"SELECT count(*) FROM compact_value v JOIN search_term t ON t.id=v.term_id WHERE v.asset_id=$id AND t.value='old'"
+                :"SELECT count(*) FROM search_value WHERE asset_id=$id AND value='old'";
             verify.Parameters.AddWithValue("$id",s.AssetId);
             Require(Convert.ToInt32(verify.ExecuteScalar(),CultureInfo.InvariantCulture)==1,"rollback retains prior physical rows");
         }
         Hits(library.Id,"old");Hits(library.Id,"new");
-        Require(PublishCurrent(c,second,token)==PublishOutcome.Published,"refresh projection");
+        if(compact)
+        {
+            try{Publish(second,token,abortBeforeCommit:true);throw new InvalidOperationException("commit interrupt not observed");}
+            catch(OperationCanceledException){checks++;}
+            using var verify=c.CreateCommand();
+            verify.CommandText="SELECT count(*) FROM search_term WHERE value='new'";
+            Require(Convert.ToInt32(verify.ExecuteScalar(),CultureInfo.InvariantCulture)==0,"uncommitted term rolled back");
+        }
+        Require(Publish(second,token)==PublishOutcome.Published,"refresh projection");
         Hits(library.Id,"new",s.AssetId);Hits(library.Id,"old");
         using(var verify=c.CreateCommand())
         {
             // Inspect raw postings, without the exact verifier masking stale tokens.
-            verify.CommandText="SELECT count(*) FROM search_text WHERE search_text MATCH 'old'";
+            verify.CommandText=compact
+                ?"SELECT count(*) FROM compact_value v JOIN search_term t ON t.id=v.term_id WHERE t.value='old'"
+                :"SELECT count(*) FROM search_text WHERE search_text MATCH 'old'";
             Require(Convert.ToInt32(verify.ExecuteScalar(),CultureInfo.InvariantCulture)==1,
                 "only foreign old posting remains");
         }
@@ -146,25 +170,25 @@ internal static partial class GenerationSearchContractSmoke
         Require(await repo.UpdateTechnicalMetadataAsync(library.Id,s.AssetId,s.Revision,s.Size,s.ModifiedUtcTicks,
             new AssetTechnicalMetadata(8,8,8,8,false,"png",conflict),token),"identity conflict");
         Hits(library.Id,"new");
-        Require(PublishCurrent(c,second,token)==PublishOutcome.Rejected,"conflicting identity");
+        Require(Publish(second,token)==PublishOutcome.Rejected,"conflicting identity");
         var newer=await Add(library.Id,"renamed.png",129,modified.AddSeconds(1));
         Require(newer.AssetId==s.AssetId&&newer.Revision>s.Revision,"source revision");
         Hits(library.Id,"new");
         Require(await repo.StoreDiscoveredGenerationMetadataAsync(Doc(newer,"latest"),"renamed.png",token),"new source store");
         var third=await Read(newer,"renamed.png");
-        Require(PublishCurrent(c,third,token)==PublishOutcome.Published,"new revision projection");
+        Require(Publish(third,token)==PublishOutcome.Published,"new revision projection");
         Hits(library.Id,"latest",s.AssetId);Hits(library.Id,"new");
         Execute(c,null,"UPDATE asset_generation_metadata SET parser_version=parser_version+1 WHERE asset_id=$p0",s.AssetId);
         Hits(library.Id,"latest");
-        Require(PublishCurrent(c,third,token)==PublishOutcome.Rejected,"future parser");
+        Require(Publish(third,token)==PublishOutcome.Rejected,"future parser");
         Require(await repo.RemoveAssetAsync(library.Id,"renamed.png",token),"delete");
         Hits(library.Id,"latest");Hits(foreign.Id,"old",f.AssetId);
-        Require(PublishCurrent(c,third,token)==PublishOutcome.Rejected,"deleted asset");
+        Require(Publish(third,token)==PublishOutcome.Rejected,"deleted asset");
         // Bounded orphan cleanup is a separate transaction from source deletion.
         // Never delete disabled/temporarily stale rows just because they are hidden.
         using(var tx=c.BeginTransaction())
         {
-            Execute(c,tx,"DELETE FROM search_value WHERE asset_id IN (SELECT p.asset_id FROM search_stamp p WHERE NOT EXISTS(SELECT 1 FROM assets a WHERE a.id=p.asset_id) ORDER BY p.asset_id LIMIT 128);");
+            Execute(c,tx,"DELETE FROM "+(compact?"compact_value":"search_value")+" WHERE asset_id IN (SELECT p.asset_id FROM search_stamp p WHERE NOT EXISTS(SELECT 1 FROM assets a WHERE a.id=p.asset_id) ORDER BY p.asset_id LIMIT 128);");
             Execute(c,tx,"DELETE FROM search_stage WHERE asset_id IN (SELECT p.asset_id FROM search_stamp p WHERE NOT EXISTS(SELECT 1 FROM assets a WHERE a.id=p.asset_id) ORDER BY p.asset_id LIMIT 128);");
             Execute(c,tx,"DELETE FROM search_doc WHERE asset_id IN (SELECT p.asset_id FROM search_stamp p WHERE NOT EXISTS(SELECT 1 FROM assets a WHERE a.id=p.asset_id) ORDER BY p.asset_id LIMIT 128);");
             Execute(c,tx,"DELETE FROM search_stamp WHERE asset_id IN (SELECT p.asset_id FROM search_stamp p WHERE NOT EXISTS(SELECT 1 FROM assets a WHERE a.id=p.asset_id) ORDER BY p.asset_id LIMIT 128);");
@@ -172,10 +196,20 @@ internal static partial class GenerationSearchContractSmoke
         }
         using(var verify=c.CreateCommand())
         {
-            verify.CommandText="SELECT count(*) FROM search_text WHERE search_text MATCH 'latest'";
+            verify.CommandText=compact
+                ?"SELECT count(*) FROM compact_value v JOIN search_term t ON t.id=v.term_id WHERE t.value='latest'"
+                :"SELECT count(*) FROM search_text WHERE search_text MATCH 'latest'";
             Require(Convert.ToInt32(verify.ExecuteScalar(),CultureInfo.InvariantCulture)==0,"orphan postings removed");
         }
         Hits(foreign.Id,"old",f.AssetId);
-        Console.WriteLine("[metadata-829-lifecycle] PASS "+checks+" checks; actual catalog envelope/refresh/revision/rollback/rename/disable/conflict/future/delete/scope; synthetic stamps");
+        if(compact)
+        {
+            CheckCompactCollection(c,token);
+            Hits(foreign.Id,"old",f.AssetId);
+            using var verify=c.CreateCommand();
+            verify.CommandText="SELECT count(*) FROM search_term";
+            Require(Convert.ToInt32(verify.ExecuteScalar(),CultureInfo.InvariantCulture)==2,"shared old and seed terms retained only");
+        }
+        Console.WriteLine("[metadata-829-lifecycle] PASS "+checks+" checks; layout="+(compact?"dictionary":"inline")+"; actual catalog envelope/refresh/revision/rollback/rename/disable/conflict/future/delete/scope; synthetic stamps");
     }
 }

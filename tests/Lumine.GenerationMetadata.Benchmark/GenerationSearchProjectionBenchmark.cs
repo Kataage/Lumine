@@ -35,7 +35,7 @@ internal static partial class GenerationSearchContractSmoke
             CREATE INDEX search_value_exact ON search_value(field,value,asset_id,ordinal,role);
             """);
     }
-    private static void InsertProjection(SqliteConnection c,SqliteTransaction tx,MetadataDocument d)
+    private static void InsertProjection(SqliteConnection c,SqliteTransaction tx,MetadataDocument d,bool compact=false)
     {
         bool version=d.ContractVersion==GenerationMetadataVersions.ContractVersion&&
             d.ParserVersion==GenerationMetadataVersions.ParserVersion;
@@ -50,9 +50,19 @@ internal static partial class GenerationSearchContractSmoke
             bool complete=associated&&d.Status==MetadataStatus.Recognized&&d.Issues.Count==0&&s.Issues.Count==0;
             Execute(c,tx,"INSERT INTO search_stage VALUES($p0,$p1,$p2,$p3)",
                 d.Source.AssetId,i,associated?1:0,complete?1:0);
-            void Value(Field field,string role,string value)=>Execute(c,tx,
-                "INSERT INTO search_value(asset_id,ordinal,field,role,value) VALUES($p0,$p1,$p2,$p3,$p4)",
-                d.Source.AssetId,i,(int)field,role,Key(value));
+            void Value(Field field,string role,string value)
+            {
+                string key=Key(value);
+                if(compact)
+                {
+                    Execute(c,tx,"INSERT INTO search_term(value) VALUES($p0) ON CONFLICT(value) DO NOTHING;",key);
+                    Execute(c,tx,"INSERT INTO compact_value(asset_id,ordinal,field,role,term_id) SELECT $p0,$p1,$p2,$p3,id FROM search_term WHERE value=$p4;",
+                        d.Source.AssetId,i,(int)field,role,key);
+                }
+                else Execute(c,tx,
+                    "INSERT INTO search_value(asset_id,ordinal,field,role,value) VALUES($p0,$p1,$p2,$p3,$p4)",
+                    d.Source.AssetId,i,(int)field,role,key);
+            }
             foreach(var p in s.Prompts)
             {
                 if(p.CharacterIndex is not null)continue;
