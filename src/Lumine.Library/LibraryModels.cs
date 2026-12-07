@@ -165,7 +165,10 @@ public sealed record AssetQuery(
     string? StatusLabel = null,
     string? ColorLabel = null,
     AssetSortOrder SortOrder = AssetSortOrder.ModifiedNewest,
-    string? FolderPathPrefix = null);
+    string? FolderPathPrefix = null)
+{
+    public GenerationSearchQuery? Generation { get; init; }
+}
 
 public sealed record AssetQueryCursor(
     AssetSortOrder SortOrder,

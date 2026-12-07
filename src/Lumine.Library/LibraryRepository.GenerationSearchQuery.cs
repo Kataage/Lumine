@@ -1,0 +1,106 @@
+using System.Globalization;
+using System.Text;
+using Lumine.Core.GenerationMetadata;
+using Microsoft.Data.Sqlite;
+
+namespace Lumine.Library;
+
+public enum GenerationSearchMatch { Exact, Contains }
+public sealed record GenerationSearchTerm(GenerationSearchField Field,string Value,
+    GenerationSearchMatch Match=GenerationSearchMatch.Exact,string? Role=null,bool Exclude=false);
+
+// OR of AND groups. Empty alternatives are permitted only for explicit
+// family/status browsing of current projected documents. This is not a
+// statement about unindexed assets or execution of the recorded graph.
+public sealed record GenerationSearchQuery(IReadOnlyList<IReadOnlyList<GenerationSearchTerm>> Alternatives,
+    bool SameStage=true,bool IncludeUnassociated=false,MetadataFamily? Family=null,MetadataStatus? Status=null);
+
+public sealed partial class LibraryRepository
+{
+    private static void ValidateGenerationSearchQuery(GenerationSearchQuery q)
+    {
+        ArgumentNullException.ThrowIfNull(q.Alternatives);
+        if(q.Alternatives.Count>8||(q.Alternatives.Count==0&&q.Family is null&&q.Status is null)||
+            (q.Family is { } family&&!Enum.IsDefined(family))||(q.Status is { } status&&!Enum.IsDefined(status)))
+            throw new ArgumentException("Invalid generation search groups or filters.",nameof(q));
+        int terms=0;
+        foreach(var group in q.Alternatives)
+        {
+            if(group is null||group.Count==0||group.Count>16-terms)throw new ArgumentException("Generation search term budget.",nameof(q));
+            terms+=group.Count;
+            foreach(var t in group)
+            {
+                if(t is null||!Enum.IsDefined(t.Field)||!Enum.IsDefined(t.Match)||
+                    string.IsNullOrWhiteSpace(t.Value)||t.Value.Length>1024||t.Value.Contains('\0')||
+                    (t.Role is not null&&(string.IsNullOrWhiteSpace(t.Role)||t.Role.Length>128||t.Role.Contains('\0')||
+                        t.Field is not (GenerationSearchField.Model or GenerationSearchField.Lora))))
+                    throw new ArgumentException("Invalid generation search term.",nameof(q));
+                _=t.Value.Normalize(NormalizationForm.FormC);
+                if(t.Field==GenerationSearchField.Seed&&(t.Match!=GenerationSearchMatch.Exact||
+                    !ulong.TryParse(t.Value,NumberStyles.None,CultureInfo.InvariantCulture,out ulong seed)||
+                    seed.ToString(CultureInfo.InvariantCulture)!=t.Value))
+                    throw new ArgumentException("Seed must be canonical uint64 decimal.",nameof(q));
+            }
+        }
+    }
+
+    // One correlated current-envelope predicate, reused by ordinary page,
+    // count, ordered IDs and tracked indices. Never joins raw document BLOBs
+    // into the result. All literals are bound parameters, not FTS grammar.
+    // 0=false,1=unknown,2=true; only true matches. A nonmatching recorded
+    // field in a complete associated stage can be false; absent is unknown.
+    private static string BuildGenerationSearchPredicate(SqliteCommand cmd,GenerationSearchQuery q)
+    {
+        int n=0;
+        string Param(object value)
+        {
+            string key="$generation_"+(n++).ToString(CultureInfo.InvariantCulture);
+            cmd.Parameters.AddWithValue(key,value);
+            return key;
+        }
+        var conditions=new List<string>{
+            "p.asset_id=a.id",
+            "p.contract_version="+Param(GenerationMetadataVersions.ContractVersion),
+            "p.parser_version="+Param(GenerationMetadataVersions.ParserVersion),
+            "p.projection_version="+Param(GenerationSearchProjectionVersion),
+            GenerationSearchCurrentEnvelopeSql
+        };
+        if(q.Family is { } family)conditions.Add("p.family="+Param((int)family));
+        if(q.Status is { } status)conditions.Add("p.status="+Param((int)status));
+        if(q.Alternatives.Count>0)
+        {
+            string Reduce(string op,IEnumerable<string> args)
+            {
+                var a=args.ToArray();
+                return a.Length==1?a[0]:op+"("+string.Join(",",a)+")";
+            }
+            string stages="s.asset_id=p.asset_id"+(q.IncludeUnassociated?"":" AND s.associated=1");
+            string Across(string expression)=>"(SELECT COALESCE(MAX("+expression+"),1) FROM generation_search_stage s WHERE "+stages+")";
+            string Observe(GenerationSearchTerm t)
+            {
+                string where="v.asset_id=s.asset_id AND v.ordinal=s.ordinal AND v.field="+Param((int)t.Field);
+                if(t.Role is not null)where+=" AND v.role="+Param(t.Role);
+                string value=Param(t.Value.Normalize(NormalizationForm.FormC));
+                string match=t.Match==GenerationSearchMatch.Exact
+                    ?"v.term_id=(SELECT id FROM generation_search_term WHERE value="+value+")"
+                    :"EXISTS(SELECT 1 FROM generation_search_term t WHERE t.id=v.term_id AND instr(t.value,"+value+")>0)";
+                return "(CASE WHEN EXISTS(SELECT 1 FROM generation_search_value v WHERE "+where+" AND "+match+
+                    ") THEN 2 WHEN s.complete=1 AND EXISTS(SELECT 1 FROM generation_search_value v WHERE "+where+
+                    ") THEN 0 ELSE 1 END)";
+            }
+            string Apply(string expression,GenerationSearchTerm t)=>t.Exclude?"(2-"+expression+")":expression;
+            string truth=q.SameStage
+                ?Across(Reduce("MAX",q.Alternatives.Select(g=>Reduce("MIN",g.Select(t=>Apply(Observe(t),t))))))
+                :Reduce("MAX",q.Alternatives.Select(g=>Reduce("MIN",g.Select(t=>Apply(Across(Observe(t)),t)))));
+            conditions.Add("p.status IN ("+Param((int)MetadataStatus.Recognized)+","+Param((int)MetadataStatus.Partial)+")");
+            conditions.Add("("+truth+")=2");
+        }
+        return """
+            EXISTS(SELECT 1 FROM generation_search_document p
+              JOIN libraries l ON l.id=p.library_id
+              JOIN asset_generation_metadata g ON g.asset_id=p.asset_id
+              LEFT JOIN asset_technical_metadata t ON t.asset_id=p.asset_id AND t.source_revision=p.source_revision
+              WHERE
+            """+" "+string.Join(" AND ",conditions.Select(x=>"("+x+")"))+")";
+    }
+}

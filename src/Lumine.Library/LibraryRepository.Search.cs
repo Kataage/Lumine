@@ -1635,6 +1635,9 @@ public sealed partial class LibraryRepository
             }
         }
 
+        if (query.Generation is { } generation)
+            conditions.Add(BuildGenerationSearchPredicate(command,generation));
+
         return string.Join(
             Environment.NewLine + "AND ",
             conditions.Select(static condition => $"({condition})"));
@@ -1771,6 +1774,7 @@ public sealed partial class LibraryRepository
 
     private static void ValidateQuery(AssetQuery query)
     {
+        if(query.Generation is { } generation)ValidateGenerationSearchQuery(generation);
         if ((query.SearchText?.Length ?? 0) > MaxSearchTextLength)
         {
             throw new ArgumentException(

@@ -1,0 +1,118 @@
+using Lumine.Core.GenerationMetadata;
+using Lumine.Library;
+
+internal static class GenerationSearchQuerySmoke
+{
+    private static void Require(bool ok,string detail)
+    {
+        if(!ok)throw new InvalidOperationException("Generation search #831 query: "+detail);
+    }
+
+    internal static async Task RunAsync(string tempRoot)
+    {
+        string root=Path.Combine(tempRoot,"generation-query-831");
+        string images=Path.Combine(root,"images"),other=Path.Combine(root,"other");
+        Directory.CreateDirectory(images);Directory.CreateDirectory(other);
+        var db=new LibraryDatabase(Path.Combine(root,"catalog.db"));
+        await db.InitializeAsync();
+        var repo=new LibraryRepository(db);
+        var library=await repo.RegisterLibraryAsync("query",images);
+        var foreign=await repo.RegisterLibraryAsync("foreign",other);
+        var origin=new MetadataProvenance("png","parameters",33);
+        const string seed="18446744073709551615";
+        const string identity="win-fileid-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        var modified=new DateTimeOffset(2026,12,1,0,0,0,TimeSpan.Zero);
+        GenerationStage Stage(string id,string prompt,string? model=null,ProjectionScope scope=ProjectionScope.DeclaredFlat,
+            string? stageSeed=seed)=>new(id,scope,stageSeed,null,null,null,null,null,null,
+                [new("positive",prompt,origin),new("negative","blur",origin)],
+                model is null?[]:[new(model,"model",null,origin)],[],[]);
+        var ids=new long[11];
+        var docs=new MetadataDocument?[11];
+        var paths=new string[11];
+        for(int i=0;i<ids.Length;i++)
+        {
+            long lib=i==10?foreign.Id:library.Id;
+            string relative=(i%2==0?"pick_%/":"other/")+$"fixture-{i}.png";paths[i]=relative;
+            await repo.UpsertAssetsAsync(lib,[new AssetUpsert(relative,128+i,modified.AddSeconds(i%3))]);
+            var asset=await repo.GetAssetAsync(lib,relative)??throw new InvalidOperationException();
+            ids[i]=asset.Id;
+            await repo.SetUserMetadataAsync(lib,asset.Id,new(Rating:i%4==0?null:i%5,Favorite:i%2==0,
+                Notes:"fixture note",StatusLabel:i%2==0?"Ready":"Review",ColorLabel:"Blue",Tags:["共通"]));
+            if(i==8)continue; // No authoritative cache.
+            var stamp=new SourceStamp(lib,asset.Id,asset.SourceRevision,asset.FileSize,asset.ModifiedAtUtc.UtcDateTime.Ticks,identity);
+            GenerationStage[] stages=i switch
+            {
+                0=>[Stage("a","日本語 café","m")],
+                1=>[Stage("a","日本語 cafe\u0301","m")],
+                2=>[Stage("a","日本語","other"),Stage("b","other","m")],
+                3=>[Stage("a","other","m")],
+                4=>[Stage("a","日本語","m",ProjectionScope.Unassociated)],
+                5=>[Stage("a","other",null)],
+                6=>[],
+                _=>[Stage("a","日本語","m")]
+            };
+            var status=i==6?MetadataStatus.Missing:i==5?MetadataStatus.Partial:MetadataStatus.Recognized;
+            var doc=new MetadataDocument(1,1,stamp,"png",i==6?MetadataFamily.Unknown:MetadataFamily.A1111Compatible,status,
+                [],[],stages,[],[],null,null);
+            docs[i]=doc;
+            Require(await repo.StoreDiscoveredGenerationMetadataAsync(doc,relative),"store "+i);
+            if(i!=9)Require(await repo.PublishGenerationSearchAsync(stamp,relative)==GenerationSearchPublishOutcome.Published,"publish "+i);
+        }
+        // Cache refresh invalidates prior projection without requiring synchronous deletion.
+        Require(await repo.RefreshDiscoveredGenerationMetadataAsync(docs[7]! with {Stages=[Stage("a","changed","m")]},paths[7],1),"refresh stale");
+        GenerationSearchTerm jp=new(GenerationSearchField.Positive,"日本",GenerationSearchMatch.Contains);
+        GenerationSearchTerm model=new(GenerationSearchField.Model,"m",Role:"model");
+        GenerationSearchQuery Q(params GenerationSearchTerm[] ts)=>new([ts]);
+        async Task Hits(GenerationSearchQuery generation,params int[] expected)
+        {
+            var q=new AssetQuery(SortOrder:AssetSortOrder.ModifiedOldest){Generation=generation};
+            var actual=await repo.GetOrderedAssetIdsAsync(library.Id,q);
+            Require(actual.Order().SequenceEqual(expected.Select(i=>ids[i]).Order()),"typed matches");
+            Require(await repo.CountAssetsAsync(library.Id,q)==expected.Length,"typed count");
+        }
+        await Hits(Q(jp,model),0,1);
+        await Hits(Q(jp,model) with {SameStage=false},0,1,2);
+        await Hits(Q(jp,model) with {IncludeUnassociated=true},0,1,4);
+        await Hits(Q(new GenerationSearchTerm(GenerationSearchField.Positive,"日本語 cafe\u0301")),0,1);
+        // Missing recorded model and partial nonmatch stay unknown under NOT.
+        await Hits(Q(model with {Exclude=true}),2);
+        await Hits(new GenerationSearchQuery([[jp],[model]]),0,1,2,3);
+        await Hits(new GenerationSearchQuery([],Status:MetadataStatus.Missing),6);
+        await Hits(new GenerationSearchQuery([],Status:MetadataStatus.Recognized),0,1,2,3,4);
+        await Hits(Q(new GenerationSearchTerm(GenerationSearchField.Seed,seed)),0,1,2,3,5);
+        // Reuse all ordinary filters/sorts/cursors rather than implementing a
+        // parallel catalog API. Compare against independently known membership.
+        var matching=new HashSet<long>{ids[0],ids[1],ids[2]};
+        var combined=Q(jp);
+        int checks=0;
+        foreach(var sort in Enum.GetValues<AssetSortOrder>())
+        foreach(var filter in new AssetQuery[]{
+            new(SortOrder:sort),new(SearchText:"fixture",SortOrder:sort),
+            new(SearchText:"共通",RequiredTags:["共通"],SortOrder:sort),
+            new(Favorite:true,FolderPathPrefix:"pick_%",SortOrder:sort),
+            new(MinRating:1,MaxRating:4,StatusLabel:"Review",ColorLabel:"blue",SortOrder:sort)})
+        {
+            var expected=(await repo.GetOrderedAssetIdsAsync(library.Id,filter)).Where(matching.Contains).ToArray();
+            var q=filter with {Generation=combined};
+            Require((await repo.GetOrderedAssetIdsAsync(library.Id,q)).SequenceEqual(expected),"ordered parity");
+            Require(await repo.CountAssetsAsync(library.Id,q)==expected.Length,"combined count");
+            var read=new List<long>();AssetQueryCursor? cursor=null;
+            do
+            {
+                var page=await repo.GetAssetPageAsync(library.Id,q,1,cursor);
+                read.AddRange(page.Items.Select(x=>x.Id));cursor=page.NextCursor;
+                Require(read.Count<=expected.Length,"cursor bounded");
+            }while(cursor is not null);
+            Require(read.SequenceEqual(expected),"keyset parity");
+            var indices=await repo.GetAssetIndicesAsync(library.Id,q,ids);
+            Require(indices.Count==expected.Length&&expected.Select((id,i)=>indices.TryGetValue(id,out long rank)&&rank==i).All(x=>x),"tracked rank parity");
+            checks++;
+        }
+        foreach(var invalid in new[]{Q(new GenerationSearchTerm(GenerationSearchField.Seed,"018")),Q(new GenerationSearchTerm(GenerationSearchField.Positive,"x",Role:"model")),new GenerationSearchQuery([])})
+        {
+            try{await repo.CountAssetsAsync(library.Id,new AssetQuery{Generation=invalid});throw new InvalidOperationException("invalid query accepted");}
+            catch(ArgumentException){}
+        }
+        Console.WriteLine($"[metadata-831-query] PASS typed membership/status/unknown/refresh, {checks} combined order/count/keyset/rank cases");
+    }
+}
