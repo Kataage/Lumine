@@ -127,10 +127,15 @@ internal static partial class GenerationSearchContractSmoke
         Validate(q);
         if(compact&&plan==SearchPlan.TrigramCandidates)throw new ArgumentException("Compact candidate has no trigram index.");
         string valueTable=compact?"compact_value":"search_value";
-        string MatchValue(Term t,string parameter)=>compact
+        // A broad first-page query must not materialize every matching
+        // dictionary ID before testing the first observation. Verify a literal
+        // by its term PK; only candidate enumeration scans distinct strings.
+        string MatchValue(Term t,string parameter,bool anchor=false)=>compact
             ?(t.Match==Match.Exact
                 ?"v.term_id=(SELECT id FROM search_term WHERE value="+parameter+")"
-                :"v.term_id IN (SELECT id FROM search_term WHERE instr(value,"+parameter+")>0)")
+                :anchor
+                    ?"v.term_id IN (SELECT id FROM search_term WHERE instr(value,"+parameter+")>0)"
+                    :"EXISTS(SELECT 1 FROM search_term t WHERE t.id=v.term_id AND instr(t.value,"+parameter+")>0)")
             :(t.Match==Match.Exact?"v.value="+parameter:"instr(v.value,"+parameter+")>0");
         if(afterId<0||throughId<afterId||(pageSize is not null&&(pageSize.Value<1||pageSize.Value>128)))
             throw new ArgumentOutOfRangeException(nameof(pageSize));
@@ -197,7 +202,7 @@ internal static partial class GenerationSearchContractSmoke
                     string role=t.Role is null?"":" AND v.role="+Param(t.Role);
                     string condition="v.field="+field+role+candidateRange;
                     if(compact||t.Match==Match.Exact)
-                        selects.Add("SELECT v.asset_id FROM "+valueTable+" v WHERE "+condition+" AND "+MatchValue(t,value));
+                        selects.Add("SELECT v.asset_id FROM "+valueTable+" v WHERE "+condition+" AND "+MatchValue(t,value,anchor:true));
                     else if(plan==SearchPlan.TrigramCandidates&&AtLeastThreeRunes(key))
                     {
                         // FTS query is a quoted literal phrase, never user grammar.
