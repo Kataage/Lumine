@@ -95,6 +95,9 @@ public sealed class MainWindow : Window
     private BrowsePreferences _browsePreferences;
     private BrowseFilterState _browseFilterState;
     private BrowseWorkspaceControls? _browseControls;
+    private Window? _savedSearchDialog;
+    private CancellationTokenSource? _savedSearchCancellation;
+    private Task _savedSearchOperation = Task.CompletedTask;
     private LibraryBrowseFacets _browseFacets =
         new(
             Array.Empty<string>(),
@@ -3716,7 +3719,8 @@ public sealed class MainWindow : Window
                 state.SortOrder,
             FolderPathPrefix:
                 state.FolderPath);
-        return state.Generation?.ApplyTo(ordinary) ?? ordinary;
+        var query = state.Generation?.ApplyTo(ordinary) ?? ordinary;
+        return query with { SavedSearch = state.SavedSearch };
     }
 
     private CoreViewerShell CreateCoreViewerShell(
@@ -3882,13 +3886,112 @@ public sealed class MainWindow : Window
                 _tags,
                 _browseFacets,
                 OnBrowseFiltersChangedAsync,
-                OnBrowsePreferencesChangedAsync);
+                OnBrowsePreferencesChangedAsync,
+                OpenSavedSearchManagerAsync);
         _browseControls.UpdateWorkspaceContext(
             _runtime?.Library.Name ?? "ライブラリ",
             _browseFilterState.FolderPath);
         _browseHost.Content =
             _browseControls;
         _browseHost.IsVisible = true;
+    }
+
+    private Task OpenSavedSearchManagerAsync()
+    {
+        var runtime = _runtime;
+        var controls = _browseControls;
+        if (_closeStarted || runtime is null || controls is null ||
+            ReferenceEquals(runtime, _browseRetiringRuntime) || !_savedSearchOperation.IsCompleted)
+            return Task.CompletedTask;
+        _savedSearchOperation = OpenSavedSearchManagerOwnedAsync(runtime, controls);
+        return _savedSearchOperation;
+    }
+
+    private async Task OpenSavedSearchManagerOwnedAsync(CoreViewerRuntime runtime, BrowseWorkspaceControls controls)
+    {
+        using var cancellation = new CancellationTokenSource();
+        _savedSearchCancellation = cancellation;
+        var token = cancellation.Token;
+        bool Current() => !token.IsCancellationRequested && !_closeStarted &&
+            ReferenceEquals(_runtime, runtime) && !ReferenceEquals(_browseRetiringRuntime, runtime) &&
+            ReferenceEquals(_browseControls, controls);
+        var repository = runtime.CreateSavedSearchRepository();
+        long libraryId = runtime.Library.Id;
+        // The current Browse condition is a snapshot, not the modal draft.
+        // Never save a nested scope or silently flatten manual exceptions.
+        var state = controls.State;
+        var basis = BuildBrowseQuery() ?? new AssetQuery();
+        try
+        {
+            var items = await Task.Run(() => repository.ListSavedSearchesAsync(libraryId, token), token);
+            if (!Current()) return;
+            var dialog = SavedSearchManagerDialog.Create(this, items, state);
+            _savedSearchDialog = dialog;
+            SavedSearchManagerChoice? choice;
+            try
+            {
+                choice = await ProductDialogs.ShowWithFocusReturnAsync<SavedSearchManagerChoice?>(this, dialog);
+            }
+            finally
+            {
+                _savedSearchDialog = null;
+            }
+            if (!Current() || choice is null) return;
+
+            long id;
+            if (choice.CreateName is { } name)
+            {
+                if (state.SavedSearch is not null || basis.SavedSearch is not null)
+                    return;
+                var created = await Task.Run(() => repository.CreateSavedSearchAsync(libraryId, name, basis, token), token);
+                if (!Current()) return;
+                if (created.Status != SavedSearchWriteStatus.Applied || created.Id is not long createdId)
+                {
+                    _status.Foreground = LumineDesign.Warning;
+                    _status.Text = created.Status == SavedSearchWriteStatus.NameConflict
+                        ? "同じ名前のスマートフォルダーが存在します。"
+                        : "スマートフォルダーを保存できませんでした。件数やライブラリを確認してください。";
+                    return;
+                }
+                id = createdId;
+            }
+            else if (choice.OpenId is long existingId)
+                id = existingId;
+            else return;
+
+            var scope = await Task.Run(() => repository.OpenSavedSearchScopeAsync(libraryId, id, token), token);
+            if (!Current()) return;
+            if (scope is null)
+            {
+                _status.Foreground = LumineDesign.Warning;
+                _status.Text = "スマートフォルダーが削除されたか、利用できません。";
+                return;
+            }
+            await controls.OpenSavedSearchScopeAsync(scope);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            if (Current())
+            {
+                _host?.Log.Write("browse", $"Saved search manager failed: {exception.Message}");
+                _status.Foreground = LumineDesign.Warning;
+                _status.Text = "スマートフォルダーを開けませんでした。保存条件や名前を確認してください。";
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_savedSearchCancellation, cancellation))
+                _savedSearchCancellation = null;
+        }
+    }
+
+    private void CancelSavedSearchManager()
+    {
+        _savedSearchCancellation?.Cancel();
+        _savedSearchDialog?.Close();
     }
 
     private void UpdateStatusSurfaceVisibility()
@@ -4766,6 +4869,7 @@ public sealed class MainWindow : Window
         }
 
         _closeStarted = true;
+        CancelSavedSearchManager();
         _openFolder.IsEnabled = false;
         _diagnostics.IsEnabled = false;
         _status.Text = "Lumine を終了しています…";
@@ -5224,6 +5328,7 @@ public sealed class MainWindow : Window
         // finish a rescan and attempt a refresh while this runtime retires.
         _browseRetiringRuntime = _runtime;
         _browseQueries.Cancel();
+        CancelSavedSearchManager();
         // The manual sync query has its own SQLite mutation gate and is not
         // joined by WindowsLibrarySyncSession.DisposeAsync. Cancel and join
         // before the old runtime can be detached on library switch, disable
@@ -5260,6 +5365,10 @@ public sealed class MainWindow : Window
             // the retired runtime and its database handles.
             _host?.Log.Write("browse", $"Browse query drain failed: {exception.Message}");
         }
+        // Manager reads/writes use independent connections but are scoped to
+        // this runtime. Join after the query queue to avoid abandoning an
+        // applied selection or an in-flight SQLite commit on library switch.
+        await _savedSearchOperation;
         var shell = _shell;
         var runtime = _runtime;
 
