@@ -20,3 +20,6 @@
 
 ## 3. Stage1 実装と未確認
 `LibraryRepository.SavedSearchContract.cs` は既存ValidateQueryを再使用するimmutable snapshot境界。ordinaryや生成条件を別の検索実装に置換しない。 `SavedSearchContractSmoke` は全フィールド/uint64/NOT/scope/coverage/リスト変更の隔離/不正入力をテスト。schema/persistence/UIはまだ未実装、テストはCIで確認する。物理環境での承認や競合優位性は未確認。
+
+## 4. Stage 2a — 版付き保存形式の実装
+Stage1 Core48029009672 SUCCESS; #833 postmerge Core48026995294 SUCCESS. 採用: explicit little-endian binary v1 (32-bit version and lengths, strict UTF-8, strict 0/1 flags, nullable markers, bounded lists, canonical field order, exact EOF). 最大256KiB、各文字列・group/term/tag件数は契約上限内、未知version・不正UTF-8・truncation・trailing bytes・巨大長を拒否、既存snapshot validationを再使用。JSON source generationもAOT対応可能だが、v1では既定値による欠落フィールドの黙認や未知フィールド処理を別設計にする必要があるため、固定の小さな型付き契約に対して明示codecを選択。一般的な性能優位の主張はしない。SQLはBLOB parameterを使用、条件をSQLとして保存しない。SQLite隔離fixtureで実接続/reopen/byte exactを検証するテストを追加。全sort/coverage/全フィールド/Unicode/uint64/NOT/scopeと全切断位置を検証。製品migration・CRUD・例外・UndoはStage2b以降。過去v8/v10/v12 migration fixtureのdowngradeやfuture schema fixtureに固定versionがあるため、v14追加時に一緒に修正する。現時点で製品schemaはv13のまま、UI変更なし。CI未確認。
