@@ -2873,7 +2873,6 @@ public sealed class MainWindow : Window
         _browseControls?.DisposeTransientWork();
         await DisposeCurrentRuntimeAsync();
 
-        _browseControls?.DisposeTransientWork();
         _browseControls = null;
         _browseHost.Content = null;
         _browseHost.IsVisible = false;
@@ -5243,7 +5242,16 @@ public sealed class MainWindow : Window
                 $"Manual rescan drain completed with error: {exception.Message}");
         }
 
-        await _browseQueries.DrainAsync();
+        try
+        {
+            await _browseQueries.DrainAsync();
+        }
+        catch (Exception exception)
+        {
+            // A faulted query has already ended. Log it but still dispose
+            // the retired runtime and its database handles.
+            _host?.Log.Write("browse", $"Browse query drain failed: {exception.Message}");
+        }
         var shell = _shell;
         var runtime = _runtime;
 

@@ -157,7 +157,7 @@ internal sealed record GenerationSearchSelection(
     GenerationSearchCoverage? Coverage)
 {
     internal const string IndexedOnlyGuidance =
-        "現在の索引に基づく結果です。解析待ち・索引作成待ちの画像は含まれません。索引状態で確認するか、後から検索を適用し直してください。";
+        "現在の索引に基づく結果です。解析待ち・索引作成待ちの画像は含まれません。索引状態で確認するか、フィルター内の「生成検索結果を更新」を使用してください。";
 
     internal bool IsActive => Query is not null || Coverage.HasValue;
 

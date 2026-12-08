@@ -182,6 +182,7 @@ internal sealed class BrowseWorkspaceControls : UserControl
     private readonly CheckBox _favorite;
     private readonly ComboBox _color;
     private readonly Button _filterButton;
+    private readonly Button _generationRefreshButton;
     private readonly TextBlock _filterButtonLabel;
     private readonly Flyout _filterFlyout;
     private readonly StackPanel _filterPanel;
@@ -456,6 +457,14 @@ internal sealed class BrowseWorkspaceControls : UserControl
         AutomationProperties.SetName(generationButton, "生成メタデータ検索を開く");
         generationButton.Click += async (_, _) => await EditGenerationSearchAsync();
         _filterPanel.Children.Add(generationButton);
+        _generationRefreshButton = LumineDesign.ConfigureSecondaryButton(new Button
+        {
+            Content = "生成検索結果を更新",
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        });
+        AutomationProperties.SetName(_generationRefreshButton, "生成検索結果を更新");
+        _generationRefreshButton.Click += async (_, _) => await RefreshGenerationResultsAsync();
+        _filterPanel.Children.Add(_generationRefreshButton);
 
         _filterFlyout =
             new Flyout
@@ -1450,6 +1459,15 @@ internal sealed class BrowseWorkspaceControls : UserControl
             });
     }
 
+    private async Task RefreshGenerationResultsAsync()
+    {
+        if (_transientDisposed || State.Generation?.IsActive != true) return;
+        _filterFlyout.Hide();
+        // Explicit refresh bypasses equivalent-state suppression. No
+        // automatic polling/count/rank on index publication or edits.
+        await _filtersChanged(State);
+    }
+
     private async Task EditGenerationSearchAsync()
     {
         if (_transientDisposed || _generationDialog is not null
@@ -1471,6 +1489,7 @@ internal sealed class BrowseWorkspaceControls : UserControl
 
     public void DisposeTransientWork()
     {
+        if (_transientDisposed) return;
         _transientDisposed = true;
         _generationDialog?.Close();
         _searchDebounce?.Cancel();
@@ -1912,6 +1931,7 @@ internal sealed class BrowseWorkspaceControls : UserControl
                     State.ColorLabel)
                 ? 1
                 : 0);
+        _generationRefreshButton.IsVisible = State.Generation?.IsActive == true;
         flyoutFilterCount += State.Generation?.IsActive == true ? 1 : 0;
         _filterButtonLabel.Text =
             flyoutFilterCount == 0
