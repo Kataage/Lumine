@@ -202,6 +202,7 @@ try
     await GenerationMetadataDiscoverySmoke.RunAsync(tempRoot);
     await GenerationSearchMigrationSmoke.RunAsync(tempRoot);
     await GenerationSearchQuerySmoke.RunAsync(tempRoot);
+    SavedSearchContractSmoke.Run();
 
     // An unsuccessful factory open must not transfer a partially owned
     // SQLite connection. A directory cannot be opened as a database file.
