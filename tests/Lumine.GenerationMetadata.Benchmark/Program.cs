@@ -382,6 +382,16 @@ internal static class Fixtures
         return result;
     }
 
+    internal static byte[] WithProductMetadata(byte[] empty,params (string Key,string Text)[] entries)
+    {
+        using var output=new MemoryStream();
+        output.Write(empty.AsSpan(0,empty.Length-12));
+        foreach(var entry in entries)
+            WriteChunk(output,"iTXt"u8,Encoding.UTF8.GetBytes(entry.Key+"\0\0\0\0\0"+entry.Text));
+        output.Write(empty.AsSpan(empty.Length-12));
+        return output.ToArray();
+    }
+
     internal static Fixture CreateUniqueProductFixture(byte[] empty,int index)
     {
         byte[] random=new byte[384];new Random(83100+index).NextBytes(random);

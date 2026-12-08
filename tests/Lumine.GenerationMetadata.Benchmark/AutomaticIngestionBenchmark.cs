@@ -176,6 +176,7 @@ internal static class AutomaticIngestionBenchmark
             // original discovery, readback, no-op and pressure regression.
             if(productOnly)
             {
+                await GenerationSearchContractSmoke.CheckProductParserFixturesAsync(root,token);
                 await GenerationSearchContractSmoke.CompareProductAsync(repo,db,process,dbPath,library.Id,count,Relative,token);
                 Console.WriteLine("[metadata-831-product-suite] PASS count="+count);
                 return;
