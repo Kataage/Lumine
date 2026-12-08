@@ -9,7 +9,7 @@ public sealed partial class LibraryRepository
     // list of members. A stale/foreign/deleted scope fails closed in the same
     // SQL snapshot as the asset read.
     private static string BuildSavedSearchMembershipPredicate(SqliteCommand command,
-        long libraryId, SavedSearchScope scope)
+        long libraryId, SavedSearchScope scope, bool separateOverrides)
     {
         if (scope.Summary.LibraryId != libraryId) return "0=1";
 
@@ -32,6 +32,22 @@ public sealed partial class LibraryRepository
 
         command.Parameters.AddWithValue("$saved_scope_id", scope.Summary.Id);
         command.Parameters.AddWithValue("$saved_scope_revision", scope.Summary.Revision);
+        // Diagnostic alternative only. The public production path always
+        // uses the default CASE until same-runner evidence selects a route.
+        if (separateOverrides)
+            return """
+                EXISTS(SELECT 1 FROM saved_search ss
+                    WHERE ss.id=$saved_scope_id AND ss.library_id=$library_id
+                      AND ss.revision=$saved_scope_revision AND ss.deleted=0)
+                AND NOT EXISTS(SELECT 1 FROM saved_search_override o
+                    WHERE o.saved_search_id=$saved_scope_id AND o.asset_id=a.id
+                      AND o.source_revision=a.source_revision AND o.disposition=2)
+                AND (EXISTS(SELECT 1 FROM saved_search_override o
+                    WHERE o.saved_search_id=$saved_scope_id AND o.asset_id=a.id
+                      AND o.source_revision=a.source_revision AND o.disposition=1)
+                OR (
+                """ + " " + basis + "))";
+
         // Disposition 0 = automatic, 1 = include, 2 = exclude. Single
         // primary-key lookup for this asset, and old source revisions are
         // ignored. CASE short-circuits the basis for explicit overrides.

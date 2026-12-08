@@ -149,6 +149,8 @@ internal static partial class GenerationSearchContractSmoke
         }
         await CompareProductRoutesAsync(db,repo,libraryId,cases.Select(x=>(x.Name,Product(x.Q))).ToArray(),
             expected,token);
+        await CompareSavedSearchesAsync(db,repo,process,dbPath,libraryId,count,
+            cases.Select(x=>(x.Name,Product(x.Q))).ToArray(),expected,token);
         // A scheduled cancellation may win before SQLite starts or while
         // it is stepping. Record outcomes, not a timing-sensitive pass gate.
         var cancelQuery=new AssetQuery{Generation=Product(cases[3].Q)};

@@ -1405,11 +1405,13 @@ public sealed partial class LibraryRepository
         long libraryId,
         AssetQuery query,
         AssetQueryCursor? cursor,
-        IReadOnlyList<GenerationSearchTerm>? generationAnchors = null)
+        IReadOnlyList<GenerationSearchTerm>? generationAnchors = null,
+        bool separateSavedSearchOverrides = false)
     {
         var ordinary = BuildOrdinaryQueryPredicate(command, libraryId, query, cursor, generationAnchors);
         if (query.SavedSearch is not { } scope) return ordinary;
-        return "(" + ordinary + ") AND (" + BuildSavedSearchMembershipPredicate(command, libraryId, scope) + ")";
+        return "(" + ordinary + ") AND (" + BuildSavedSearchMembershipPredicate(command, libraryId, scope,
+            separateSavedSearchOverrides) + ")";
     }
 
     private static string BuildOrdinaryQueryPredicate(

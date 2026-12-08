@@ -156,6 +156,7 @@ jobs:
           & $exe '${{ matrix.count }}' 'product' 2>&1 | Tee-Object -FilePath (Join-Path $out 'benchmark.log')
           if ($LASTEXITCODE -ne 0) { throw "Product projection benchmark failed ($LASTEXITCODE)" }
           if (-not (Select-String -Path (Join-Path $out 'benchmark.log') -SimpleMatch "[metadata-831-product-suite] PASS count=${{ matrix.count }}" -Quiet)) { throw "Missing product suite completion evidence" }
+          if (-not (Select-String -Path (Join-Path $out 'benchmark.log') -SimpleMatch "[smart-835-benchmark-suite] PASS count=${{ matrix.count }}" -Quiet)) { throw "Missing smart folder benchmark completion evidence" }
       - name: Retain product evidence
         if: always()
         uses: actions/upload-artifact@v7
