@@ -171,6 +171,8 @@ public sealed record AssetQuery(
     // Envelope coverage is independent of the recorded parser status.
     // Current does not imply a positive metadata observation.
     public GenerationSearchCoverage? GenerationCoverage { get; init; }
+    // Runtime-only scope; never encoded in a saved query (no recursive folders).
+    public SavedSearchScope? SavedSearch { get; init; }
 }
 
 public sealed record AssetQueryCursor(

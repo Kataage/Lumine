@@ -53,3 +53,17 @@ public sealed class SavedSearchOverrideUndo
 
 public sealed record SavedSearchOverrideResult(SavedSearchWriteStatus Status,
     long? Revision = null, SavedSearchOverrideUndo? Undo = null);
+
+// A repository-issued immutable snapshot; the SQL statement also verifies
+// that the definition still has this exact library/id/revision.
+public sealed class SavedSearchScope
+{
+    internal SavedSearchScope(SavedSearchDefinition definition)
+    {
+        Summary = definition.Summary;
+        Query = LibraryRepository.SnapshotSavedSearchQuery(definition.Query);
+    }
+
+    public SavedSearchSummary Summary { get; }
+    public AssetQuery Query { get; }
+}

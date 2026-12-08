@@ -75,6 +75,13 @@ public sealed partial class LibraryRepository
         return new SavedSearchDefinition(summary, query);
     }
 
+    public async Task<SavedSearchScope?> OpenSavedSearchScopeAsync(long libraryId, long id,
+        CancellationToken cancellationToken = default)
+    {
+        var definition = await GetSavedSearchAsync(libraryId, id, cancellationToken).ConfigureAwait(false);
+        return definition is null ? null : new SavedSearchScope(definition);
+    }
+
     private static async Task<long> SavedSearchScalarAsync(SqliteConnection connection,
         SqliteTransaction transaction, string sql, long libraryId, long id, string? nameKey,
         CancellationToken token)

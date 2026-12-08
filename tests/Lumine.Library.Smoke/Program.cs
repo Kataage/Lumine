@@ -207,6 +207,7 @@ try
     await SavedSearchCodecSmoke.RunAsync(tempRoot);
     await SavedSearchPersistenceSmoke.RunAsync(tempRoot);
     await SavedSearchOverrideSmoke.RunAsync(tempRoot);
+    await SavedSearchQuerySmoke.RunAsync(tempRoot);
 
     // An unsuccessful factory open must not transfer a partially owned
     // SQLite connection. A directory cannot be opened as a database file.

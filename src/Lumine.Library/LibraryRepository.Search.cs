@@ -476,7 +476,7 @@ public sealed partial class LibraryRepository
         AssetQuery query,Func<Task<T>> work,CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(query);
-        if(query.Generation is null&&query.GenerationCoverage is null)return work();
+        if(query.Generation is null&&query.GenerationCoverage is null&&query.SavedSearch is null)return work();
         return Task.Run(async ()=>
         {
             token.ThrowIfCancellationRequested();
@@ -488,7 +488,7 @@ public sealed partial class LibraryRepository
             }
             catch(SqliteException ex) when(ex.SqliteErrorCode==SQLitePCL.raw.SQLITE_INTERRUPT&&token.IsCancellationRequested)
             {
-                throw new OperationCanceledException("Generation search interrupted.",ex,token);
+                throw new OperationCanceledException("Catalog search interrupted.",ex,token);
             }
         },token);
     }
@@ -505,7 +505,8 @@ public sealed partial class LibraryRepository
         await using var connection = await _database.OpenConnectionAsync(
             cancellationToken).ConfigureAwait(false);
 
-        if (!string.IsNullOrWhiteSpace(query.SearchText))
+        if (!string.IsNullOrWhiteSpace(query.SearchText) ||
+            !string.IsNullOrWhiteSpace(query.SavedSearch?.Query.SearchText))
         {
             await RefreshDirtySearchIndexAsync(
                 connection,
@@ -565,7 +566,8 @@ public sealed partial class LibraryRepository
                 cancellationToken)
                 .ConfigureAwait(false);
 
-        if (!string.IsNullOrWhiteSpace(query.SearchText))
+        if (!string.IsNullOrWhiteSpace(query.SearchText) ||
+            !string.IsNullOrWhiteSpace(query.SavedSearch?.Query.SearchText))
         {
             await RefreshDirtySearchIndexAsync(
                 connection,
@@ -651,7 +653,8 @@ public sealed partial class LibraryRepository
                 cancellationToken)
                 .ConfigureAwait(false);
 
-        if (!string.IsNullOrWhiteSpace(query.SearchText))
+        if (!string.IsNullOrWhiteSpace(query.SearchText) ||
+            !string.IsNullOrWhiteSpace(query.SavedSearch?.Query.SearchText))
         {
             await RefreshDirtySearchIndexAsync(
                 connection,
@@ -862,7 +865,8 @@ public sealed partial class LibraryRepository
         await using var connection = await _database.OpenConnectionAsync(
             cancellationToken).ConfigureAwait(false);
 
-        if (!string.IsNullOrWhiteSpace(query.SearchText))
+        if (!string.IsNullOrWhiteSpace(query.SearchText) ||
+            !string.IsNullOrWhiteSpace(query.SavedSearch?.Query.SearchText))
         {
             await RefreshDirtySearchIndexAsync(
                 connection,
@@ -1403,6 +1407,18 @@ public sealed partial class LibraryRepository
         AssetQueryCursor? cursor,
         IReadOnlyList<GenerationSearchTerm>? generationAnchors = null)
     {
+        var ordinary = BuildOrdinaryQueryPredicate(command, libraryId, query, cursor, generationAnchors);
+        if (query.SavedSearch is not { } scope) return ordinary;
+        return "(" + ordinary + ") AND (" + BuildSavedSearchMembershipPredicate(command, libraryId, scope) + ")";
+    }
+
+    private static string BuildOrdinaryQueryPredicate(
+        SqliteCommand command,
+        long libraryId,
+        AssetQuery query,
+        AssetQueryCursor? cursor,
+        IReadOnlyList<GenerationSearchTerm>? generationAnchors)
+    {
         var conditions = new List<string>
         {
             "a.library_id = $library_id"
@@ -1860,6 +1876,8 @@ public sealed partial class LibraryRepository
 
     private static void ValidateQuery(AssetQuery query)
     {
+        if (query.SavedSearch is { } scope && (scope.Summary.LibraryId <= 0 || scope.Summary.Id <= 0 || scope.Summary.Revision <= 0))
+            throw new ArgumentException("Invalid saved search scope.", nameof(query));
         if(query.GenerationCoverage is { } coverage&&!Enum.IsDefined(coverage))
             throw new ArgumentException("Invalid generation search coverage.",nameof(query));
         if(query.Generation is { } generation)ValidateGenerationSearchQuery(generation);

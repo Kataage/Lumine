@@ -1,0 +1,55 @@
+using Microsoft.Data.Sqlite;
+
+namespace Lumine.Library;
+
+public sealed partial class LibraryRepository
+{
+    // One predicate used by count, ordered IDs, rank and keyset pages.
+    // Saved definition is evaluated against the current catalog, not a cached
+    // list of members. A stale/foreign/deleted scope fails closed in the same
+    // SQL snapshot as the asset read.
+    private static string BuildSavedSearchMembershipPredicate(SqliteCommand command,
+        long libraryId, SavedSearchScope scope)
+    {
+        if (scope.Summary.LibraryId != libraryId) return "0=1";
+
+        // Build the inner query using exactly the ordinary predicate builder,
+        // without cursor or sampled anchors. Its SQL contains only static
+        // fragments and $parameter names (all user literals are bound).
+        // Namespace all inner parameter references and bindings as a unit;
+        // never perform replacements on user text or interpolate values.
+        using var inner = new SqliteCommand();
+        string basis = BuildOrdinaryQueryPredicate(inner, libraryId, scope.Query,
+            cursor: null, generationAnchors: null);
+        const string prefix = "$saved_base_";
+        basis = basis.Replace("$", prefix, StringComparison.Ordinal);
+        foreach (SqliteParameter parameter in inner.Parameters)
+        {
+            if (!parameter.ParameterName.StartsWith('$'))
+                throw new InvalidOperationException("Unexpected saved search parameter syntax.");
+            command.Parameters.AddWithValue(prefix + parameter.ParameterName[1..], parameter.Value);
+        }
+
+        command.Parameters.AddWithValue("$saved_scope_id", scope.Summary.Id);
+        command.Parameters.AddWithValue("$saved_scope_revision", scope.Summary.Revision);
+        // Disposition 0 = automatic, 1 = include, 2 = exclude. Single
+        // primary-key lookup for this asset, and old source revisions are
+        // ignored. CASE short-circuits the basis for explicit overrides.
+        return """
+            EXISTS(SELECT 1 FROM saved_search ss
+                WHERE ss.id=$saved_scope_id AND ss.library_id=$library_id
+                  AND ss.revision=$saved_scope_revision AND ss.deleted=0)
+            AND CASE COALESCE((
+                SELECT o.disposition FROM saved_search_override o
+                WHERE o.saved_search_id=$saved_scope_id AND o.asset_id=a.id
+                  AND o.source_revision=a.source_revision
+            ),0)
+                WHEN 1 THEN 1
+                WHEN 2 THEN 0
+                WHEN 0 THEN (
+            """ + " " + basis + """
+                )
+                ELSE 0 END
+            """;
+    }
+}

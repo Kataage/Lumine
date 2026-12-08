@@ -13,6 +13,8 @@ public sealed partial class LibraryRepository
     internal static AssetQuery SnapshotSavedSearchQuery(AssetQuery query)
     {
         ArgumentNullException.ThrowIfNull(query);
+        if (query.SavedSearch is not null)
+            throw new ArgumentException("Nested saved search scope is not supported.", nameof(query));
         if (!Enum.IsDefined(query.SortOrder))
             throw new ArgumentException("Unknown saved search sort.", nameof(query));
 
