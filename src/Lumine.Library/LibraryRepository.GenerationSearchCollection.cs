@@ -4,7 +4,10 @@ using Microsoft.Data.Sqlite;
 namespace Lumine.Library;
 
 public readonly record struct GenerationSearchCollectionPage(
-    long NextAfterId,bool Completed,int Visited,int Deleted);
+    long NextAfterId,bool Completed,int Visited,int Deleted)
+{
+    public bool Paused { get; init; }
+}
 
 public sealed partial class LibraryRepository
 {
@@ -24,16 +27,26 @@ public sealed partial class LibraryRepository
     // No VACUUM or forced checkpoint; freed pages are reusable by SQLite.
     public async Task<GenerationSearchCollectionPage> CollectGenerationSearchTermsAsync(
         long afterId,long throughId,int limit=MaxGenerationSearchCollectionPageSize,
-        CancellationToken token=default)
+        CancellationToken token=default,Func<bool>? canRun=null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(afterId);
         ArgumentOutOfRangeException.ThrowIfLessThan(throughId,afterId);
         if(limit is <1 or >MaxGenerationSearchCollectionPageSize)throw new ArgumentOutOfRangeException(nameof(limit));
         token.ThrowIfCancellationRequested();
         if(afterId==throughId)return new(throughId,true,0,0);
+        GenerationSearchCollectionPage Paused()=>new(afterId,false,0,0){Paused=true};
+        bool Continue()
+        {
+            token.ThrowIfCancellationRequested();
+            bool allowed=canRun?.Invoke()??true;
+            token.ThrowIfCancellationRequested();
+            return allowed;
+        }
+        if(!Continue())return Paused();
         await using var c=await _database.OpenConnectionAsync(token).ConfigureAwait(false);
-        token.ThrowIfCancellationRequested();
+        if(!Continue())return Paused();
         using var tx=c.BeginTransaction();
+        if(!Continue())return Paused();
         var ids=new List<long>(limit);
         using(var page=c.CreateCommand())
         {
@@ -42,7 +55,11 @@ public sealed partial class LibraryRepository
             page.Parameters.AddWithValue("$after",afterId);page.Parameters.AddWithValue("$through",throughId);
             page.Parameters.AddWithValue("$limit",limit);
             using var reader=page.ExecuteReader();
-            while(reader.Read()){token.ThrowIfCancellationRequested();ids.Add(reader.GetInt64(0));}
+            while(reader.Read())
+            {
+                if(!Continue())return Paused();
+                ids.Add(reader.GetInt64(0));
+            }
         }
         int deleted=0;
         using(var remove=c.CreateCommand())
@@ -52,10 +69,14 @@ public sealed partial class LibraryRepository
             var id=remove.Parameters.Add("$id",SqliteType.Integer);
             foreach(long candidate in ids)
             {
-                token.ThrowIfCancellationRequested();id.Value=candidate;deleted+=remove.ExecuteNonQuery();
+                if(!Continue())return Paused();
+                id.Value=candidate;deleted+=remove.ExecuteNonQuery();
             }
         }
-        token.ThrowIfCancellationRequested();tx.Commit();
+        // A foreground transition rolls back the complete small page.
+        // No cursor or committed deletion count is published on pause.
+        if(!Continue())return Paused();
+        tx.Commit();
         bool complete=ids.Count<limit||ids[^1]==throughId;
         return new(complete?throughId:ids[^1],complete,ids.Count,deleted);
     }

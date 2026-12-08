@@ -148,6 +148,45 @@ internal static class GenerationSearchMigrationSmoke
         Require(await ScalarAsync(db,"SELECT count(*) FROM pragma_foreign_key_check")=="0","no dangling references");
         var finalGc=await repo.CollectGenerationSearchTermsAsync(0,await repo.GetGenerationSearchTermHorizonAsync());
         Require(finalGc.Completed&&finalGc.Deleted==3,"deleted asset terms collected");
+        // Exercise real bounded dictionary GC, including a foreground
+        // signal after the first deletion but before the next/commit.
+        await ExecuteAsync(db,"""
+            WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<257)
+            INSERT INTO generation_search_term(value) SELECT 'gc-fixture-'||i FROM seq;
+            """);
+        long gcHorizon=await repo.GetGenerationSearchTermHorizonAsync();
+        int gcChecks=0;
+        // 3 gcChecks before/after acquisition of the writer transaction,
+        // 128 row gcChecks, first delete check, then pause before second.
+        var paused=await repo.CollectGenerationSearchTermsAsync(0,gcHorizon,128,canRun:()=>++gcChecks<133);
+        Require(gcChecks==133&&paused.Paused&&!paused.Completed&&paused.NextAfterId==0&&paused.Deleted==0&&
+            await ScalarAsync(db,"SELECT count(*) FROM generation_search_term;")=="257","foreground rollback and cursor retained");
+        await ExecuteAsync(db,"INSERT INTO generation_search_term(value) VALUES('gc-fixture-late');");
+        long gcAfter=0;int gcPages=0,gcVisited=0,gcDeleted=0;
+        while(gcAfter<gcHorizon)
+        {
+            var page=await repo.CollectGenerationSearchTermsAsync(gcAfter,gcHorizon);
+            Require(!page.Paused&&page.Visited<=128&&page.NextAfterId>gcAfter,"bounded GC resume");
+            gcAfter=page.NextAfterId;gcPages++;gcVisited+=page.Visited;gcDeleted+=page.Deleted;
+        }
+        Require(gcPages==3&&gcVisited==257&&gcDeleted==257&&
+            await ScalarAsync(db,"SELECT count(*) FROM generation_search_term WHERE value='gc-fixture-late';")=="1","fixed horizon and late term retained");
+        using(var stop=new CancellationTokenSource())
+        {
+            long lateHorizon=await repo.GetGenerationSearchTermHorizonAsync();
+            int phases=0;
+            try
+            {
+                await repo.CollectGenerationSearchTermsAsync(0,lateHorizon,token:stop.Token,
+                    canRun:()=>{if(++phases==6)stop.Cancel();return true;});
+                throw new InvalidOperationException("cancelled GC returned");
+            }
+            catch(OperationCanceledException){}
+            Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term;")=="1","GC cancellation rollback before commit");
+            var late=await repo.CollectGenerationSearchTermsAsync(0,lateHorizon);
+            Require(late.Completed&&late.Deleted==1,"next sweep collects late term");
+        }
+        Console.WriteLine("[metadata-831-gc-pause] PASS foreground/cancellation rollback, 257 terms across 3 pages, late horizon and resume");
         await repo.UpsertAssetsAsync(library.Id,[new AssetUpsert("pending.png",128,modified),new AssetUpsert("unsupported.gif",128,modified)]);
         Require((await repo.DiscoverGenerationSearchAsync(0,horizon,1)).Completed,"fixed horizon excludes late IDs");
         long nextHorizon=await repo.GetGenerationMetadataDiscoveryHorizonAsync();

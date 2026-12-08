@@ -167,7 +167,16 @@ internal sealed class GenerationMetadataIngestionWorker : IAsyncDisposable
                             if(canRun())
                             {
                                 var page=await searchRepository!.CollectGenerationSearchTermsAsync(
-                                    termAfter,termHorizon.Value,token:token).ConfigureAwait(false);
+                                    termAfter,termHorizon.Value,token:token,canRun:canRun).ConfigureAwait(false);
+                                if(page.Paused)
+                                {
+                                    // Retain the same horizon/cursor; the
+                                    // transaction rolled back the entire page.
+                                    failures[lane]=0;
+                                    due[lane]=Environment.TickCount64+(long)GenerationMetadataIngestionPump.PausedDelay.TotalMilliseconds;
+                                    await Task.Delay(GenerationMetadataIngestionPump.BetweenSlices,token).ConfigureAwait(false);
+                                    continue;
+                                }
                                 termAfter=page.NextAfterId;
                                 Interlocked.Add(ref _collectedTerms,page.Deleted);
                                 if(page.Completed)
