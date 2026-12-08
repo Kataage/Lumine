@@ -169,7 +169,11 @@ internal static class GenerationSearchUiSmoke
             Require(!string.IsNullOrWhiteSpace(Named<TextBlock>(dialog, "検索条件の入力エラー").Text), "localized validation");
             Named<TextBox>(dialog, "検索値").Text = "7";
             // Narrow owner: scroll body and fixed reachable footer.
-            window.Width = 560; window.Height = 460;
+            // MainWindow's normal minimum is 900x600. Resize the actual
+            // modal inside that owner rather than assuming a smaller owner.
+            window.Width = 900; window.Height = 600;
+            Dispatcher.UIThread.RunJobs();
+            dialog.Width = 500; dialog.Height = 400;
             Dispatcher.UIThread.RunJobs();
             var apply = Button(dialog, "検索を適用");
             var origin = apply.TranslatePoint(new Point(0, 0), dialog);
@@ -177,6 +181,15 @@ internal static class GenerationSearchUiSmoke
                 && p.X + apply.Bounds.Width <= dialog.Bounds.Width + 1
                 && p.Y + apply.Bounds.Height <= dialog.Bounds.Height + 1,
                 "narrow dialog Apply within client bounds");
+            foreach (string label in new[] { "検索を適用", "キャンセル", "生成条件を解除" })
+            {
+                var action = Button(dialog, label);
+                var topLeft = action.TranslatePoint(new Point(0, 0), dialog);
+                Require(topLeft is { } pos && pos.X >= 0 && pos.Y >= 0
+                    && pos.X + action.Bounds.Width <= dialog.Bounds.Width + 1
+                    && pos.Y + action.Bounds.Height <= dialog.Bounds.Height + 1,
+                    "narrow footer action: " + label);
+            }
             Require(apply.Focus(), "Apply keyboard focus");
             capture(dialog, "generation-search-editor-narrow");
             Click(apply);
@@ -206,6 +219,29 @@ internal static class GenerationSearchUiSmoke
             // Same condition, changed coverage; refresh must actually run.
             await browse.RefreshGenerationForSmokeAsync();
             await Names("flat.png", "pending.png");
+
+            var seed7Term = new GenerationSearchTerm(GenerationSearchField.Seed, "7");
+            var absentNegative = new GenerationSearchTerm(GenerationSearchField.Negative, "never-recorded",
+                GenerationSearchMatch.Contains, Exclude: true);
+            await Apply(Select(new GenerationSearchQuery([[seed7Term, absentNegative]])), "flat.png", "pending.png");
+            await Apply(Select(new GenerationSearchQuery([[seed7Term], [seed42]])), "flat.png", "multi.png", "pending.png");
+            // Missing has no known negative field; it must not match NOT.
+            await Apply(Select(new GenerationSearchQuery([[absentNegative]], Status: MetadataStatus.Missing)));
+            await Apply(seed7, "flat.png", "pending.png");
+            await browse.ApplyNoMatchRecoveryStateAsync(browse.State with
+            { SearchText = "flat", SortOrder = AssetSortOrder.ModifiedOldest });
+            await Names("flat.png");
+            Require(runtime.CurrentQuery?.SearchText == "flat"
+                && runtime.CurrentQuery.SortOrder == AssetSortOrder.ModifiedOldest, "ordinary search and sort retained");
+            var clearEdit = browse.EditGenerationForSmokeAsync();
+            Dispatcher.UIThread.RunJobs();
+            Click(Button(browse.GenerationDialogForSmoke!, "生成条件を解除"));
+            await clearEdit.WaitAsync(TimeSpan.FromSeconds(10));
+            await Names("flat.png");
+            Require(runtime.CurrentQuery?.Generation is null && runtime.CurrentQuery?.SearchText == "flat",
+                "clear generation does not clear ordinary search");
+            await browse.ApplyNoMatchRecoveryStateAsync(browse.State with { SearchText = string.Empty });
+            await Apply(seed7, "flat.png", "pending.png");
             var cancel = browse.EditGenerationForSmokeAsync();
             Dispatcher.UIThread.RunJobs();
             var cancelDialog = browse.GenerationDialogForSmoke!;
@@ -255,14 +291,32 @@ internal static class GenerationSearchUiSmoke
                 "retired query cannot contaminate new library");
             foreach (var item in files)
                 Require(File.ReadAllBytes(Path.Combine(libraryRoot, item.Key)).SequenceEqual(item.Value), "source unchanged");
-            Console.WriteLine("[metadata-833-mounted] PNG reader/projection -> actual dialog/Browse/Viewer; exact membership, scope, pending/Missing, refresh, cancel, narrow footer, supersede and switch passed");
+            // Shutdown must also wait for a prepared mounted Browse task.
+            var closeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var closeCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            window.BrowseBeforeReadForSmokeAsync = async token =>
+            {
+                using var registration = token.Register(() => closeCancelled.TrySetResult());
+                closeEntered.TrySetResult();
+                await release.Task;
+            };
+            var closingQuery = window.BrowseControlsForSmoke!.SetGenerationForSmokeAsync(seed7);
+            await closeEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            window.Close();
+            await closeCancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(!closed.Task.IsCompleted && window.IsVisible, "close waits for query recovery");
+            release.TrySetResult();
+            await closingQuery.WaitAsync(TimeSpan.FromSeconds(10));
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            Console.WriteLine("[metadata-833-mounted] PNG reader/projection -> actual dialog/Browse/Viewer; exact membership, AND/OR/NOT, scope, pending/Missing, refresh, ordinary filter, clear/cancel, narrow footer, supersede, switch and close passed");
         }
         finally
         {
             window.BrowseBeforeReadForSmokeAsync = null;
             window.BrowseAfterSwapForSmokeAsync = null;
             release.TrySetResult();
-            window.Close();
+            if (window.IsVisible) window.Close();
             try { await closed.Task.WaitAsync(TimeSpan.FromSeconds(20)); }
             finally { Environment.SetEnvironmentVariable("LUMINE_GENERATION_INGESTION", previousSetting); }
         }
