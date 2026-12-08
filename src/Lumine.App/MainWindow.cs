@@ -3683,7 +3683,7 @@ public sealed class MainWindow : Window
             return null;
         }
 
-        return new AssetQuery(
+        var ordinary = new AssetQuery(
             SearchText:
                 string.IsNullOrWhiteSpace(
                     state.SearchText)
@@ -3707,6 +3707,7 @@ public sealed class MainWindow : Window
                 state.SortOrder,
             FolderPathPrefix:
                 state.FolderPath);
+        return state.Generation?.ApplyTo(ordinary) ?? ordinary;
     }
 
     private CoreViewerShell CreateCoreViewerShell(

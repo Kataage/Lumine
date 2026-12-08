@@ -11,3 +11,6 @@ A bounded UI draft validates typed terms independently of UI controls, preserves
 - Parser-backed end-to-end App/Viewer tests, narrow and keyboard recovery, unchanged performance/NativeAOT gates. Physical acceptance remains independent.
 
 Stage 1 has not been compiled or run locally; CI evidence must be checked before promotion. Do not mark the UI complete.
+
+## Stage 2 prepared
+Filter flyout opens a bounded modal editor with typed terms, AND/OR/NOT, exact/contains, scope, family/status/coverage, explicit Apply/Cancel/Clear. Browse state, chip, no-match recovery and AssetQuery integration preserve ordinary constraints. The modal is closed on toolbar disposal and cannot publish after disposal. Existing dialog size helper and focus restoration are reused. UI shell query cancellation/serialization and pending-result messaging remain Stage 3; no merge until tested. No local UI or compile evidence for this stage.

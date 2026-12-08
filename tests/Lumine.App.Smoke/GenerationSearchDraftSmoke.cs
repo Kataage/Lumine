@@ -71,6 +71,13 @@ internal static class GenerationSearchDraftSmoke
         Require(!(empty with { Status = MetadataStatus.Missing, Coverage = GenerationSearchCoverage.AwaitingMetadata })
             .TryBuild(out _, out _), "contradictory coverage");
         Require(!(empty with { Coverage = (GenerationSearchCoverage)999 }).TryBuild(out _, out _), "invalid coverage");
+        var browse = new BrowseFilterState(SearchText: "file", FolderPath: "folder", Generation: selection);
+        Require(browse.HasFilters && browse.HasRefinements, "generation is active refinement");
+        Require(browse.EquivalentTo(browse with { Generation = repeated }), "equivalent browse");
+        var recovered = browse.PlanNoMatchRecovery().NextState!;
+        Require(recovered.Generation is null && recovered.SearchText == "file"
+            && recovered.FolderPath == "folder", "recovery preserves ordinary scope");
+        Require(!new BrowseFilterState(Generation: cleared).HasFilters, "empty selection inactive");
         Console.WriteLine("[metadata-833-draft] typed literal, scope, isolation, limits and coverage passed");
     }
 }
