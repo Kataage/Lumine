@@ -24,7 +24,8 @@ internal sealed record BrowseFilterState(
     bool FavoriteOnly = false,
     string? ColorLabel = null,
     AssetSortOrder SortOrder =
-        AssetSortOrder.ModifiedNewest)
+        AssetSortOrder.ModifiedNewest,
+    GenerationSearchSelection? Generation = null)
 {
     public bool HasFilters =>
         !string.IsNullOrWhiteSpace(SearchText)
@@ -33,7 +34,8 @@ internal sealed record BrowseFilterState(
         || MinRating.HasValue
         || !string.IsNullOrWhiteSpace(StatusLabel)
         || FavoriteOnly
-        || !string.IsNullOrWhiteSpace(ColorLabel);
+        || !string.IsNullOrWhiteSpace(ColorLabel)
+        || Generation?.IsActive == true;
 
     public IReadOnlyList<string> TagNames =>
         RequiredTags
@@ -86,7 +88,8 @@ internal sealed record BrowseFilterState(
         || MinRating.HasValue
         || !string.IsNullOrWhiteSpace(StatusLabel)
         || FavoriteOnly
-        || !string.IsNullOrWhiteSpace(ColorLabel);
+        || !string.IsNullOrWhiteSpace(ColorLabel)
+        || Generation?.IsActive == true;
 
     // Search, current Folder navigation scope, and Sort are three
     // independent user intentions; a bulk filter-chip clear must
@@ -98,7 +101,8 @@ internal sealed record BrowseFilterState(
             MinRating = null,
             StatusLabel = null,
             FavoriteOnly = false,
-            ColorLabel = null
+            ColorLabel = null,
+            Generation = null
         };
 
     public BrowseNoMatchRecovery PlanNoMatchRecovery()
@@ -156,7 +160,10 @@ internal sealed record BrowseFilterState(
             ColorLabel,
             other.ColorLabel,
             StringComparison.Ordinal)
-        && SortOrder == other.SortOrder;
+        && SortOrder == other.SortOrder
+        && (Generation?.IsActive != true
+            ? other.Generation?.IsActive != true
+            : other.Generation is not null && Generation.EquivalentTo(other.Generation));
 }
 
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
@@ -175,6 +182,7 @@ internal sealed class BrowseWorkspaceControls : UserControl
     private readonly CheckBox _favorite;
     private readonly ComboBox _color;
     private readonly Button _filterButton;
+    private readonly Button _generationRefreshButton;
     private readonly TextBlock _filterButtonLabel;
     private readonly Flyout _filterFlyout;
     private readonly StackPanel _filterPanel;
@@ -192,6 +200,8 @@ internal sealed class BrowseWorkspaceControls : UserControl
     private readonly TextBlock _scopeContextTitle;
     private CancellationTokenSource? _searchDebounce;
     private bool _suppressEvents;
+    private bool _transientDisposed;
+    private Window? _generationDialog;
     private int _chipFocusGeneration;
 
     public BrowseWorkspaceControls(
@@ -438,6 +448,23 @@ internal sealed class BrowseWorkspaceControls : UserControl
                 0);
         _filterPanel.Children.Add(
             _favorite);
+
+        var generationButton = LumineDesign.ConfigureSecondaryButton(new Button
+        {
+            Content = "生成メタデータ検索…",
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        });
+        AutomationProperties.SetName(generationButton, "生成メタデータ検索を開く");
+        generationButton.Click += async (_, _) => await EditGenerationSearchAsync();
+        _filterPanel.Children.Add(generationButton);
+        _generationRefreshButton = LumineDesign.ConfigureSecondaryButton(new Button
+        {
+            Content = "生成検索結果を更新",
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        });
+        AutomationProperties.SetName(_generationRefreshButton, "生成検索結果を更新");
+        _generationRefreshButton.Click += async (_, _) => await RefreshGenerationResultsAsync();
+        _filterPanel.Children.Add(_generationRefreshButton);
 
         _filterFlyout =
             new Flyout
@@ -1432,8 +1459,51 @@ internal sealed class BrowseWorkspaceControls : UserControl
             });
     }
 
+    internal Window? GenerationDialogForSmoke => _generationDialog;
+    internal Task EditGenerationForSmokeAsync() => EditGenerationSearchAsync();
+    internal Task RefreshGenerationForSmokeAsync() => RefreshGenerationResultsAsync();
+    internal Task SetGenerationForSmokeAsync(GenerationSearchSelection? selection) =>
+        SetStateAsync(State with { Generation = selection });
+
+    private async Task RefreshGenerationResultsAsync()
+    {
+        if (_transientDisposed || State.Generation?.IsActive != true) return;
+        _filterFlyout.Hide();
+        // Explicit refresh bypasses equivalent-state suppression. No
+        // automatic polling/count/rank on index publication or edits.
+        await _filtersChanged(State);
+    }
+
+    private async Task EditGenerationSearchAsync()
+    {
+        if (_transientDisposed || _generationDialog is not null
+            || TopLevel.GetTopLevel(this) is not Window owner) return;
+        _filterFlyout.Hide();
+        _filterButton.Focus();
+        var dialog = GenerationSearchEditor.Create(owner, State.Generation);
+        _generationDialog = dialog;
+        GenerationSearchSelection? selection;
+        try
+        {
+            selection = await ProductDialogs.ShowWithFocusReturnAsync<GenerationSearchSelection?>(owner, dialog);
+        }
+        finally
+        {
+            // Modal lifetime ends before the (possibly long-running) Browse
+            // transaction. Library retirement must never try closing an
+            // already-closed Window while the query is still rebinding.
+            _generationDialog = null;
+        }
+
+        if (!_transientDisposed && selection is not null)
+            await SetStateAsync(State with { Generation = selection.IsActive ? selection : null });
+    }
+
     public void DisposeTransientWork()
     {
+        if (_transientDisposed) return;
+        _transientDisposed = true;
+        _generationDialog?.Close();
         _searchDebounce?.Cancel();
         _searchDebounce?.Dispose();
         _searchDebounce = null;
@@ -1692,6 +1762,7 @@ internal sealed class BrowseWorkspaceControls : UserControl
         BrowseFilterState state)
     {
         ArgumentNullException.ThrowIfNull(state);
+        if (_transientDisposed) return;
 
         if (State.EquivalentTo(state))
         {
@@ -1872,6 +1943,8 @@ internal sealed class BrowseWorkspaceControls : UserControl
                     State.ColorLabel)
                 ? 1
                 : 0);
+        _generationRefreshButton.IsVisible = State.Generation?.IsActive == true;
+        flyoutFilterCount += State.Generation?.IsActive == true ? 1 : 0;
         _filterButtonLabel.Text =
             flyoutFilterCount == 0
                 ? "フィルター"
@@ -1953,6 +2026,14 @@ internal sealed class BrowseWorkspaceControls : UserControl
                 {
                     ColorLabel = null
                 }));
+
+        if (State.Generation is { IsActive: true } generation)
+        {
+            AddChip("生成検索", GenerationSearchEditor.Summary(generation),
+                () => SetStateAsync(State with { Generation = null }));
+            if (generation.Query is not null && _chips.Children.LastOrDefault() is Button generationChip)
+                ToolTip.SetTip(generationChip, GenerationSearchSelection.IndexedOnlyGuidance);
+        }
 
         if (State.HasRefinements)
         {

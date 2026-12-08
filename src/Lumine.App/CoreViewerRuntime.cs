@@ -580,6 +580,18 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
         AssetQuery? query,
         CancellationToken cancellationToken = default)
     {
+        _ = await ApplyQueryWithSelectionAsync(query, Array.Empty<long>(), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    // Count and selection rank are cancellable preparation. Once the new
+    // sessions are published, finish disposing the previous ones regardless
+    // of cancellation; the UI owner must finish rebinding before its next query.
+    internal async Task<IReadOnlyDictionary<long, long>> ApplyQueryWithSelectionAsync(
+        AssetQuery? query,
+        IReadOnlyList<long> selectedIds,
+        CancellationToken cancellationToken = default)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         MarkGenerationForegroundActivity();
 
@@ -601,6 +613,12 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
                         Library.Id,
                         query,
                         cancellationToken).ConfigureAwait(false);
+
+            IReadOnlyDictionary<long, long> indices = selectedIds.Count == 0
+                ? new Dictionary<long, long>()
+                : await LibraryService.GetAssetIndicesAsync(Library.Id,
+                    query ?? new AssetQuery(), selectedIds, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
 
             // Keep the already-resolved Viewer options. Query changes must
             // replace only paging/session state, never product resource policy.
@@ -660,6 +678,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
             await previousViewer.DisposeAsync()
                 .ConfigureAwait(false);
             previousProvider.Dispose();
+            return indices;
         }
         finally
         {

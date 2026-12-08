@@ -12,6 +12,8 @@ internal static class GenerationMetadataCoordinatorSmoke
 
     internal static async Task RunAsync()
     {
+        GenerationSearchDraftSmoke.Run();
+        await LatestBrowseQueryQueueSmoke.RunAsync();
         Require(GenerationIngestionActivation.ShouldStartOnAttach(null, null, null), "default generation activation");
         Require(GenerationIngestionActivation.ShouldStartOnAttach("default", null, null), "default acceptance activation");
         Require(!GenerationIngestionActivation.ShouldStartOnAttach("baseline", null, null) &&

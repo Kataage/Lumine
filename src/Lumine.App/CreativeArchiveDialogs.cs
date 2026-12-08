@@ -1459,7 +1459,7 @@ internal static class CreativeArchiveDialogs
                 24, 88, Math.Max(minimumUsefulHeight, preferredHeight))));
     }
 
-    private static Window CreateDialog(
+    internal static Window CreateDialog(
         Window owner,
         string title,
         double width,
