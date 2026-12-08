@@ -98,6 +98,8 @@ public sealed class MainWindow : Window
     private Window? _savedSearchDialog;
     private CancellationTokenSource? _savedSearchCancellation;
     private Task _savedSearchOperation = Task.CompletedTask;
+    private SavedSearchOverrideUndo? _savedSearchOverrideUndo;
+    private string? _savedSearchOverrideUndoName;
     private LibraryBrowseFacets _browseFacets =
         new(
             Array.Empty<string>(),
@@ -3732,7 +3734,8 @@ public sealed class MainWindow : Window
             runtime,
             _browsePreferences,
             RefreshAfterBulkMutationAsync,
-            OnBulkEntryRequested);
+            OnBulkEntryRequested,
+            EditSavedSearchOverridesAsync);
 
     private async Task RefreshAfterBulkMutationAsync()
     {
@@ -3941,7 +3944,9 @@ public sealed class MainWindow : Window
                 _status.Text = "検索条件が更新されました。スマートフォルダーを開き直してください。";
                 return;
             }
-            var dialog = SavedSearchManagerDialog.Create(this, items, state, basis, deleted);
+            var undo = _savedSearchOverrideUndo;
+            var dialog = SavedSearchManagerDialog.Create(this, items, state, basis, deleted,
+                undo?.LibraryId == libraryId ? _savedSearchOverrideUndoName : null);
             _savedSearchDialog = dialog;
             SavedSearchManagerChoice? choice;
             try
@@ -3953,6 +3958,24 @@ public sealed class MainWindow : Window
                 _savedSearchDialog = null;
             }
             if (!Current() || choice is null) return;
+            if (choice.Action == SavedSearchManagerAction.UndoOverride)
+            {
+                if (undo is not null && undo.LibraryId == libraryId &&
+                    ReferenceEquals(undo, _savedSearchOverrideUndo))
+                {
+                    var undone = await Task.Run(() => repository.UndoSavedSearchOverridesAsync(undo, token), token);
+                    if (!Current()) return;
+                    if (undone.Status is SavedSearchWriteStatus.Applied or SavedSearchWriteStatus.Unchanged
+                        or SavedSearchWriteStatus.Conflict or SavedSearchWriteStatus.AssetConflict)
+                    {
+                        _savedSearchOverrideUndo = null;
+                        _savedSearchOverrideUndoName = null;
+                    }
+                    await FinishSavedSearchOverrideAsync(repository, controls, libraryId, undo.SavedSearchId,
+                        undone, Current, token, undoing: true);
+                }
+                return;
+            }
 
             long id;
             SavedSearchWriteResult? write = null;
@@ -4053,6 +4076,136 @@ public sealed class MainWindow : Window
             if (ReferenceEquals(_savedSearchCancellation, cancellation))
                 _savedSearchCancellation = null;
         }
+    }
+
+    private Task EditSavedSearchOverridesAsync(CoreViewerShell shell)
+    {
+        var runtime = _runtime;
+        var controls = _browseControls;
+        if (_closeStarted || runtime is null || controls is null || !ReferenceEquals(_shell, shell) ||
+            ReferenceEquals(runtime, _browseRetiringRuntime) || !_savedSearchOperation.IsCompleted)
+            return Task.CompletedTask;
+        _savedSearchOperation = EditSavedSearchOverridesOwnedAsync(runtime, controls, shell);
+        return _savedSearchOperation;
+    }
+
+    private async Task EditSavedSearchOverridesOwnedAsync(CoreViewerRuntime runtime,
+        BrowseWorkspaceControls controls, CoreViewerShell shell)
+    {
+        using var cancellation = new CancellationTokenSource();
+        _savedSearchCancellation = cancellation;
+        var token = cancellation.Token;
+        bool Current() => !token.IsCancellationRequested && !_closeStarted &&
+            ReferenceEquals(_runtime, runtime) && !ReferenceEquals(runtime, _browseRetiringRuntime) &&
+            ReferenceEquals(_browseControls, controls) && ReferenceEquals(_shell, shell);
+        try
+        {
+            // Reject a selection beyond the transaction budget. Never
+            // silently truncate it or split an atomic user operation.
+            if (shell.SavedSearchSelectionCount is < 1 or > LibraryRepository.MaxSavedSearchOverrideBatch)
+            {
+                _status.Foreground = LumineDesign.Warning;
+                _status.Text = "手動指定する画像を1〜256件選択してください。";
+                return;
+            }
+            var appliedQuery = runtime.CurrentQuery;
+            var selection = await shell.CaptureSavedSearchSelectionAsync(token);
+            if (!Current()) return;
+            if (selection is null || !ReferenceEquals(appliedQuery, runtime.CurrentQuery))
+            {
+                _status.Foreground = LumineDesign.Warning;
+                _status.Text = "画像の選択または表示が変更されました。もう一度選択してください。";
+                return;
+            }
+            var repository = runtime.CreateSavedSearchRepository();
+            long libraryId = runtime.Library.Id;
+            var folders = await Task.Run(() => repository.ListSavedSearchesAsync(libraryId, token), token);
+            if (!Current()) return;
+            if (folders.Count == 0)
+            {
+                _status.Foreground = LumineDesign.Warning;
+                _status.Text = "先にスマートフォルダーを保存してください。";
+                return;
+            }
+            if (!ReferenceEquals(appliedQuery, runtime.CurrentQuery))
+            {
+                _status.Foreground = LumineDesign.Warning;
+                _status.Text = "表示条件が変更されました。画像を選び直してください。";
+                return;
+            }
+            var dialog = SavedSearchOverrideDialog.Create(this, folders, selection, appliedQuery?.SavedSearch?.Summary.Id);
+            _savedSearchDialog = dialog;
+            SavedSearchOverrideChoice? choice;
+            try
+            {
+                choice = await ProductDialogs.ShowWithFocusReturnAsync<SavedSearchOverrideChoice?>(this, dialog);
+            }
+            finally
+            {
+                _savedSearchDialog = null;
+            }
+            if (!Current() || choice is null) return;
+
+            // The modal explicitly shows the captured target and sample
+            // names; it does not operate on a newly changed live selection.
+            // CAS validates folder revision and every displayed source.
+            var changes = selection.Select(asset =>
+                new SavedSearchOverrideChange(asset.Id, asset.SourceRevision, choice.Disposition)).ToArray();
+            var written = await Task.Run(() => repository.SetSavedSearchOverridesAsync(libraryId,
+                choice.Target.Id, choice.Target.Revision, changes, token), token);
+            if (!Current()) return;
+            if (written.Status == SavedSearchWriteStatus.Applied && written.Undo is { } receipt)
+            {
+                _savedSearchOverrideUndo = receipt;
+                _savedSearchOverrideUndoName = choice.Target.Name;
+            }
+            await FinishSavedSearchOverrideAsync(repository, controls, libraryId, choice.Target.Id,
+                written, Current, token, undoing: false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            if (Current())
+            {
+                _host?.Log.Write("browse", $"Saved search override failed: {exception.Message}");
+                _status.Foreground = LumineDesign.Warning;
+                _status.Text = "手動指定を完了できませんでした。画像とフォルダーを確認してください。";
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_savedSearchCancellation, cancellation))
+                _savedSearchCancellation = null;
+        }
+    }
+
+    private async Task FinishSavedSearchOverrideAsync(LibraryRepository repository, BrowseWorkspaceControls controls,
+        long libraryId, long id, SavedSearchOverrideResult result, Func<bool> current, CancellationToken token, bool undoing)
+    {
+        if (!current()) return;
+        if (result.Status == SavedSearchWriteStatus.Applied && controls.State.SavedSearch?.Summary.Id == id)
+        {
+            var scope = await Task.Run(() => repository.OpenSavedSearchScopeAsync(libraryId,id,token),token);
+            if (!current()) return;
+            if (scope is not null && controls.State.SavedSearch?.Summary.Id == id)
+                await controls.ReplaceSavedSearchScopeAsync(scope);
+        }
+        if (!current()) return;
+        bool success = result.Status is SavedSearchWriteStatus.Applied or SavedSearchWriteStatus.Unchanged;
+        _status.Foreground = success ? LumineDesign.MutedForeground : LumineDesign.Warning;
+        _status.Text = result.Status switch
+        {
+            SavedSearchWriteStatus.Applied => undoing
+                ? "直前の手動指定を取り消しました。"
+                : "手動指定を保存しました。管理画面から直前の操作を取り消せます。",
+            SavedSearchWriteStatus.Unchanged => "手動指定に変更はありません。",
+            SavedSearchWriteStatus.AssetConflict => "画像が変更または削除されました。変更は適用されていません。",
+            SavedSearchWriteStatus.Conflict => "フォルダーが変更されています。管理画面から開き直してください。",
+            SavedSearchWriteStatus.LimitReached => "手動指定の保存上限に達しています。",
+            _ => "手動指定を完了できませんでした。"
+        };
     }
 
     private void CancelSavedSearchManager()
@@ -5436,6 +5589,8 @@ public sealed class MainWindow : Window
         // this runtime. Join after the query queue to avoid abandoning an
         // applied selection or an in-flight SQLite commit on library switch.
         await _savedSearchOperation;
+        _savedSearchOverrideUndo = null;
+        _savedSearchOverrideUndoName = null;
         var shell = _shell;
         var runtime = _runtime;
 

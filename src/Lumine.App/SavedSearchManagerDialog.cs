@@ -7,7 +7,7 @@ using Lumine.Library;
 
 namespace Lumine.App;
 
-internal enum SavedSearchManagerAction { Open, Create, Rename, ReplaceConditions, Delete, Restore }
+internal enum SavedSearchManagerAction { Open, Create, Rename, ReplaceConditions, Delete, Restore, UndoOverride }
 internal sealed record SavedSearchManagerChoice(SavedSearchManagerAction Action,
     SavedSearchSummary? Target = null, string? Name = null);
 
@@ -24,7 +24,7 @@ internal static class SavedSearchManagerDialog
     };
 
     internal static Window Create(Window owner, IReadOnlyList<SavedSearchSummary> items, BrowseFilterState state,
-        AssetQuery applied, SavedSearchSummary? deleted)
+        AssetQuery applied, SavedSearchSummary? deleted, string? overrideUndoName = null)
     {
         var dialog = CreativeArchiveDialogs.CreateDialog(owner, "スマートフォルダー", 580, 700);
         var root = new Grid { RowDefinitions = new RowDefinitions("*,Auto"), Margin = new Thickness(12) };
@@ -116,6 +116,13 @@ internal static class SavedSearchManagerDialog
         body.Children.Add(delete);
         ResetSelection();
 
+        if (overrideUndoName is not null)
+        {
+            body.Children.Add(Text("直前の手動指定：" + overrideUndoName + "（ライブラリ切り替え・終了まで）"));
+            var undo = LumineDesign.ConfigureSecondaryButton(new Button { Content = "手動指定を取り消す" });
+            undo.Click += (_, _) => dialog.Close(new SavedSearchManagerChoice(SavedSearchManagerAction.UndoOverride));
+            body.Children.Add(undo);
+        }
         if (deleted is not null)
         {
             body.Children.Add(Text("直近の削除：" + deleted.Name + "（次の削除で取り消し情報は置き換わります）"));
