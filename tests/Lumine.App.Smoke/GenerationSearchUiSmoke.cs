@@ -77,7 +77,7 @@ internal static class GenerationSearchUiSmoke
         return output.ToArray();
     }
 
-    private static Button Button(Window window, string label) =>
+    private static Button FindButton(Window window, string label) =>
         window.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == label);
 
     private static T Named<T>(Window window, string name) where T : Control =>
@@ -159,11 +159,11 @@ internal static class GenerationSearchUiSmoke
             var edit = browse.EditGenerationForSmokeAsync();
             Dispatcher.UIThread.RunJobs();
             var dialog = browse.GenerationDialogForSmoke ?? throw new InvalidOperationException("editor missing");
-            Click(Button(dialog, "OR グループを追加"));
+            Click(FindButton(dialog, "OR グループを追加"));
             Dispatcher.UIThread.RunJobs();
             Named<ComboBox>(dialog, "検索項目").SelectedIndex = 4;
             Named<TextBox>(dialog, "検索値").Text = "01";
-            Click(Button(dialog, "検索を適用"));
+            Click(FindButton(dialog, "検索を適用"));
             Require(!edit.IsCompleted && dialog.IsVisible && runtime.AssetCount == files.Count,
                 "invalid seed must remain editable without query");
             Require(!string.IsNullOrWhiteSpace(Named<TextBlock>(dialog, "検索条件の入力エラー").Text), "localized validation");
@@ -175,7 +175,7 @@ internal static class GenerationSearchUiSmoke
             Dispatcher.UIThread.RunJobs();
             dialog.Width = 500; dialog.Height = 400;
             Dispatcher.UIThread.RunJobs();
-            var apply = Button(dialog, "検索を適用");
+            var apply = FindButton(dialog, "検索を適用");
             var origin = apply.TranslatePoint(new Point(0, 0), dialog);
             Require(origin is { } p && p.X >= 0 && p.Y >= 0
                 && p.X + apply.Bounds.Width <= dialog.Bounds.Width + 1
@@ -183,7 +183,7 @@ internal static class GenerationSearchUiSmoke
                 "narrow dialog Apply within client bounds");
             foreach (string label in new[] { "検索を適用", "キャンセル", "生成条件を解除" })
             {
-                var action = Button(dialog, label);
+                var action = FindButton(dialog, label);
                 var topLeft = action.TranslatePoint(new Point(0, 0), dialog);
                 Require(topLeft is { } pos && pos.X >= 0 && pos.Y >= 0
                     && pos.X + action.Bounds.Width <= dialog.Bounds.Width + 1
@@ -235,7 +235,7 @@ internal static class GenerationSearchUiSmoke
                 && runtime.CurrentQuery.SortOrder == AssetSortOrder.ModifiedOldest, "ordinary search and sort retained");
             var clearEdit = browse.EditGenerationForSmokeAsync();
             Dispatcher.UIThread.RunJobs();
-            Click(Button(browse.GenerationDialogForSmoke!, "生成条件を解除"));
+            Click(FindButton(browse.GenerationDialogForSmoke!, "生成条件を解除"));
             await clearEdit.WaitAsync(TimeSpan.FromSeconds(10));
             await Names("flat.png");
             Require(runtime.CurrentQuery?.Generation is null && runtime.CurrentQuery?.SearchText == "flat",
@@ -246,7 +246,7 @@ internal static class GenerationSearchUiSmoke
             Dispatcher.UIThread.RunJobs();
             var cancelDialog = browse.GenerationDialogForSmoke!;
             Named<TextBox>(cancelDialog, "検索値").Text = "42";
-            Click(Button(cancelDialog, "キャンセル"));
+            Click(FindButton(cancelDialog, "キャンセル"));
             await cancel.WaitAsync(TimeSpan.FromSeconds(10));
             await Names("flat.png", "pending.png");
 
@@ -278,8 +278,15 @@ internal static class GenerationSearchUiSmoke
                 swapped.TrySetResult();
                 await release.Task;
             };
-            var old = browse.SetGenerationForSmokeAsync(Select(same with { SameStage = false }));
+            var old = browse.EditGenerationForSmokeAsync();
+            Dispatcher.UIThread.RunJobs();
+            var switchingDialog = browse.GenerationDialogForSmoke
+                ?? throw new InvalidOperationException("switching editor missing");
+            Named<TextBox>(switchingDialog, "検索値").Text = "42";
+            Click(FindButton(switchingDialog, "検索を適用"));
             await swapped.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(browse.GenerationDialogForSmoke is null && !switchingDialog.IsVisible,
+                "closed editor released ownership before asynchronous Viewer transaction");
             window.BrowseAfterSwapForSmokeAsync = null;
             var switchTask = window.OpenLibraryAsync(otherRoot);
             Require(!switchTask.IsCompleted, "switch must join committed rebind");

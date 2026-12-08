@@ -1482,16 +1482,21 @@ internal sealed class BrowseWorkspaceControls : UserControl
         _filterButton.Focus();
         var dialog = GenerationSearchEditor.Create(owner, State.Generation);
         _generationDialog = dialog;
+        GenerationSearchSelection? selection;
         try
         {
-            var selection = await ProductDialogs.ShowWithFocusReturnAsync<GenerationSearchSelection?>(owner, dialog);
-            if (!_transientDisposed && selection is not null)
-                await SetStateAsync(State with { Generation = selection.IsActive ? selection : null });
+            selection = await ProductDialogs.ShowWithFocusReturnAsync<GenerationSearchSelection?>(owner, dialog);
         }
         finally
         {
+            // Modal lifetime ends before the (possibly long-running) Browse
+            // transaction. Library retirement must never try closing an
+            // already-closed Window while the query is still rebinding.
             _generationDialog = null;
         }
+
+        if (!_transientDisposed && selection is not null)
+            await SetStateAsync(State with { Generation = selection.IsActive ? selection : null });
     }
 
     public void DisposeTransientWork()
