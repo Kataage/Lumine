@@ -147,6 +147,8 @@ internal static partial class GenerationSearchContractSmoke
                 Console.WriteLine($"[metadata-831-product] parity={name} matches={wanted.Length}");
             }
         }
+        await CompareProductRoutesAsync(db,repo,libraryId,cases.Select(x=>(x.Name,Product(x.Q))).ToArray(),
+            expected,token);
         var status=new AssetQuery{Generation=new GenerationSearchQuery([],Status:MetadataStatus.Missing)};
         Require((await repo.GetOrderedAssetIdsAsync(libraryId,status,token)).ToHashSet().SetEquals(missing),"status only");
         // Exercise actual guarded cache refresh + projection replacement,

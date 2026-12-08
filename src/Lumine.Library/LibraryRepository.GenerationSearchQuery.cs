@@ -77,7 +77,7 @@ public sealed partial class LibraryRepository
             }
             string stages="s.asset_id=p.asset_id"+(q.IncludeUnassociated?"":" AND s.associated=1");
             string Across(string expression)=>"(SELECT COALESCE(MAX("+expression+"),1) FROM generation_search_stage s WHERE "+stages+")";
-            string Observe(GenerationSearchTerm t)
+            string Observe(GenerationSearchTerm t,bool positiveOnly=false)
             {
                 string where="v.asset_id=s.asset_id AND v.ordinal=s.ordinal AND v.field="+Param((int)t.Field);
                 if(t.Role is not null)where+=" AND v.role="+Param(t.Role);
@@ -85,16 +85,35 @@ public sealed partial class LibraryRepository
                 string match=t.Match==GenerationSearchMatch.Exact
                     ?"v.term_id=(SELECT id FROM generation_search_term WHERE value="+value+")"
                     :"EXISTS(SELECT 1 FROM generation_search_term t WHERE t.id=v.term_id AND instr(t.value,"+value+")>0)";
-                return "(CASE WHEN EXISTS(SELECT 1 FROM generation_search_value v WHERE "+where+" AND "+match+
-                    ") THEN 2 WHEN s.complete=1 AND EXISTS(SELECT 1 FROM generation_search_value v WHERE "+where+
+                string hit="EXISTS(SELECT 1 FROM generation_search_value v WHERE "+where+" AND "+match+")";
+                if(positiveOnly)return hit;
+                return "(CASE WHEN "+hit+
+                    " THEN 2 WHEN s.complete=1 AND EXISTS(SELECT 1 FROM generation_search_value v WHERE "+where+
                     ") THEN 0 ELSE 1 END)";
             }
             string Apply(string expression,GenerationSearchTerm t)=>t.Exclude?"(2-"+expression+")":expression;
-            string truth=q.SameStage
-                ?Across(Reduce("MAX",q.Alternatives.Select(g=>Reduce("MIN",g.Select(t=>Apply(Observe(t),t))))))
-                :Reduce("MAX",q.Alternatives.Select(g=>Reduce("MIN",g.Select(t=>Apply(Across(Observe(t)),t)))));
             conditions.Add("p.status IN ("+Param((int)MetadataStatus.Recognized)+","+Param((int)MetadataStatus.Partial)+")");
-            conditions.Add("("+truth+")=2");
+            if(q.Alternatives.All(g=>g.All(t=>!t.Exclude)))
+            {
+                // In positive-only AND/OR, UNKNOWN and FALSE cannot make a
+                // result TRUE. Test existence directly: no aggregate MAX over
+                // every stage and no second observation lookup for a miss.
+                string Join(string op,IEnumerable<string> args)=>"("+string.Join(" "+op+" ",args)+")";
+                string AnyStage(string predicate)=>"EXISTS(SELECT 1 FROM generation_search_stage s WHERE "+stages+" AND "+predicate+")";
+                string hit=q.SameStage
+                    ?AnyStage(Join("OR",q.Alternatives.Select(g=>Join("AND",g.Select(t=>Observe(t,true))))))
+                    :Join("OR",q.Alternatives.Select(g=>Join("AND",g.Select(t=>AnyStage(Observe(t,true))))));
+                conditions.Add(hit);
+            }
+            else
+            {
+                // Negation must distinguish FALSE from UNKNOWN. Keep the
+                // original three-valued reducer for any exclusion.
+                string truth=q.SameStage
+                    ?Across(Reduce("MAX",q.Alternatives.Select(g=>Reduce("MIN",g.Select(t=>Apply(Observe(t),t))))))
+                    :Reduce("MAX",q.Alternatives.Select(g=>Reduce("MIN",g.Select(t=>Apply(Across(Observe(t)),t)))));
+                conditions.Add("("+truth+")=2");
+            }
         }
         string candidates="";
         if(anchors is { Count: >0 })

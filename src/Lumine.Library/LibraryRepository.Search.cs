@@ -1325,7 +1325,7 @@ public sealed partial class LibraryRepository
             .ConfigureAwait(false);
     }
 
-    private static string BuildQueryPredicate(
+    internal static string BuildQueryPredicate(
         SqliteCommand command,
         long libraryId,
         AssetQuery query,
@@ -1658,7 +1658,7 @@ public sealed partial class LibraryRepository
             conditions.Select(static condition => $"({condition})"));
     }
 
-    private static string GetOrderBy(AssetSortOrder sortOrder) =>
+    internal static string GetOrderBy(AssetSortOrder sortOrder) =>
         sortOrder switch
         {
             AssetSortOrder.ModifiedNewest =>
