@@ -12,6 +12,49 @@ public sealed partial class LibraryRepository
     // Probe and query are separate snapshots. Probe influences cost only:
     // execution always recomputes the full candidate set and exact truth.
     internal const int GenerationSearchAnchorBudget=128;
+
+    // Execution-policy fallback, not an estimate of all dictionary/posting
+    // cardinalities. The bounded planner above/below still treats incomplete
+    // estimates as unknown. Only unrestricted, positive-only queries qualify.
+    // 4k/10k measured broad counts favored complete candidate enumeration;
+    // filtered counts favored correlation. First modified-order page can
+    // use a bounded prefix as a cost hint, never a source of returned IDs.
+    internal static async Task<IReadOnlyList<GenerationSearchTerm>?> ChooseGenerationSearchExecutionAnchorsAsync(
+        SqliteConnection connection,long libraryId,AssetQuery query,bool count,bool firstPage,
+        CancellationToken token)
+    {
+        if(query.Generation is not { } generation)return null;
+        var bounded=await ChooseGenerationSearchAnchorsAsync(connection,generation,token).ConfigureAwait(false);
+        if(bounded is not null)return bounded;
+        if(query.GenerationCoverage is not null||!string.IsNullOrWhiteSpace(query.SearchText)||
+            query.RequiredTags is {Count:>0}||query.MinRating is not null||query.MaxRating is not null||
+            query.Favorite is not null||!string.IsNullOrWhiteSpace(query.StatusLabel)||
+            !string.IsNullOrWhiteSpace(query.ColorLabel)||!string.IsNullOrWhiteSpace(query.FolderPathPrefix)||
+            generation.Alternatives.Count==0||generation.Alternatives.Any(g=>g.Any(t=>t.Exclude)))
+            return null;
+        // Every OR arm has a positive anchor. The real SELECT always
+        // enumerates complete candidates and verifies the entire expression.
+        var anchors=generation.Alternatives.Select(g=>g.OrderBy(t=>t.Match).First()).ToArray();
+        if(count)return anchors;
+        if(!firstPage||query.SortOrder is not (AssetSortOrder.ModifiedNewest or AssetSortOrder.ModifiedOldest)||
+            !anchors.Any(t=>t.Match==GenerationSearchMatch.Contains))return null;
+
+        token.ThrowIfCancellationRequested();
+        using var sample=connection.CreateCommand();
+        string where=BuildQueryPredicate(sample,libraryId,query,null);
+        sample.Parameters.AddWithValue("$generation_prefix_limit",GenerationSearchAnchorBudget);
+        // The existing library/modified/id index supplies at most 128 asset
+        // rows in requested order without a full-catalog sort. MATERIALIZED
+        // prevents predicate pushdown from turning the sample into a scan.
+        // Zero hits does NOT mean no match in the library. It merely favors
+        // the complete candidate route for this first-page request.
+        sample.CommandText="WITH prefix AS MATERIALIZED (SELECT a.* FROM assets a INDEXED BY idx_assets_library_modified_id "+
+            "WHERE a.library_id=$library_id ORDER BY "+GetOrderBy(query.SortOrder)+" LIMIT $generation_prefix_limit) "+
+            "SELECT EXISTS(SELECT 1 FROM prefix a WHERE "+where+");";
+        bool any=Convert.ToInt32(await sample.ExecuteScalarAsync(token).ConfigureAwait(false),CultureInfo.InvariantCulture)!=0;
+        token.ThrowIfCancellationRequested();
+        return any?null:anchors;
+    }
     internal static async Task<IReadOnlyList<GenerationSearchTerm>?> ChooseGenerationSearchAnchorsAsync(
         SqliteConnection connection,GenerationSearchQuery query,CancellationToken token)
     {

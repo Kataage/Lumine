@@ -517,9 +517,8 @@ public sealed partial class LibraryRepository
         // read-only probe and SELECTs on this privately leased connection.
         using var interrupt = GenerationSearchReadInterrupt.Register(connection,query,cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        var generationAnchors = query.Generation is { } generation
-            ? await ChooseGenerationSearchAnchorsAsync(connection,generation,cancellationToken).ConfigureAwait(false)
-            : null;
+        var generationAnchors = await ChooseGenerationSearchExecutionAnchorsAsync(
+            connection,libraryId,query,count:true,firstPage:false,cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where = BuildQueryPredicate(
@@ -875,9 +874,8 @@ public sealed partial class LibraryRepository
         // read-only probe and SELECTs on this privately leased connection.
         using var interrupt = GenerationSearchReadInterrupt.Register(connection,query,cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        var generationAnchors = query.Generation is { } generation
-            ? await ChooseGenerationSearchAnchorsAsync(connection,generation,cancellationToken).ConfigureAwait(false)
-            : null;
+        var generationAnchors = await ChooseGenerationSearchExecutionAnchorsAsync(
+            connection,libraryId,query,count:false,firstPage:cursor is null,cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where = BuildQueryPredicate(

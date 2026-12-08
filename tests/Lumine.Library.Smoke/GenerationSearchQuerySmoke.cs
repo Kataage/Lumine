@@ -138,6 +138,18 @@ internal static class GenerationSearchQuerySmoke
             }
             Require(await LibraryRepository.ChooseGenerationSearchAnchorsAsync(c,Q(model),CancellationToken.None) is null,
                 "dense postings catalog route");
+            var dense=new AssetQuery{Generation=Q(jp)};
+            var absentText=new AssetQuery{Generation=Q(new GenerationSearchTerm(GenerationSearchField.Positive,"absent-text-831",GenerationSearchMatch.Contains))};
+            async Task<IReadOnlyList<GenerationSearchTerm>?> Route(AssetQuery q,bool count,bool firstPage)=>
+                await LibraryRepository.ChooseGenerationSearchExecutionAnchorsAsync(c,library.Id,q,count,firstPage,CancellationToken.None);
+            Require(await Route(dense,true,false) is {Count:1},"unfiltered exact count candidate execution");
+            Require(await Route(dense,false,true) is null,"dense first page stays correlated");
+            Require(await Route(absentText,false,true) is {Count:1},"zero prefix hits candidate execution");
+            Require(await Route(absentText,false,false) is null,"later page keeps bounded planner");
+            Require(await Route(absentText with {Favorite=true},true,false) is null,"ordinary filter count conservative");
+            Require(await Route(absentText with {Favorite=true},false,true) is null,"ordinary filter page conservative");
+            Require(await Route(absentText with {SortOrder=AssetSortOrder.FileNameAscending},false,true) is null,"non-indexed sort conservative");
+            Require(await Route(new AssetQuery{Generation=Q(jp with {Exclude=true})},true,false) is null,"exclusion count conservative");
         }
         await Hits(Q(jp,model),0,1);
         await Hits(Q(jp,model) with {SameStage=false},0,1,2);
