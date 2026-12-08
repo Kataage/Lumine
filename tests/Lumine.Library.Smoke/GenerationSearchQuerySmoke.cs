@@ -220,6 +220,65 @@ internal static class GenerationSearchQuerySmoke
             using var check=c.CreateCommand();check.CommandText="SELECT 1;";
             Require(Convert.ToInt64(check.ExecuteScalar())==1,"same connection usable after interrupt");
         }
+        // Separate native leases in the same WAL catalog: cancelling a
+        // search must not interrupt another reader or roll back a writer.
+        // Keep both readers stepped and the writer transaction active
+        // before cancellation; no assumption about timer scheduling.
+        using(var cancel=new CancellationTokenSource())
+        {
+            await using var target=await db.OpenConnectionAsync(CancellationToken.None);
+            await using var survivor=await db.OpenConnectionAsync(CancellationToken.None);
+            await using var writer=await db.OpenConnectionAsync(CancellationToken.None);
+            using(var interrupt=GenerationSearchReadInterrupt.Register(target,new AssetQuery{Generation=Q(jp)},cancel.Token))
+            {
+                using var targetCmd=target.CreateCommand();
+                targetCmd.CommandText="SELECT 0 UNION ALL SELECT id FROM assets;";
+                using var targetReader=targetCmd.ExecuteReader();
+                Require(targetReader.Read()&&targetReader.GetInt64(0)==0,"target active");
+                using var survivorCmd=survivor.CreateCommand();
+                survivorCmd.CommandText="SELECT 0 UNION ALL SELECT id FROM assets;";
+                using var survivorReader=survivorCmd.ExecuteReader();
+                Require(survivorReader.Read()&&survivorReader.GetInt64(0)==0,"other reader active");
+                using var tx=writer.BeginTransaction();
+                using var write=writer.CreateCommand();
+                write.Transaction=tx;
+                write.CommandText="INSERT INTO generation_search_term(value) VALUES('cancel-isolation-831');";
+                Require(write.ExecuteNonQuery()==1,"other writer active");
+                await Task.Run(()=>cancel.Cancel());
+                bool interrupted=false;
+                try{_ = targetReader.Read();}
+                catch(Microsoft.Data.Sqlite.SqliteException ex) when(ex.SqliteErrorCode==9){interrupted=true;}
+                Require(interrupted,"target interrupted in shared WAL catalog");
+                int survivorRows=0;
+                while(survivorReader.Read())survivorRows++;
+                Require(survivorRows==ids.Length,"unrelated reader completes exactly");
+                tx.Commit();
+            }
+            using var check=writer.CreateCommand();
+            check.CommandText="SELECT count(*) FROM generation_search_term WHERE value='cancel-isolation-831';";
+            Require(Convert.ToInt64(check.ExecuteScalar())==1,"unrelated write committed");
+            check.CommandText="DELETE FROM generation_search_term WHERE value='cancel-isolation-831';";
+            Require(check.ExecuteNonQuery()==1,"fixture cleanup");
+        }
+        // A late cancellation of an earlier request cannot interrupt the
+        // next operation on the same connection after scope disposal.
+        using(var cancel=new CancellationTokenSource())
+        {
+            await using var c=await db.OpenConnectionAsync(CancellationToken.None);
+            using(GenerationSearchReadInterrupt.Register(c,new AssetQuery{Generation=Q(jp)},cancel.Token))
+            {
+                using var first=c.CreateCommand();first.CommandText="SELECT 1;";
+                Require(Convert.ToInt64(first.ExecuteScalar())==1,"first request complete");
+            }
+            using var next=c.CreateCommand();
+            next.CommandText="SELECT 0 UNION ALL SELECT id FROM assets;";
+            using var reader=next.ExecuteReader();
+            Require(reader.Read()&&reader.GetInt64(0)==0,"next request active");
+            await Task.Run(()=>cancel.Cancel());
+            int rows=0;while(reader.Read())rows++;
+            Require(rows==ids.Length,"late cancellation cannot reach next request");
+        }
+        Console.WriteLine("[metadata-831-cancel-isolation] PASS unrelated WAL reader/writer, committed write, disposed registration and late cancellation");
         var cancelQuery=new AssetQuery{Generation=Q(jp)};
         using(var cancel=new CancellationTokenSource())
         {
