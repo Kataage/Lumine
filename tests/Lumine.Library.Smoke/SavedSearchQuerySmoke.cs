@@ -57,6 +57,12 @@ internal static class SavedSearchQuerySmoke
         long id=(await repo.CreateSavedSearchAsync(lib.Id,"saved",basis)).Id!.Value;
         var scope=(await repo.OpenSavedSearchScopeAsync(lib.Id,id))!;
         var saved=new AssetQuery {SavedSearch=scope};
+        await using(var connection=await db.OpenConnectionAsync(CancellationToken.None))
+        {
+            var anchors=await LibraryRepository.ChooseSavedSearchExecutionAnchorsAsync(connection,lib.Id,scope,CancellationToken.None);
+            Require(anchors is {Count:1} && anchors[0].Field==GenerationSearchField.Seed,
+                "bounded seed candidate selected for positive+NOT");
+        }
         Require((await repo.GetOrderedAssetIdsAsync(lib.Id,saved)).ToHashSet().SetEquals(baseline),"initial membership");
         var changes=await repo.SetSavedSearchOverridesAsync(lib.Id,id,1,[
             new(assets[1].Id,assets[1].SourceRevision,SavedSearchDisposition.Exclude),
@@ -92,6 +98,22 @@ internal static class SavedSearchQuerySmoke
             var ranks=await repo.GetAssetIndicesAsync(lib.Id,query,assets.Select(x=>x.Id).ToArray());
             Require(ranks.Count==order.Length&&order.Select((asset,index)=>ranks[asset]==index).All(x=>x),"rank "+sort);
         }
+        // One OR arm is NOT-only, so a candidate set based on the other
+        // arm would silently lose legitimate matches. It must fall back.
+        var notOnlyBasis=new AssetQuery
+        {
+            Generation=new GenerationSearchQuery([
+                [new(GenerationSearchField.Seed,"8")],
+                [new(GenerationSearchField.Negative,"noise",Exclude:true)]])
+        };
+        long notId=(await repo.CreateSavedSearchAsync(lib.Id,"not-only arm",notOnlyBasis)).Id!.Value;
+        var notScope=(await repo.OpenSavedSearchScopeAsync(lib.Id,notId))!;
+        await using(var connection=await db.OpenConnectionAsync(CancellationToken.None))
+            Require(await LibraryRepository.ChooseSavedSearchExecutionAnchorsAsync(connection,lib.Id,notScope,CancellationToken.None)
+                is null,"NOT-only OR arm must not be pruned");
+        Require((await repo.GetOrderedAssetIdsAsync(lib.Id,new AssetQuery{SavedSearch=notScope}))
+            .SequenceEqual(await repo.GetOrderedAssetIdsAsync(lib.Id,notOnlyBasis)),"NOT-only fallback parity");
+
         // Physical source change invalidates the include without changing
         // folder revision. Metadata/normal predicates then decide membership.
         await repo.UpsertAssetsAsync(lib.Id,[new AssetUpsert(paths[2],200,now.AddMinutes(1))]);

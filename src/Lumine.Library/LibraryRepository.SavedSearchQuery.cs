@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Data.Sqlite;
 
 namespace Lumine.Library;
@@ -9,7 +10,8 @@ public sealed partial class LibraryRepository
     // list of members. A stale/foreign/deleted scope fails closed in the same
     // SQL snapshot as the asset read.
     private static string BuildSavedSearchMembershipPredicate(SqliteCommand command,
-        long libraryId, SavedSearchScope scope, bool separateOverrides)
+        long libraryId, SavedSearchScope scope, bool separateOverrides,
+        IReadOnlyList<GenerationSearchTerm>? savedSearchAnchors)
     {
         if (scope.Summary.LibraryId != libraryId) return "0=1";
 
@@ -32,10 +34,30 @@ public sealed partial class LibraryRepository
 
         command.Parameters.AddWithValue("$saved_scope_id", scope.Summary.Id);
         command.Parameters.AddWithValue("$saved_scope_revision", scope.Summary.Revision);
-        // Diagnostic alternative only. The public production path always
-        // uses the default CASE until same-runner evidence selects a route.
+        string candidates = "";
+        if (savedSearchAnchors is { Count: > 0 })
+        {
+            int ordinal = 0;
+            string Param(object value)
+            {
+                string key = "$saved_candidate_" + (ordinal++).ToString(CultureInfo.InvariantCulture);
+                command.Parameters.AddWithValue(key, value);
+                return key;
+            }
+            // Every matching automatic member has a positive anchor in
+            // at least one satisfied OR arm. Explicit inclusions may have
+            // no projection at all, so union their IDs as a superset.
+            // Stale inclusion rows may enter the candidate set, but the
+            // exact CASE below rechecks source revision and full truth.
+            // Neither probe samples nor user-supplied ID lists are used.
+            candidates = "a.id IN (" + BuildGenerationSearchCandidateSql(savedSearchAnchors, Param) +
+                " UNION ALL SELECT o.asset_id FROM saved_search_override o" +
+                " WHERE o.saved_search_id=$saved_scope_id AND o.disposition=1) AND ";
+        }
+        // Diagnostic alternative only. Production retains CASE: measured
+        // count latency was lower than the separate EXISTS alternative.
         if (separateOverrides)
-            return """
+            return candidates + """
                 EXISTS(SELECT 1 FROM saved_search ss
                     WHERE ss.id=$saved_scope_id AND ss.library_id=$library_id
                       AND ss.revision=$saved_scope_revision AND ss.deleted=0)
@@ -51,7 +73,7 @@ public sealed partial class LibraryRepository
         // Disposition 0 = automatic, 1 = include, 2 = exclude. Single
         // primary-key lookup for this asset, and old source revisions are
         // ignored. CASE short-circuits the basis for explicit overrides.
-        return """
+        return candidates + """
             EXISTS(SELECT 1 FROM saved_search ss
                 WHERE ss.id=$saved_scope_id AND ss.library_id=$library_id
                   AND ss.revision=$saved_scope_revision AND ss.deleted=0)

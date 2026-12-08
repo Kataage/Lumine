@@ -93,21 +93,28 @@ internal static partial class GenerationSearchContractSmoke
             resources.Sample();
         }
 
-        // Compare two SQL override shapes, using the exact same product
-        // predicate builder, connection policy, bound values and catalog.
+        // Compare unanchored CASE/EXISTS with the selected candidate+CASE
+        // route on the same runner. Planner cost is logged separately.
         // ID-only first64 is separate from the full AssetInfo API above.
         async Task CompareOverrideRoutes(string name, AssetQuery query, long[] wanted)
         {
-            var pages=new[]{new double[3],new double[3]};
-            var counts=new[]{new double[3],new double[3]};
+            IReadOnlyList<GenerationSearchTerm>? anchors;
+            long planStart=Stopwatch.GetTimestamp();
+            await using(var planConnection=await db.OpenConnectionAsync(token))
+                anchors=await LibraryRepository.ChooseSavedSearchExecutionAnchorsAsync(planConnection,libraryId,query.SavedSearch!,token);
+            double plannerMs=Stopwatch.GetElapsedTime(planStart).TotalMilliseconds;
+            Console.WriteLine($"[smart-835-anchor-choice] phase={name} anchors={anchors?.Count??0} planner_ms={plannerMs:F3}");
+            int routes=anchors is null?2:3;
+            var pages=Enumerable.Range(0,routes).Select(_=>new double[3]).ToArray();
+            var counts=Enumerable.Range(0,routes).Select(_=>new double[3]).ToArray();
             for(int trial=0;trial<3;trial++)
-            for(int arm=0;arm<2;arm++)
+            for(int arm=0;arm<routes;arm++)
             {
-                int route=(trial+arm)%2;
+                int route=(trial+arm)%routes;
                 await using var c=await db.OpenConnectionAsync(token);
                 using var cmd=c.CreateCommand();
                 string where=LibraryRepository.BuildQueryPredicate(cmd,libraryId,query,null,
-                    separateSavedSearchOverrides:route==1);
+                    separateSavedSearchOverrides:route==1,savedSearchAnchors:route==2?anchors:null);
                 const string joins=" FROM assets a LEFT JOIN asset_user_metadata um ON um.asset_id=a.id WHERE ";
                 string pageSql="SELECT a.id"+joins+where+" ORDER BY "+LibraryRepository.GetOrderBy(query.SortOrder)+" LIMIT 64;";
                 if(trial==0)
@@ -135,6 +142,7 @@ internal static partial class GenerationSearchContractSmoke
             }
             Timing(name+"_case_id_only",pages[0],counts[0],wanted.Length);
             Timing(name+"_exists_id_only",pages[1],counts[1],wanted.Length);
+            if(routes==3)Timing(name+"_candidate_case_id_only",pages[2],counts[2],wanted.Length);
         }
 
         // Same catalog with no definition, and unrestricted saved definition.
@@ -154,6 +162,11 @@ internal static partial class GenerationSearchContractSmoke
             var folder=await Create("835 "+name,basis);
             var scoped=ordinary with {SavedSearch=folder.Scope};
             await CompareApis(name+"_no_override",basis,scoped,directExpected,directExpected);
+            if(name is "rare_text" or "absent_text" or "unique_seed")
+            {
+                await VerifyOrderAndPages(name+"_no_override",scoped,directExpected);
+                await CompareOverrideRoutes(name+"_no_override",scoped,directExpected);
+            }
             // 256 exceptions normally, up to 4096 for the dense case.
             // Select disjoint exact IDs from the independent expected set.
             int budget=name=="dense"?Math.Min(count,4096):256;

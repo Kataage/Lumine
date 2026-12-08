@@ -520,13 +520,16 @@ public sealed partial class LibraryRepository
         cancellationToken.ThrowIfCancellationRequested();
         var generationAnchors = await ChooseGenerationSearchExecutionAnchorsAsync(
             connection,libraryId,query,count:true,firstPage:false,cancellationToken).ConfigureAwait(false);
+        var savedSearchAnchors = query.SavedSearch is { } savedScope
+            ? await ChooseSavedSearchExecutionAnchorsAsync(connection,libraryId,savedScope,cancellationToken).ConfigureAwait(false)
+            : null;
         cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where = BuildQueryPredicate(
             command,
             libraryId,
             query,
-            cursor: null, generationAnchors: generationAnchors);
+            cursor: null, generationAnchors: generationAnchors, savedSearchAnchors: savedSearchAnchors);
 
         command.CommandText =
             $"""
@@ -583,6 +586,9 @@ public sealed partial class LibraryRepository
         var generationAnchors = query.Generation is { } generation
             ? await ChooseGenerationSearchAnchorsAsync(connection,generation,cancellationToken).ConfigureAwait(false)
             : null;
+        var savedSearchAnchors = query.SavedSearch is { } savedScope
+            ? await ChooseSavedSearchExecutionAnchorsAsync(connection,libraryId,savedScope,cancellationToken).ConfigureAwait(false)
+            : null;
         cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where =
@@ -590,7 +596,7 @@ public sealed partial class LibraryRepository
                 command,
                 libraryId,
                 query,
-                cursor: null, generationAnchors: generationAnchors);
+                cursor: null, generationAnchors: generationAnchors, savedSearchAnchors: savedSearchAnchors);
         var orderBy =
             GetOrderBy(query.SortOrder);
 
@@ -670,6 +676,9 @@ public sealed partial class LibraryRepository
         var generationAnchors = query.Generation is { } generation
             ? await ChooseGenerationSearchAnchorsAsync(connection,generation,cancellationToken).ConfigureAwait(false)
             : null;
+        var savedSearchAnchors = query.SavedSearch is { } savedScope
+            ? await ChooseSavedSearchExecutionAnchorsAsync(connection,libraryId,savedScope,cancellationToken).ConfigureAwait(false)
+            : null;
         cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where =
@@ -677,7 +686,7 @@ public sealed partial class LibraryRepository
                 command,
                 libraryId,
                 query,
-                cursor: null, generationAnchors: generationAnchors);
+                cursor: null, generationAnchors: generationAnchors, savedSearchAnchors: savedSearchAnchors);
         var orderBy =
             GetOrderBy(query.SortOrder);
 
@@ -880,13 +889,16 @@ public sealed partial class LibraryRepository
         cancellationToken.ThrowIfCancellationRequested();
         var generationAnchors = await ChooseGenerationSearchExecutionAnchorsAsync(
             connection,libraryId,query,count:false,firstPage:cursor is null,cancellationToken).ConfigureAwait(false);
+        var savedSearchAnchors = query.SavedSearch is { } savedScope
+            ? await ChooseSavedSearchExecutionAnchorsAsync(connection,libraryId,savedScope,cancellationToken).ConfigureAwait(false)
+            : null;
         cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where = BuildQueryPredicate(
             command,
             libraryId,
             query,
-            cursor, generationAnchors: generationAnchors);
+            cursor, generationAnchors: generationAnchors, savedSearchAnchors: savedSearchAnchors);
         var orderBy = GetOrderBy(query.SortOrder);
 
         command.CommandText =
@@ -1406,12 +1418,13 @@ public sealed partial class LibraryRepository
         AssetQuery query,
         AssetQueryCursor? cursor,
         IReadOnlyList<GenerationSearchTerm>? generationAnchors = null,
-        bool separateSavedSearchOverrides = false)
+        bool separateSavedSearchOverrides = false,
+        IReadOnlyList<GenerationSearchTerm>? savedSearchAnchors = null)
     {
         var ordinary = BuildOrdinaryQueryPredicate(command, libraryId, query, cursor, generationAnchors);
         if (query.SavedSearch is not { } scope) return ordinary;
         return "(" + ordinary + ") AND (" + BuildSavedSearchMembershipPredicate(command, libraryId, scope,
-            separateSavedSearchOverrides) + ")";
+            separateSavedSearchOverrides, savedSearchAnchors) + ")";
     }
 
     private static string BuildOrdinaryQueryPredicate(
