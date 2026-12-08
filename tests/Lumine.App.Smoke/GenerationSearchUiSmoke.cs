@@ -1,0 +1,270 @@
+using System.Buffers.Binary;
+using System.Text;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Lumine.App;
+using Lumine.Core;
+using Lumine.Core.GenerationMetadata;
+using Lumine.Library;
+
+internal static class GenerationSearchUiSmoke
+{
+    private static void Require(bool ok, string detail)
+    {
+        if (!ok) throw new InvalidOperationException("Generation search UI #833: " + detail);
+    }
+
+    // Same valid PNG pixel payload as #821's actual reader fixture.
+    // Replace metadata only, retaining the original IHDR, IDAT and IEND.
+    private const string BasePng = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAimlUWHRwYXJhbWV0ZXJzAAEAAAB4nHs2femzOWterJqno1CQX1RSlJhZwuWXmp5YklmWqlBQlJ9bUGKlkJRTWsQVXJJaUGylYGSqoxCcmFuQk1pkpeBaCqR0FJzd3BWKkxNzUq0UzIGyqakpVgqGFiYmZuYmJgbmxuYGlqamhmaGIJ2ZVUBFFhUWAOCRJ91BXAbqAAAAFElEQVR4nGNMMeJiwAaYsIoOWgkAgyIAsJ2y/WAAAAAASUVORK5CYII=";
+    private const string Graph = """
+        {
+          "ck":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":"folder/base.safetensors"}},
+          "l1":{"class_type":"LoraLoader","inputs":{"model":["ck",0],"clip":["ck",1],"lora_name":"a/style.safetensors","strength_model":0.8,"strength_clip":-0.2}},
+          "l2":{"class_type":"LoraLoaderModelOnly","inputs":{"model":["l1",0],"lora_name":"b/style.safetensors","strength_model":0}},
+          "p":{"class_type":"CLIPTextEncode","inputs":{"text":"日本語, portrait","clip":["l1",1]}},
+          "p2":{"class_type":"CLIPTextEncode","inputs":{"text":"blue sky","clip":["ck",1]}},
+          "pc":{"class_type":"ConditioningCombine","inputs":{"conditioning_1":["p",0],"conditioning_2":["p2",0]}},
+          "n":{"class_type":"CLIPTextEncode","inputs":{"text":"blur","clip":["ck",1]}},
+          "unused":{"class_type":"CLIPTextEncode","inputs":{"text":"unconnected","clip":["ck",1]}},
+          "latent":{"class_type":"EmptyLatentImage","inputs":{"width":512,"height":768}},
+          "s":{"class_type":"KSampler","inputs":{"model":["l2",0],"positive":["pc",0],"negative":["n",0],"latent_image":["latent",0],"seed":18446744073709551615,"steps":25,"cfg":7.5,"sampler_name":"euler","scheduler":"normal","denoise":1}},
+          "d":{"class_type":"VAEDecode","inputs":{"samples":["s",0],"vae":["ck",2]}},
+          "save":{"class_type":"SaveImage","inputs":{"images":["d",0],"filename_prefix":"x"}}
+        }
+        """;
+    private const string Advanced = """
+        ,"s2":{"class_type":"KSamplerAdvanced","inputs":{"model":["ck",0],"positive":["p2",0],"negative":["n",0],"latent_image":["s",0],"noise_seed":42,"add_noise":"disable","steps":30,"cfg":5,"sampler_name":"euler","scheduler":"normal","start_at_step":10,"end_at_step":30,"return_with_leftover_noise":"disable"}}
+        """;
+
+    private static byte[] Png(string? keyword = null, string? value = null)
+    {
+        byte[] source = Convert.FromBase64String(BasePng);
+        using var output = new MemoryStream();
+        output.Write(source, 0, 8);
+        int offset = 8;
+        while (offset < source.Length)
+        {
+            int length = checked((int)BinaryPrimitives.ReadUInt32BigEndian(source.AsSpan(offset, 4)));
+            string kind = Encoding.ASCII.GetString(source, offset + 4, 4);
+            if (kind == "IDAT" && keyword is not null)
+            {
+                // Uncompressed UTF-8 iTXt: keyword, flag, method, empty
+                // language and translated keyword, then actual text.
+                var data = Encoding.UTF8.GetBytes(keyword + "\0\0\0\0\0" + value);
+                var chunk = new byte[12 + data.Length];
+                BinaryPrimitives.WriteUInt32BigEndian(chunk, (uint)data.Length);
+                Encoding.ASCII.GetBytes("iTXt").CopyTo(chunk, 4);
+                data.CopyTo(chunk, 8);
+                uint crc = uint.MaxValue;
+                foreach (byte b in chunk.AsSpan(4, 4 + data.Length))
+                {
+                    crc ^= b;
+                    for (int bit = 0; bit < 8; bit++)
+                        crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xedb88320u : 0u);
+                }
+                BinaryPrimitives.WriteUInt32BigEndian(chunk.AsSpan(8 + data.Length), ~crc);
+                output.Write(chunk);
+                keyword = null;
+            }
+            if (kind != "iTXt") output.Write(source, offset, length + 12);
+            offset += length + 12;
+        }
+        return output.ToArray();
+    }
+
+    private static Button Button(Window window, string label) =>
+        window.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == label);
+
+    private static T Named<T>(Window window, string name) where T : Control =>
+        window.GetVisualDescendants().OfType<T>().Single(c => AutomationProperties.GetName(c) == name);
+
+    private static void Click(Button button) =>
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    internal static async Task RunAsync(string parent, Action<Window, string> capture)
+    {
+        var root = Path.Combine(parent, "generation-ui-833");
+        var libraryRoot = Path.Combine(root, "images");
+        var otherRoot = Path.Combine(root, "other");
+        Directory.CreateDirectory(libraryRoot);
+        Directory.CreateDirectory(otherRoot);
+        var paths = AppDataPaths.FromRoot(Path.Combine(root, "data"));
+        var multi = Graph.TrimEnd()[..^1].Replace("\"samples\":[\"s\",0]", "\"samples\":[\"s2\",0]", StringComparison.Ordinal) + Advanced + "}";
+        string flat = "flat portrait, <lora:folder/style:0.6>\nNegative prompt: blur\nSteps: 25, Sampler: Euler, CFG scale: 7, Seed: 7, Size: 8x8, Model: folder/flat.safetensors, Model hash: abc123";
+        var files = new Dictionary<string, byte[]>
+        {
+            ["multi.png"] = Png("prompt", multi),
+            ["flat.png"] = Png("parameters", flat),
+            ["missing.png"] = Png(),
+            ["pending.png"] = Png("parameters", flat),
+            ["partial.png"] = Png("prompt", Graph.Replace("\"class_type\":\"ConditioningCombine\"", "\"class_type\":\"UnknownCustom\"", StringComparison.Ordinal))
+        };
+        foreach (var item in files) File.WriteAllBytes(Path.Combine(libraryRoot, item.Key), item.Value);
+        File.WriteAllBytes(Path.Combine(otherRoot, "other.png"), Png());
+        var previousSetting = Environment.GetEnvironmentVariable("LUMINE_GENERATION_INGESTION");
+        // This scenario owns controlled publication; do not race the default
+        // ingestion worker. Its normal activation has separate existing tests.
+        Environment.SetEnvironmentVariable("LUMINE_GENERATION_INGESTION", "0");
+        var window = new MainWindow(paths, CoreResourcePolicy.Default) { Width = 1024, Height = 720 };
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        window.Closed += (_, _) => closed.TrySetResult();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            window.Show();
+            await window.OpenLibraryAsync(libraryRoot);
+            var runtime = window.CurrentRuntime ?? throw new InvalidOperationException("fixture runtime missing");
+            var shell = window.CurrentShell ?? throw new InvalidOperationException("fixture shell missing");
+            var browse = window.BrowseControlsForSmoke ?? throw new InvalidOperationException("fixture Browse missing");
+            Require(runtime.AssetCount == files.Count, "initial real scan");
+            var repository = new LibraryRepository(new LibraryDatabase(paths.DatabasePath));
+            var coordinator = new GenerationMetadataCoordinator(repository);
+            async Task Publish(string name)
+            {
+                var parsed = await coordinator.LoadAsync(runtime.Library.Id, name);
+                Require(parsed.Status == GenerationMetadataLoadStatus.Stored && parsed.Document is not null, "real PNG parse: " + name);
+                Require(await repository.PublishGenerationSearchAsync(parsed.Document!.Source, name) == GenerationSearchPublishOutcome.Published,
+                    "real PNG projection: " + name);
+            }
+            foreach (var name in files.Keys.Where(name => name != "pending.png")) await Publish(name);
+
+            GenerationSearchSelection Select(GenerationSearchQuery? query = null, GenerationSearchCoverage? coverage = null)
+            {
+                var draft = GenerationSearchDraft.FromApplied(query, coverage);
+                Require(draft.TryBuild(out var selection, out _), "fixture query valid");
+                return selection!;
+            }
+            async Task Names(params string[] expected)
+            {
+                Require(ReferenceEquals(window.CurrentShell, shell), "in-place shell");
+                Require(runtime.AssetCount == expected.Length, $"count {runtime.AssetCount}, expected {expected.Length}: {string.Join(",", expected)}");
+                var names = new List<string>();
+                for (int i = 0; i < runtime.AssetCount; i++)
+                    names.Add((await runtime.ViewerSession.GetAssetAsync(i)).RelativePath);
+                Require(names.Order(StringComparer.Ordinal).SequenceEqual(expected.Order(StringComparer.Ordinal)), "exact Viewer membership");
+            }
+            async Task Apply(GenerationSearchSelection selection, params string[] expected)
+            {
+                await browse.SetGenerationForSmokeAsync(selection);
+                await Names(expected);
+            }
+
+            // Invoke the actual editor owner and route real Button.Click
+            // events. Invalid Seed must not close the modal or run a query.
+            var edit = browse.EditGenerationForSmokeAsync();
+            Dispatcher.UIThread.RunJobs();
+            var dialog = browse.GenerationDialogForSmoke ?? throw new InvalidOperationException("editor missing");
+            Click(Button(dialog, "OR グループを追加"));
+            Dispatcher.UIThread.RunJobs();
+            Named<ComboBox>(dialog, "検索項目").SelectedIndex = 4;
+            Named<TextBox>(dialog, "検索値").Text = "01";
+            Click(Button(dialog, "検索を適用"));
+            Require(!edit.IsCompleted && dialog.IsVisible && runtime.AssetCount == files.Count,
+                "invalid seed must remain editable without query");
+            Require(!string.IsNullOrWhiteSpace(Named<TextBlock>(dialog, "検索条件の入力エラー").Text), "localized validation");
+            Named<TextBox>(dialog, "検索値").Text = "7";
+            // Narrow owner: scroll body and fixed reachable footer.
+            window.Width = 560; window.Height = 460;
+            Dispatcher.UIThread.RunJobs();
+            var apply = Button(dialog, "検索を適用");
+            var origin = apply.TranslatePoint(new Point(0, 0), dialog);
+            Require(origin is { } p && p.X >= 0 && p.Y >= 0
+                && p.X + apply.Bounds.Width <= dialog.Bounds.Width + 1
+                && p.Y + apply.Bounds.Height <= dialog.Bounds.Height + 1,
+                "narrow dialog Apply within client bounds");
+            Require(apply.Focus(), "Apply keyboard focus");
+            capture(dialog, "generation-search-editor-narrow");
+            Click(apply);
+            await edit.WaitAsync(TimeSpan.FromSeconds(10));
+            await Names("flat.png");
+            window.Width = 1024; window.Height = 720;
+
+            var seed42 = new GenerationSearchTerm(GenerationSearchField.Seed, "42");
+            var jp = new GenerationSearchTerm(GenerationSearchField.Positive, "日本", GenerationSearchMatch.Contains);
+            var same = new GenerationSearchQuery([[seed42, jp]]);
+            await Apply(Select(same));
+            Require(shell.IsNoMatchStateVisibleForSmoke, "typed no-match surface");
+            capture(window, "generation-search-indexed-no-match");
+            await Apply(Select(same with { SameStage = false }), "multi.png");
+            var lora = new GenerationSearchTerm(GenerationSearchField.Lora, "a/style.safetensors", Role: "positive_clip");
+            // Partial observations can be positive; do not assert unknown
+            // fields are false. Explicit status keeps this test independent
+            // of partial graph's surviving observations.
+            await Apply(Select(new GenerationSearchQuery([[lora]], Status: MetadataStatus.Recognized)), "multi.png");
+            await Apply(Select(new GenerationSearchQuery([], Status: MetadataStatus.Partial)), "partial.png");
+            await Apply(Select(new GenerationSearchQuery([], Status: MetadataStatus.Missing)), "missing.png");
+            await Apply(Select(coverage: GenerationSearchCoverage.AwaitingMetadata), "pending.png");
+
+            var seed7 = Select(new GenerationSearchQuery([[new GenerationSearchTerm(GenerationSearchField.Seed, "7")]]));
+            await Apply(seed7, "flat.png");
+            await Publish("pending.png");
+            // Same condition, changed coverage; refresh must actually run.
+            await browse.RefreshGenerationForSmokeAsync();
+            await Names("flat.png", "pending.png");
+            var cancel = browse.EditGenerationForSmokeAsync();
+            Dispatcher.UIThread.RunJobs();
+            var cancelDialog = browse.GenerationDialogForSmoke!;
+            Named<TextBox>(cancelDialog, "検索値").Text = "42";
+            Click(Button(cancelDialog, "キャンセル"));
+            await cancel.WaitAsync(TimeSpan.FromSeconds(10));
+            await Names("flat.png", "pending.png");
+
+            // Supersede an actual mounted transaction after Prepare but
+            // before read; latest query must own the final visible Viewer.
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            window.BrowseBeforeReadForSmokeAsync = async token =>
+            {
+                using var registration = token.Register(() => cancelled.TrySetResult());
+                entered.TrySetResult();
+                await release.Task;
+            };
+            var first = browse.SetGenerationForSmokeAsync(Select(same));
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            window.BrowseBeforeReadForSmokeAsync = null;
+            var latest = browse.SetGenerationForSmokeAsync(seed7);
+            await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(!latest.IsCompleted, "latest waits for mandatory recovery");
+            release.TrySetResult();
+            await Task.WhenAll(first, latest).WaitAsync(TimeSpan.FromSeconds(10));
+            await Names("flat.png", "pending.png");
+
+            // Switch while a real session has already been published.
+            release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var swapped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            window.BrowseAfterSwapForSmokeAsync = async () =>
+            {
+                swapped.TrySetResult();
+                await release.Task;
+            };
+            var old = browse.SetGenerationForSmokeAsync(Select(same with { SameStage = false }));
+            await swapped.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            window.BrowseAfterSwapForSmokeAsync = null;
+            var switchTask = window.OpenLibraryAsync(otherRoot);
+            Require(!switchTask.IsCompleted, "switch must join committed rebind");
+            release.TrySetResult();
+            await Task.WhenAll(old, switchTask).WaitAsync(TimeSpan.FromSeconds(20));
+            Require(window.CurrentRuntime is { } other && other.LibraryRoot == otherRoot
+                && other.AssetCount == 1 && other.CurrentQuery?.Generation is null
+                && window.BrowseControlsForSmoke?.State.Generation is null,
+                "retired query cannot contaminate new library");
+            foreach (var item in files)
+                Require(File.ReadAllBytes(Path.Combine(libraryRoot, item.Key)).SequenceEqual(item.Value), "source unchanged");
+            Console.WriteLine("[metadata-833-mounted] PNG reader/projection -> actual dialog/Browse/Viewer; exact membership, scope, pending/Missing, refresh, cancel, narrow footer, supersede and switch passed");
+        }
+        finally
+        {
+            window.BrowseBeforeReadForSmokeAsync = null;
+            window.BrowseAfterSwapForSmokeAsync = null;
+            release.TrySetResult();
+            window.Close();
+            try { await closed.Task.WaitAsync(TimeSpan.FromSeconds(20)); }
+            finally { Environment.SetEnvironmentVariable("LUMINE_GENERATION_INGESTION", previousSetting); }
+        }
+    }
+}

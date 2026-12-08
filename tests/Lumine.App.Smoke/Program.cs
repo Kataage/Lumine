@@ -1706,6 +1706,7 @@ try
                 && fatalStartup.Content is not null,
                 "Fatal/bootstrap failure did not render a Lumine product-state window.");
             fatalStartup.Close();
+            await GenerationSearchUiSmoke.RunAsync(root, CaptureVisualEvidence);
 
             // Strict navigation acceptance: large secondary collections must
             // stay virtualized, active/offline/disabled library rows must

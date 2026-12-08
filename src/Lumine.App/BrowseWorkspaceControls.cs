@@ -1459,6 +1459,12 @@ internal sealed class BrowseWorkspaceControls : UserControl
             });
     }
 
+    internal Window? GenerationDialogForSmoke => _generationDialog;
+    internal Task EditGenerationForSmokeAsync() => EditGenerationSearchAsync();
+    internal Task RefreshGenerationForSmokeAsync() => RefreshGenerationResultsAsync();
+    internal Task SetGenerationForSmokeAsync(GenerationSearchSelection? selection) =>
+        SetStateAsync(State with { Generation = selection });
+
     private async Task RefreshGenerationResultsAsync()
     {
         if (_transientDisposed || State.Generation?.IsActive != true) return;
@@ -1473,6 +1479,7 @@ internal sealed class BrowseWorkspaceControls : UserControl
         if (_transientDisposed || _generationDialog is not null
             || TopLevel.GetTopLevel(this) is not Window owner) return;
         _filterFlyout.Hide();
+        _filterButton.Focus();
         var dialog = GenerationSearchEditor.Create(owner, State.Generation);
         _generationDialog = dialog;
         try

@@ -682,6 +682,9 @@ public sealed class MainWindow : Window
     // before it may commit UI navigation, to prove the close barrier drains
     // its callback even if cancellation arrives after the database work.
     internal Func<Task>? RescanAfterReconcileForSmokeAsync { get; set; }
+    // Mounted query transaction barriers. Null in production.
+    internal Func<CancellationToken, Task>? BrowseBeforeReadForSmokeAsync { get; set; }
+    internal Func<Task>? BrowseAfterSwapForSmokeAsync { get; set; }
 
     // Mounted ownership-only seam after a real CoreViewerRuntime.OpenAsync:
     // hold an older open's *locally owned* runtime while a newer one wins.
@@ -3787,12 +3790,17 @@ public sealed class MainWindow : Window
             if (existingShell is not null)
                 queryUiState = await existingShell.PrepareForQueryChangeAsync();
 
+            if (BrowseBeforeReadForSmokeAsync is { } beforeRead)
+                await beforeRead(token);
             token.ThrowIfCancellationRequested();
             // Microsoft.Data.Sqlite async methods can execute synchronous
             // native work. Keep count/rank off the Dispatcher; the queue
             // still owns and joins this task before runtime disposal.
             indices = await Task.Run(() => runtime.ApplyQueryWithSelectionAsync(query,
                 queryUiState?.SelectedAssetIds ?? Array.Empty<long>(), token), token);
+
+            if (BrowseAfterSwapForSmokeAsync is { } afterSwap)
+                await afterSwap();
 
             // Publication is the commit boundary. Even if superseded during
             // disposal of the old session, always finish rebind. Never

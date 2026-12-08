@@ -155,7 +155,7 @@ internal static class GenerationSearchEditor
             var value = LumineDesign.ConfigureTextBox(new TextBox
             {
                 Text = initial?.Value ?? string.Empty, PlaceholderText = "検索値",
-                AcceptsReturn = true, TextWrapping = TextWrapping.Wrap
+                AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 120
             });
             AutomationProperties.SetName(value, "検索値");
             var role = LumineDesign.ConfigureTextBox(new TextBox
@@ -270,6 +270,11 @@ internal static class GenerationSearchEditor
         Grid.SetRow(footer, 1);
         root.Children.Add(footer);
         dialog.Content = root;
+        dialog.Opened += (_, _) =>
+        {
+            if (groups.Count > 0) groups[0].Rows[0].Field.Focus();
+            else addGroup.Focus();
+        };
         return dialog;
     }
 }
