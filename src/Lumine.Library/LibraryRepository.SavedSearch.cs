@@ -52,6 +52,56 @@ public sealed partial class LibraryRepository
         return results.AsReadOnly();
     }
 
+    // The single bounded persisted deletion is discoverable after restart.
+    // No query payload is decoded just to show the Undo affordance.
+    public async Task<SavedSearchSummary?> GetDeletedSavedSearchAsync(long libraryId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
+        await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT id,library_id,name,revision,created_at_utc_ticks,updated_at_utc_ticks
+            FROM saved_search WHERE library_id=$library AND deleted=1;
+            """;
+        command.Parameters.AddWithValue("$library", libraryId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+            ? ReadSavedSearchSummary(reader) : null;
+    }
+
+    // Rename does not decode/re-encode the payload or touch exceptions. An
+    // unknown-version definition remains recoverable for management.
+    public async Task<SavedSearchWriteResult> RenameSavedSearchAsync(long libraryId, long id,
+        long expectedRevision, string name, CancellationToken cancellationToken = default)
+    {
+        ValidateSavedSearchIdentity(libraryId, id, expectedRevision);
+        var normalized = NormalizeSavedSearchName(name);
+        await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        using var transaction = connection.BeginTransaction();
+        if (await SavedSearchRevisionAsync(connection, transaction, libraryId, id, false, cancellationToken)
+            .ConfigureAwait(false) != expectedRevision)
+            return new(SavedSearchWriteStatus.Conflict);
+        if (await SavedSearchNameExistsAsync(connection, transaction, libraryId, id, normalized.Key,
+            cancellationToken).ConfigureAwait(false) != 0)
+            return new(SavedSearchWriteStatus.NameConflict);
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            UPDATE saved_search SET name=$name,name_key=$key,revision=revision+1,updated_at_utc_ticks=$now
+            WHERE library_id=$library AND id=$id AND revision=$expected AND deleted=0;
+            """;
+        BindSavedSearchIdentity(command, libraryId, id, expectedRevision);
+        command.Parameters.AddWithValue("$name", normalized.Name);
+        command.Parameters.AddWithValue("$key", normalized.Key);
+        command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.UtcTicks);
+        if (await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
+            return new(SavedSearchWriteStatus.Conflict);
+        cancellationToken.ThrowIfCancellationRequested();
+        transaction.Commit();
+        return new(SavedSearchWriteStatus.Applied, id, expectedRevision + 1);
+    }
+
     public async Task<SavedSearchDefinition?> GetSavedSearchAsync(long libraryId, long id,
         CancellationToken cancellationToken = default)
     {

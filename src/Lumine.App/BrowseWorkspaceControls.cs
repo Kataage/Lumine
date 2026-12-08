@@ -1385,6 +1385,18 @@ internal sealed class BrowseWorkspaceControls : UserControl
         return SetStateAsync(new BrowseFilterState(SortOrder: scope.Query.SortOrder, SavedSearch: scope));
     }
 
+    internal Task ReplaceSavedSearchScopeAsync(SavedSearchScope? scope)
+    {
+        _searchDebounce?.Cancel();
+        return SetStateAsync(State with { SavedSearch = scope });
+    }
+
+    internal Task ExitSavedSearchAndFolderAsync()
+    {
+        _searchDebounce?.Cancel();
+        return SetStateAsync(State with { SavedSearch = null, FolderPath = null });
+    }
+
     public Task SetFolderScopeAsync(
         string? folderPath) =>
         SetStateAsync(

@@ -1873,7 +1873,9 @@ public sealed class MainWindow : Window
                             _browseFilterState.FolderPath,
                             _expandedFolderPaths,
                             ApplyFolderScopeAsync,
-                            ReportNavigationError),
+                            ReportNavigationError,
+                            OpenSavedSearchManagerAsync,
+                            _browseFilterState.SavedSearch?.Summary.Name),
                 "タグ" =>
                     _runtime is null
                         ? ProductNavigationViews.CreateNoLibrary(
@@ -2920,8 +2922,9 @@ public sealed class MainWindow : Window
     {
         if (_browseControls is not null)
         {
-            return _browseControls.SetFolderScopeAsync(
-                folderPath);
+            return string.IsNullOrWhiteSpace(folderPath) && _browseFilterState.SavedSearch is not null
+                ? _browseControls.ExitSavedSearchAndFolderAsync()
+                : _browseControls.SetFolderScopeAsync(folderPath);
         }
 
         _browseFilterState =
@@ -3919,13 +3922,26 @@ public sealed class MainWindow : Window
         long libraryId = runtime.Library.Id;
         // The current Browse condition is a snapshot, not the modal draft.
         // Never save a nested scope or silently flatten manual exceptions.
-        var state = controls.State;
-        var basis = BuildBrowseQuery() ?? new AssetQuery();
         try
         {
-            var items = await Task.Run(() => repository.ListSavedSearchesAsync(libraryId, token), token);
+            // Save only the query actually applied to the runtime, not a
+            // queued/debounced edit that may be canceled or fail.
+            await _browseQueries.DrainAsync();
             if (!Current()) return;
-            var dialog = SavedSearchManagerDialog.Create(this, items, state);
+            var state = controls.State;
+            var basis = runtime.CurrentQuery ?? new AssetQuery();
+            var items = await Task.Run(() => repository.ListSavedSearchesAsync(libraryId, token), token);
+            var deleted = await Task.Run(() => repository.GetDeletedSavedSearchAsync(libraryId, token), token);
+            if (!Current()) return;
+            // Do not save an outdated snapshot if another Browse action ran
+            // while loading the summaries. Reopen the manager to retry.
+            if (!ReferenceEquals(controls.State, state) ||
+                !ReferenceEquals(runtime.CurrentQuery, basis) && runtime.CurrentQuery is not null)
+            {
+                _status.Text = "検索条件が更新されました。スマートフォルダーを開き直してください。";
+                return;
+            }
+            var dialog = SavedSearchManagerDialog.Create(this, items, state, basis, deleted);
             _savedSearchDialog = dialog;
             SavedSearchManagerChoice? choice;
             try
@@ -3939,26 +3955,74 @@ public sealed class MainWindow : Window
             if (!Current() || choice is null) return;
 
             long id;
-            if (choice.CreateName is { } name)
+            SavedSearchWriteResult? write = null;
+            var target = choice.Target;
+            switch (choice.Action)
             {
-                if (state.SavedSearch is not null || basis.SavedSearch is not null)
-                    return;
-                var created = await Task.Run(() => repository.CreateSavedSearchAsync(libraryId, name, basis, token), token);
-                if (!Current()) return;
-                if (created.Status != SavedSearchWriteStatus.Applied || created.Id is not long createdId)
-                {
-                    _status.Foreground = LumineDesign.Warning;
-                    _status.Text = created.Status == SavedSearchWriteStatus.NameConflict
-                        ? "同じ名前のスマートフォルダーが存在します。"
-                        : "スマートフォルダーを保存できませんでした。件数やライブラリを確認してください。";
-                    return;
-                }
-                id = createdId;
+                case SavedSearchManagerAction.Create:
+                    if (state.SavedSearch is not null || basis.SavedSearch is not null || choice.Name is null) return;
+                    write = await Task.Run(() => repository.CreateSavedSearchAsync(libraryId, choice.Name, basis, token), token);
+                    break;
+                case SavedSearchManagerAction.Open:
+                    if (target is null) return;
+                    break;
+                case SavedSearchManagerAction.Rename:
+                    if (target is null || choice.Name is null) return;
+                    write = await Task.Run(() => repository.RenameSavedSearchAsync(libraryId, target.Id,
+                        target.Revision, choice.Name, token), token);
+                    break;
+                case SavedSearchManagerAction.ReplaceConditions:
+                    if (target is null || state.SavedSearch is not null || basis.SavedSearch is not null) return;
+                    write = await Task.Run(() => repository.UpdateSavedSearchAsync(libraryId, target.Id,
+                        target.Revision, target.Name, basis, token), token);
+                    break;
+                case SavedSearchManagerAction.Delete:
+                    if (target is null) return;
+                    write = await Task.Run(() => repository.DeleteSavedSearchAsync(libraryId, target.Id, target.Revision, token), token);
+                    break;
+                case SavedSearchManagerAction.Restore:
+                    if (target is null) return;
+                    write = await Task.Run(() => repository.UndoDeleteSavedSearchAsync(libraryId, target.Id, target.Revision, token), token);
+                    break;
+                default: return;
             }
-            else if (choice.OpenId is long existingId)
-                id = existingId;
-            else return;
-
+            if (!Current()) return;
+            if (write is not null && write.Status != SavedSearchWriteStatus.Applied)
+            {
+                _status.Foreground = LumineDesign.Warning;
+                _status.Text = write.Status switch
+                {
+                    SavedSearchWriteStatus.NameConflict => "同じ名前のスマートフォルダーが存在します。",
+                    SavedSearchWriteStatus.Conflict => "スマートフォルダーが変更されています。管理画面を開き直してください。",
+                    SavedSearchWriteStatus.LimitReached => "スマートフォルダーの保存上限に達しています。",
+                    _ => "スマートフォルダーの操作を完了できませんでした。"
+                };
+                return;
+            }
+            id = write?.Id ?? target?.Id ?? 0;
+            if (id <= 0) return;
+            if (choice.Action == SavedSearchManagerAction.Delete)
+            {
+                if (controls.State.SavedSearch?.Summary.Id == id)
+                    await controls.ReplaceSavedSearchScopeAsync(null);
+                if (Current())
+                {
+                    _status.Foreground = LumineDesign.MutedForeground;
+                    _status.Text = "スマートフォルダーを削除しました。管理画面から直近の削除を取り消せます。";
+                }
+                return;
+            }
+            // Rename/restore of another folder must not change the active view.
+            // Rename of the active folder refreshes only the immutable scope,
+            // retaining its transient filters and sort.
+            if (choice.Action is SavedSearchManagerAction.Rename or SavedSearchManagerAction.Restore
+                && controls.State.SavedSearch?.Summary.Id != id)
+            {
+                _status.Foreground = LumineDesign.MutedForeground;
+                _status.Text = choice.Action == SavedSearchManagerAction.Rename
+                    ? "スマートフォルダー名を変更しました。" : "スマートフォルダーを復元しました。";
+                return;
+            }
             var scope = await Task.Run(() => repository.OpenSavedSearchScopeAsync(libraryId, id, token), token);
             if (!Current()) return;
             if (scope is null)
@@ -3967,7 +4031,10 @@ public sealed class MainWindow : Window
                 _status.Text = "スマートフォルダーが削除されたか、利用できません。";
                 return;
             }
-            await controls.OpenSavedSearchScopeAsync(scope);
+            if (choice.Action == SavedSearchManagerAction.Rename)
+                await controls.ReplaceSavedSearchScopeAsync(scope);
+            else
+                await controls.OpenSavedSearchScopeAsync(scope);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {

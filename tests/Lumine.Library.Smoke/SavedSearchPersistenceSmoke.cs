@@ -105,11 +105,18 @@ internal static class SavedSearchPersistenceSmoke
             (await repo.ListSavedSearchesAsync(library.Id)).Count == 0, "delete hides definition");
         Require((await repo.UndoDeleteSavedSearchAsync(foreign.Id,id,4)).Status == SavedSearchWriteStatus.Conflict,
             "foreign undo");
+        var tombstone = await repo.GetDeletedSavedSearchAsync(library.Id);
+        Require(tombstone?.Id == id && tombstone.Revision == 4 &&
+            await repo.GetDeletedSavedSearchAsync(foreign.Id) is null, "scoped deletion summary");
         var collision = await repo.CreateSavedSearchAsync(library.Id,"作品",query);
         Require((await repo.UndoDeleteSavedSearchAsync(library.Id,id,4)).Status == SavedSearchWriteStatus.NameConflict,
             "undo collision does not overwrite");
-        Require((await repo.UpdateSavedSearchAsync(library.Id,collision.Id!.Value,1,"別作品",query)).Status == SavedSearchWriteStatus.Applied,
+        Require((await repo.RenameSavedSearchAsync(library.Id,collision.Id!.Value,1,"別作品")).Status == SavedSearchWriteStatus.Applied,
             "rename collision");
+        Require((await repo.RenameSavedSearchAsync(library.Id,collision.Id.Value,1,"stale")).Status == SavedSearchWriteStatus.Conflict,
+            "stale rename");
+        Require(SavedSearchCodec.Encode((await repo.GetSavedSearchAsync(library.Id,collision.Id.Value))!.Query)
+            .SequenceEqual(SavedSearchCodec.Encode(query)), "rename preserves exact payload");
         LibraryDatabase.ClearPools();
         repo = new LibraryRepository(new LibraryDatabase(db.DatabasePath));
         Require((await repo.UndoDeleteSavedSearchAsync(library.Id,id,4)).Revision == 5, "undo survives reopen");

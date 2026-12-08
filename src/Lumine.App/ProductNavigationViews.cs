@@ -415,7 +415,9 @@ internal static class ProductNavigationViews
         string? selectedFolder,
         ISet<string> expandedFolders,
         Func<string?, Task> selectFolder,
-        Action<string>? reportError = null)
+        Action<string>? reportError = null,
+        Func<Task>? openSavedSearches = null,
+        string? activeSavedSearchName = null)
     {
         ArgumentNullException.ThrowIfNull(folders);
         ArgumentNullException.ThrowIfNull(expandedFolders);
@@ -443,7 +445,7 @@ internal static class ProductNavigationViews
                 RowSpacing = LumineDesign.Space6
             };
 
-        var allSelected = selectedFolder is null;
+        var allSelected = selectedFolder is null && activeSavedSearchName is null;
         var all =
             new Button
             {
@@ -469,7 +471,25 @@ internal static class ProductNavigationViews
             all,
             () => selectFolder(null),
             reportError);
-        root.Children.Add(all);
+        // Keep the existing virtualized physical folder body. The smart
+        // manager is lazy: no definition list or per-folder count at startup.
+        var header = new StackPanel { Spacing = LumineDesign.Space6 };
+        header.Children.Add(all);
+        if (openSavedSearches is not null)
+        {
+            var smart = LumineDesign.ConfigureSecondaryButton(new Button
+            {
+                Content = activeSavedSearchName is null
+                    ? "スマートフォルダー…"
+                    : "✓ スマートフォルダー：" + activeSavedSearchName,
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            });
+            AutomationProperties.SetName(smart, "スマートフォルダー管理");
+            ToolTip.SetTip(smart, activeSavedSearchName ?? "保存した検索条件を開く・管理する");
+            AttachAsync(smart, openSavedSearches, reportError);
+            header.Children.Add(smart);
+        }
+        root.Children.Add(header);
 
         Control body;
         if (folders.Count == 0)
