@@ -82,6 +82,8 @@ public sealed class MainWindow : Window
     private bool _deferredNavigationRefreshQueued;
     private string? _renderedNavigationDestination;
     private CoreViewerRuntime? _runtime;
+    private CoreViewerRuntime? _browseRetiringRuntime;
+    private readonly LatestBrowseQueryQueue _browseQueries = new();
     private CoreViewerShell? _shell;
     private bool _closeStarted;
     private bool _closeCompleted;
@@ -2868,6 +2870,7 @@ public sealed class MainWindow : Window
     private async Task CloseActiveLibraryAsync(
         string status)
     {
+        _browseControls?.DisposeTransientWork();
         await DisposeCurrentRuntimeAsync();
 
         _browseControls?.DisposeTransientWork();
@@ -3160,11 +3163,15 @@ public sealed class MainWindow : Window
     private async Task OnBrowseFiltersChangedAsync(
         BrowseFilterState state)
     {
-        _browseFilterState =
-            state
-            ?? throw new ArgumentNullException(nameof(state));
+        ArgumentNullException.ThrowIfNull(state);
+        var runtime = _runtime;
+        if (_closeStarted || runtime is null || ReferenceEquals(runtime, _browseRetiringRuntime)) return;
+        _browseFilterState = state;
 
         await ApplyBrowseQueryAsync();
+        if (_closeStarted || !ReferenceEquals(_runtime, runtime)
+            || ReferenceEquals(runtime, _browseRetiringRuntime)
+            || !ReferenceEquals(_browseFilterState, state)) return;
 
         // The tag manager owns transient search/manage state. Rebuilding the
         // entire navigation surface after every tag toggle would erase that
@@ -3748,90 +3755,78 @@ public sealed class MainWindow : Window
         StartNavigationRefresh();
     }
 
-    private async Task ApplyBrowseQueryAsync()
+    private Task ApplyBrowseQueryAsync()
     {
         var runtime = _runtime;
-        if (runtime is null)
-        {
-            return;
-        }
+        if (_closeStarted || runtime is null || ReferenceEquals(runtime, _browseRetiringRuntime))
+            return Task.CompletedTask;
 
-        var query =
-            BuildBrowseQuery();
-        var existingShell =
-            _shell;
-        // Prepare/Rebind may recycle the focused Gallery tile before
-        // No Match is presented. Capture keyboard ownership first.
-        var galleryHadKeyboardFocus =
-            existingShell?.HasGalleryKeyboardFocus == true;
-        CoreViewerQueryUiState? queryUiState =
-            null;
+        var query = BuildBrowseQuery();
+        var state = _browseFilterState;
+        // The entire UI transaction is serialized, not just SQLite. A
+        // superseded queued request never prepares/rebinds a Viewer.
+        return _browseQueries.Enqueue(token => ApplyBrowseQueryOwnedAsync(runtime, query, state, token));
+    }
 
+    private async Task ApplyBrowseQueryOwnedAsync(
+        CoreViewerRuntime runtime, AssetQuery? query, BrowseFilterState state, CancellationToken token)
+    {
+        bool Current() => !token.IsCancellationRequested && !_closeStarted
+            && ReferenceEquals(_runtime, runtime) && !ReferenceEquals(runtime, _browseRetiringRuntime);
+        if (!Current()) return;
+
+        var existingShell = _shell;
+        var galleryHadKeyboardFocus = existingShell?.HasGalleryKeyboardFocus == true;
+        CoreViewerQueryUiState? queryUiState = null;
+        IReadOnlyDictionary<long, long>? indices = null;
+        bool rebound = false;
+        var previousQuery = runtime.CurrentQuery;
         try
         {
+            _status.Foreground = LumineDesign.MutedForeground;
+            _status.Text = "表示を更新しています…";
             if (existingShell is not null)
+                queryUiState = await existingShell.PrepareForQueryChangeAsync();
+
+            token.ThrowIfCancellationRequested();
+            // Microsoft.Data.Sqlite async methods can execute synchronous
+            // native work. Keep count/rank off the Dispatcher; the queue
+            // still owns and joins this task before runtime disposal.
+            indices = await Task.Run(() => runtime.ApplyQueryWithSelectionAsync(query,
+                queryUiState?.SelectedAssetIds ?? Array.Empty<long>(), token), token);
+
+            // Publication is the commit boundary. Even if superseded during
+            // disposal of the old session, always finish rebind. Never
+            // cancel halfway through reattaching the existing shell.
+            if (existingShell is not null && queryUiState is not null)
             {
-                _status.Foreground =
-                    LumineDesign.MutedForeground;
-                _status.Text =
-                    "表示を更新しています…";
-                queryUiState =
-                    await existingShell
-                        .PrepareForQueryChangeAsync();
+                await existingShell.CompleteQueryChangeAsync(queryUiState, indices);
+                rebound = true;
             }
 
-            await runtime.ApplyQueryAsync(
-                query);
+            if (!Current()) return;
 
-            if (existingShell is not null
-                && queryUiState is not null)
+            if (existingShell is not null)
             {
-                var assetIndices =
-                    await ResolvePreservedAssetIndicesAsync(
-                        runtime,
-                        query,
-                        queryUiState);
-                await existingShell
-                    .CompleteQueryChangeAsync(
-                        queryUiState,
-                        assetIndices);
-
-                _shell =
-                    existingShell;
-                _productShellState =
-                    "Workspace";
-                existingShell.SetNoMatchState(
-                    runtime.AssetCount == 0,
-                    _browseFilterState.PlanNoMatchRecovery().ActionLabel,
-                    ClearBrowseFiltersAsync,
-                    OpenBrowseFilterPanel,
-                    focusRecoveryFromGallery:
-                        galleryHadKeyboardFocus);
-                _status.Foreground =
-                    LumineDesign.MutedForeground;
-                _status.Text =
-                    string.Empty;
+                _shell = existingShell;
+                _productShellState = "Workspace";
+                existingShell.SetNoMatchState(runtime.AssetCount == 0,
+                    state.PlanNoMatchRecovery().ActionLabel, ClearBrowseFiltersAsync,
+                    OpenBrowseFilterPanel, focusRecoveryFromGallery: galleryHadKeyboardFocus,
+                    generationSearch: query?.Generation is not null);
             }
             else if (runtime.AssetCount == 0)
             {
-                var totalAssetCount =
-                    await runtime.LibraryService
-                        .CountAssetsAsync(
-                            runtime.Library.Id);
+                var totalAssetCount = await Task.Run(() =>
+                    runtime.LibraryService.CountAssetsAsync(runtime.Library.Id, token), token);
+                if (!Current()) return;
                 _shell = null;
-                _productShellState =
-                    totalAssetCount == 0
-                        ? "EmptyLibrary"
-                        : "NoMatch";
-                _viewerHost.Content =
-                    totalAssetCount == 0
-                        ? CreateEmptyLibraryState()
-                        : CreateNoMatchState();
+                _productShellState = totalAssetCount == 0 ? "EmptyLibrary" : "NoMatch";
+                _viewerHost.Content = totalAssetCount == 0 ? CreateEmptyLibraryState() : CreateNoMatchState();
             }
             else
             {
-                var nextShell =
-                    CreateCoreViewerShell(runtime);
+                var nextShell = CreateCoreViewerShell(runtime);
                 _shell = nextShell;
                 _viewerHost.Content = nextShell;
                 _productShellState = "Workspace";
@@ -3840,81 +3835,33 @@ public sealed class MainWindow : Window
         }
         catch (Exception exception)
         {
-            if (existingShell is not null
-                && queryUiState is not null)
+            if (existingShell is not null && queryUiState is not null && !rebound)
             {
                 try
                 {
-                    var restoredIndices =
-                        await ResolvePreservedAssetIndicesAsync(
-                            runtime,
-                            runtime.CurrentQuery,
-                            queryUiState);
-                    await existingShell
-                        .CompleteQueryChangeAsync(
-                            queryUiState,
-                            restoredIndices);
-                    _shell =
-                        existingShell;
-                    existingShell.SetNoMatchState(false);
-                    _productShellState =
-                        "Workspace";
+                    // A cancelled pre-commit read leaves the old session
+                    // unchanged. Restore original indices without another
+                    // expensive count/rank query. If the swap itself failed
+                    // after publication, do not guess old indices.
+                    var restored = indices ?? (ReferenceEquals(runtime.CurrentQuery, previousQuery)
+                        ? queryUiState.OriginalIndices : new Dictionary<long, long>());
+                    await existingShell.CompleteQueryChangeAsync(queryUiState, restored);
                 }
-                catch
+                catch (Exception restoreFailure)
                 {
-                    // Keep the original failure as the user-facing cause.
-                    // Terminal teardown remains owned by the normal library
-                    // close path if even the in-place restore cannot complete.
-                }
-            }
-            else
-            {
-                var restored =
-                    CreateCoreViewerShell(runtime);
-                _shell = restored;
-                _viewerHost.Content = restored;
-                _productShellState =
-                    runtime.AssetCount == 0
-                        ? "EmptyLibrary"
-                        : "Workspace";
-
-                if (runtime.AssetCount > 0)
-                {
-                    restored.SelectInitialAsset();
+                    _host?.Log.Write("browse", $"Browse rebind recovery failed: {restoreFailure.Message}");
                 }
             }
 
-            _host?.Log.Write(
-                "browse",
-                $"Browse query failed: {exception.Message}");
-            _status.Foreground =
-                LumineDesign.Warning;
-            _status.Text =
-                "検索・フィルターを適用できませんでした。条件を確認してもう一度お試しください。";
+            if (!Current()) return;
+
+            _host?.Log.Write("browse", $"Browse query failed: {exception.Message}");
+            _status.Foreground = LumineDesign.Warning;
+            _status.Text = "検索・フィルターを適用できませんでした。条件を確認してもう一度お試しください。";
             return;
         }
 
-        UpdateScopeDisplay();
-    }
-
-    private static Task<IReadOnlyDictionary<long, long>>
-        ResolvePreservedAssetIndicesAsync(
-            CoreViewerRuntime runtime,
-            AssetQuery? query,
-            CoreViewerQueryUiState state)
-    {
-        if (state.SelectedAssetIds.Count == 0)
-        {
-            IReadOnlyDictionary<long, long> empty =
-                new Dictionary<long, long>();
-            return Task.FromResult(empty);
-        }
-
-        return runtime.LibraryService
-            .GetAssetIndicesAsync(
-                runtime.Library.Id,
-                query ?? new AssetQuery(),
-                state.SelectedAssetIds);
+        if (Current()) UpdateScopeDisplay();
     }
 
     private void EnsureBrowseControls()
@@ -4815,6 +4762,7 @@ public sealed class MainWindow : Window
         _openFolder.IsEnabled = false;
         _diagnostics.IsEnabled = false;
         _status.Text = "Lumine を終了しています…";
+        _browseQueries.Cancel();
 
         _browseControls?.DisposeTransientWork();
         _openCancellation?.Cancel();
@@ -5152,8 +5100,10 @@ public sealed class MainWindow : Window
         actions.Children.Add(edit);
 
         return LumineDesign.CreateProductState(
-            "一致する画像がありません",
-            recovery.Guidance,
+            _browseFilterState.Generation?.Query is not null
+                ? "索引済みの情報に一致する画像がありません" : "一致する画像がありません",
+            _browseFilterState.Generation?.Query is not null
+                ? GenerationSearchSelection.IndexedOnlyGuidance + " " + recovery.Guidance : recovery.Guidance,
             new Border
             {
                 Child = actions
@@ -5263,6 +5213,10 @@ public sealed class MainWindow : Window
 
     private async Task DisposeCurrentRuntimeAsync()
     {
+        // Block new Browse requests before awaiting other owners. They may
+        // finish a rescan and attempt a refresh while this runtime retires.
+        _browseRetiringRuntime = _runtime;
+        _browseQueries.Cancel();
         // The manual sync query has its own SQLite mutation gate and is not
         // joined by WindowsLibrarySyncSession.DisposeAsync. Cancel and join
         // before the old runtime can be detached on library switch, disable
@@ -5289,6 +5243,7 @@ public sealed class MainWindow : Window
                 $"Manual rescan drain completed with error: {exception.Message}");
         }
 
+        await _browseQueries.DrainAsync();
         var shell = _shell;
         var runtime = _runtime;
 
@@ -5306,5 +5261,7 @@ public sealed class MainWindow : Window
         {
             await runtime.DisposeAsync();
         }
+        if (ReferenceEquals(_browseRetiringRuntime, runtime))
+            _browseRetiringRuntime = null;
     }
 }

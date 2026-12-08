@@ -17,7 +17,8 @@ internal sealed record CoreViewerQueryUiState(
     IReadOnlyList<long> SelectedAssetIds,
     long? PrimaryAssetId,
     bool InspectorVisible,
-    bool FocusedVisible);
+    bool FocusedVisible,
+    IReadOnlyDictionary<long, long> OriginalIndices);
 
 internal sealed class CoreViewerShell : UserControl
 {
@@ -42,6 +43,8 @@ internal sealed class CoreViewerShell : UserControl
     private readonly Border _focusedSurface;
     private readonly ContentControl _noMatchSurface;
     private readonly Button _noMatchRecoveryButton;
+    private readonly Border _noMatchActionHost;
+    private bool _noMatchGeneration;
     private Func<Task>? _clearNoMatchFilters;
     private Action? _editNoMatchFilters;
     private CancellationTokenSource? _selectionSummaryCancellation;
@@ -246,7 +249,7 @@ internal sealed class CoreViewerShell : UserControl
         noMatchActions.Children.Add(
             editNoMatch);
 
-        var noMatchActionHost =
+        _noMatchActionHost =
             new Border
             {
                 Child = noMatchActions
@@ -264,7 +267,7 @@ internal sealed class CoreViewerShell : UserControl
                     LumineDesign.CreateProductState(
                         "一致する画像がありません",
                         "検索・絞り込み・フォルダーを確認してください。",
-                        noMatchActionHost)
+                        _noMatchActionHost)
             };
 
         _grid.SelectionChanged += OnSelectionChanged;
@@ -389,7 +392,8 @@ internal sealed class CoreViewerShell : UserControl
         string? recoveryLabel = null,
         Func<Task>? clearFilters = null,
         Action? editFilters = null,
-        bool focusRecoveryFromGallery = false)
+        bool focusRecoveryFromGallery = false,
+        bool generationSearch = false)
     {
         var wasVisible = _noMatchSurface.IsVisible;
         var recoveryHeldFocus =
@@ -409,6 +413,17 @@ internal sealed class CoreViewerShell : UserControl
             visible
                 ? editFilters
                 : null;
+        if (visible && _noMatchGeneration != generationSearch)
+        {
+            _noMatchGeneration = generationSearch;
+            // Detach the existing action host before reusing its controls.
+            if (_noMatchActionHost.Parent is Panel oldPanel)
+                oldPanel.Children.Remove(_noMatchActionHost);
+            _noMatchSurface.Content = LumineDesign.CreateProductState(
+                generationSearch ? "索引済みの情報に一致する画像がありません" : "一致する画像がありません",
+                generationSearch ? GenerationSearchSelection.IndexedOnlyGuidance : "検索・絞り込み・フォルダーを確認してください。",
+                _noMatchActionHost);
+        }
         _noMatchSurface.IsVisible =
             visible;
         _grid.IsHitTestVisible =
@@ -871,7 +886,9 @@ internal sealed class CoreViewerShell : UserControl
                 selectedAssetIds,
                 primaryAssetId,
                 _contextSurface.IsVisible,
-                _focusedSurface.IsVisible);
+                _focusedSurface.IsVisible,
+                trackedIndices.Select((position, index) => (position, id: selectedAssetIds[index]))
+                    .ToDictionary(item => item.id, item => item.position));
 
         _selectionSummaryCancellation?.Cancel();
         _selectionSummaryCancellation?.Dispose();
@@ -897,6 +914,7 @@ internal sealed class CoreViewerShell : UserControl
             _runtime.ViewerSession);
         _detail.RebindSession(
             _runtime.DetailSession);
+        _grid.SelectionChanged -= OnSelectionChanged;
         _grid.SelectionChanged +=
             OnSelectionChanged;
 

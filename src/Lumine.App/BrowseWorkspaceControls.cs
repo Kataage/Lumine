@@ -1996,8 +1996,12 @@ internal sealed class BrowseWorkspaceControls : UserControl
                 }));
 
         if (State.Generation is { IsActive: true } generation)
+        {
             AddChip("生成検索", GenerationSearchEditor.Summary(generation),
                 () => SetStateAsync(State with { Generation = null }));
+            if (generation.Query is not null && _chips.Children.LastOrDefault() is Button generationChip)
+                ToolTip.SetTip(generationChip, GenerationSearchSelection.IndexedOnlyGuidance);
+        }
 
         if (State.HasRefinements)
         {
