@@ -126,6 +126,32 @@ internal static class GenerationSearchEditor
         var error = Label(string.Empty);
         error.Foreground = LumineDesign.Warning;
         AutomationProperties.SetName(error, "検索条件の入力エラー");
+        error.IsVisible = false;
+
+        // Validation belongs to the last submitted draft, not to the next
+        // edited draft. Hide stale feedback on any meaningful edit; Apply
+        // still validates the complete snapshot before publishing it.
+        void ClearError()
+        {
+            error.Text = string.Empty;
+            error.IsVisible = false;
+        }
+        void ShowError(string? message)
+        {
+            error.Text = message;
+            error.IsVisible = !string.IsNullOrEmpty(message);
+        }
+        family.SelectionChanged += (_, _) => ClearError();
+        status.SelectionChanged += (_, _) => ClearError();
+        coverage.SelectionChanged += (_, _) => ClearError();
+        same.PropertyChanged += (_, args) =>
+        {
+            if (args.Property == ToggleButton.IsCheckedProperty) ClearError();
+        };
+        unassociated.PropertyChanged += (_, args) =>
+        {
+            if (args.Property == ToggleButton.IsCheckedProperty) ClearError();
+        };
         var addGroup = Button("OR グループを追加");
 
         int Total() => groups.Sum(group => group.Rows.Count);
@@ -174,7 +200,24 @@ internal static class GenerationSearchEditor
                     match.SelectedIndex = 0;
                 match.IsEnabled = current != GenerationSearchField.Seed;
             }
-            field.SelectionChanged += (_, _) => UpdateField();
+            field.SelectionChanged += (_, _) =>
+            {
+                UpdateField();
+                ClearError();
+            };
+            match.SelectionChanged += (_, _) => ClearError();
+            value.PropertyChanged += (_, args) =>
+            {
+                if (args.Property == TextBox.TextProperty) ClearError();
+            };
+            role.PropertyChanged += (_, args) =>
+            {
+                if (args.Property == TextBox.TextProperty) ClearError();
+            };
+            exclude.PropertyChanged += (_, args) =>
+            {
+                if (args.Property == ToggleButton.IsCheckedProperty) ClearError();
+            };
             UpdateField();
             panel.Children.Add(field);
             panel.Children.Add(match);
@@ -193,9 +236,11 @@ internal static class GenerationSearchEditor
                     groups.Remove(group);
                     groupsPanel.Children.Remove(group.Panel);
                 }
+                ClearError();
                 RefreshLimits();
                 addGroup.Focus();
             };
+            ClearError();
             RefreshLimits();
         }
 
@@ -211,7 +256,7 @@ internal static class GenerationSearchEditor
             addTerm.Click += (_, _) =>
             {
                 if (Total() < GenerationSearchDraft.MaxTerms) AddTerm(group, null);
-                else error.Text = "条件は全体で16件までです。";
+                else ShowError("条件は全体で16件までです。");
             };
             if (terms is null || terms.Count == 0) AddTerm(group, null);
             else foreach (var term in terms) AddTerm(group, term);
@@ -258,7 +303,7 @@ internal static class GenerationSearchEditor
                 Selected<GenerationSearchCoverage?>(coverage));
             if (!next.TryBuild(out var selection, out var message))
             {
-                error.Text = message;
+                ShowError(message);
                 return;
             }
             dialog.Close(selection);

@@ -166,8 +166,12 @@ internal static class GenerationSearchUiSmoke
             Click(FindButton(dialog, "検索を適用"));
             Require(!edit.IsCompleted && dialog.IsVisible && runtime.AssetCount == files.Count,
                 "invalid seed must remain editable without query");
-            Require(!string.IsNullOrWhiteSpace(Named<TextBlock>(dialog, "検索条件の入力エラー").Text), "localized validation");
+            var validation = Named<TextBlock>(dialog, "検索条件の入力エラー");
+            Require(validation.IsVisible && !string.IsNullOrWhiteSpace(validation.Text), "localized validation");
             Named<TextBox>(dialog, "検索値").Text = "7";
+            Dispatcher.UIThread.RunJobs();
+            Require(!validation.IsVisible && string.IsNullOrEmpty(validation.Text),
+                "editing the invalid value clears stale validation feedback");
             // Narrow owner: scroll body and fixed reachable footer.
             // MainWindow's normal minimum is 900x600. Resize the actual
             // modal inside that owner rather than assuming a smaller owner.
@@ -202,6 +206,11 @@ internal static class GenerationSearchUiSmoke
             var same = new GenerationSearchQuery([[seed42, jp]]);
             await Apply(Select(same));
             Require(shell.IsNoMatchStateVisibleForSmoke, "typed no-match surface");
+            // The compact Library rail can intentionally show an overlay.
+            // Capture the uncovered No Match surface, not an obscured view.
+            window.SetNavigationPaneVisibleForSmoke(false);
+            Dispatcher.UIThread.RunJobs();
+            Require(!window.IsNavigationPaneVisibleForSmoke, "no-match evidence not obscured by navigation");
             capture(window, "generation-search-indexed-no-match");
             await Apply(Select(same with { SameStage = false }), "multi.png");
             var lora = new GenerationSearchTerm(GenerationSearchField.Lora, "a/style.safetensors", Role: "positive_clip");

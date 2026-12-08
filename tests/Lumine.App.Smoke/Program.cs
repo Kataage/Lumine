@@ -16419,6 +16419,8 @@ try
                 "settings-900x600-text225",
                 "empty-library-1440x900",
                 "no-match-1440x900",
+                "generation-search-editor-narrow",
+                "generation-search-indexed-no-match",
                 "error-1440x900",
                 "error-900x600-text225"
             };
@@ -16429,14 +16431,18 @@ try
                         !visualEvidenceNames.Contains(
                             name))
                 .ToArray();
+        var unexpectedEvidence =
+            visualEvidenceNames.Except(expectedVisualEvidence, StringComparer.Ordinal).ToArray();
         Require(
             missingEvidence.Length == 0
+            && unexpectedEvidence.Length == 0
             && visualEvidenceNames.Count
                 == expectedVisualEvidence.Length,
-            "Visual regression evidence set was incomplete: "
-            + string.Join(
-                ", ",
-                missingEvidence));
+            "Visual regression evidence set mismatch: missing=["
+            + string.Join(", ", missingEvidence)
+            + "], unexpected=["
+            + string.Join(", ", unexpectedEvidence)
+            + "]");
     }
 
     var formatExif =
