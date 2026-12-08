@@ -655,6 +655,64 @@ public sealed class LibraryDatabase
 
             CREATE INDEX idx_generation_search_value_term
                 ON generation_search_value(term_id, field, asset_id, ordinal, role);
+            """),
+        new(
+            14,
+            "library-saved-searches",
+            """
+            -- User-owned definitions, not derived image membership.
+            -- Add empty structures only; no scan, backfill or asset rewrite.
+            CREATE TABLE saved_search (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                library_id INTEGER NOT NULL,
+                name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 128),
+                name_key TEXT NOT NULL COLLATE BINARY CHECK(length(name_key) BETWEEN 1 AND 512),
+                query_payload BLOB NOT NULL CHECK(typeof(query_payload) = 'blob' AND length(query_payload) BETWEEN 4 AND 262144),
+                revision INTEGER NOT NULL CHECK(revision > 0),
+                created_at_utc_ticks INTEGER NOT NULL,
+                updated_at_utc_ticks INTEGER NOT NULL,
+                deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)),
+                FOREIGN KEY(library_id) REFERENCES libraries(id) ON DELETE CASCADE
+            );
+
+            CREATE UNIQUE INDEX idx_saved_search_active_name
+                ON saved_search(library_id, name_key) WHERE deleted=0;
+
+            CREATE UNIQUE INDEX idx_saved_search_deleted_library
+                ON saved_search(library_id) WHERE deleted=1;
+
+            CREATE TABLE saved_search_override (
+                saved_search_id INTEGER NOT NULL,
+                asset_id INTEGER NOT NULL,
+                source_revision INTEGER NOT NULL CHECK(source_revision > 0),
+                disposition INTEGER NOT NULL CHECK(disposition IN (1,2)),
+                PRIMARY KEY(saved_search_id, asset_id),
+                FOREIGN KEY(saved_search_id) REFERENCES saved_search(id) ON DELETE CASCADE,
+                FOREIGN KEY(asset_id) REFERENCES assets(id) ON DELETE CASCADE
+            ) WITHOUT ROWID;
+
+            CREATE INDEX idx_saved_search_override_asset
+                ON saved_search_override(asset_id);
+
+            -- The asset ID is globally unique; no extra per-asset index
+            -- or existing assets table rewrite is needed for scope safety.
+            CREATE TRIGGER saved_search_override_insert_guard
+                BEFORE INSERT ON saved_search_override
+                WHEN NOT EXISTS (
+                    SELECT 1 FROM saved_search s JOIN assets a ON a.library_id=s.library_id
+                    WHERE s.id=NEW.saved_search_id AND s.deleted=0
+                      AND a.id=NEW.asset_id AND a.source_revision=NEW.source_revision
+                )
+                BEGIN SELECT RAISE(ABORT, 'invalid saved search override scope or revision'); END;
+
+            CREATE TRIGGER saved_search_override_update_guard
+                BEFORE UPDATE ON saved_search_override
+                WHEN NOT EXISTS (
+                    SELECT 1 FROM saved_search s JOIN assets a ON a.library_id=s.library_id
+                    WHERE s.id=NEW.saved_search_id AND s.deleted=0
+                      AND a.id=NEW.asset_id AND a.source_revision=NEW.source_revision
+                )
+                BEGIN SELECT RAISE(ABORT, 'invalid saved search override scope or revision'); END;
             """)
     ];
 

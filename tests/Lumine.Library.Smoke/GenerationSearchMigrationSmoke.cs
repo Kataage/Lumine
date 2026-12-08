@@ -47,11 +47,13 @@ internal static class GenerationSearchMigrationSmoke
         // Produce an exact v12 shape from the real migration chain, leaving all
         // source/user data intact. No handcrafted alternate legacy schema.
         await ExecuteAsync(db,"""
+            DROP TABLE saved_search_override;
+            DROP TABLE saved_search;
             DROP TABLE generation_search_value;
             DROP TABLE generation_search_stage;
             DROP TABLE generation_search_term;
             DROP TABLE generation_search_document;
-            DELETE FROM schema_migrations WHERE version=13;
+            DELETE FROM schema_migrations WHERE version>=13;
             """);
         string envelopeSql="SELECT cache_revision||':'||storage_encoding||':'||hex(document) FROM asset_generation_metadata";
         string before=await ScalarAsync(db,envelopeSql);
@@ -69,7 +71,7 @@ internal static class GenerationSearchMigrationSmoke
         db=new LibraryDatabase(db.DatabasePath);
         await db.InitializeAsync();await db.InitializeAsync();
         repo=new LibraryRepository(db);
-        Require(await ScalarAsync(db,"SELECT max(version) FROM schema_migrations")=="13","version13");
+        Require(await ScalarAsync(db,"SELECT max(version) FROM schema_migrations")=="14","v12 upgrade through v14");
         Require(await ScalarAsync(db,envelopeSql)==before,"byte-exact cache retained");
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_document")=="0","no startup backfill");
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term")=="0","no startup dictionary");

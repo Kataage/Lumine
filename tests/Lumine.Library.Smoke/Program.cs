@@ -145,7 +145,8 @@ static async Task CreateFutureSchemaDatabaseAsync(string path)
             (11, 'asset-generation-metadata', 11),
             (12, 'generation-metadata-storage-encoding', 12),
             (13, 'generation-search-compact-projection', 13),
-            (14, 'future-schema', 14);
+            (14, 'library-saved-searches', 14),
+            (15, 'future-schema', 15);
         """;
     await command.ExecuteNonQueryAsync();
 }
@@ -196,7 +197,7 @@ try
 {
     var database = new LibraryDatabase(databasePath);
     await database.InitializeAsync();
-    Require(LibraryDatabase.SupportedSchemaVersion == 13, "Unexpected Library schema version.");
+    Require(LibraryDatabase.SupportedSchemaVersion == 14, "Unexpected Library schema version.");
 
     await GenerationMetadataPersistenceSmoke.RunAsync(tempRoot);
     await GenerationMetadataDiscoverySmoke.RunAsync(tempRoot);
@@ -204,6 +205,7 @@ try
     await GenerationSearchQuerySmoke.RunAsync(tempRoot);
     SavedSearchContractSmoke.Run();
     await SavedSearchCodecSmoke.RunAsync(tempRoot);
+    await SavedSearchPersistenceSmoke.RunAsync(tempRoot);
 
     // An unsuccessful factory open must not transfer a partially owned
     // SQLite connection. A directory cannot be opened as a database file.
@@ -2877,7 +2879,7 @@ try
         await legacyConnection.OpenAsync();
         await using var migration = legacyConnection.CreateCommand();
         migration.CommandText = "SELECT MAX(version) FROM schema_migrations;";
-        Require(Convert.ToInt32(await migration.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 13, "v1 database did not migrate to v13.");
+        Require(Convert.ToInt32(await migration.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 14, "v1 database did not migrate to v14.");
 
         await using var asset = legacyConnection.CreateCommand();
         asset.CommandText = "SELECT id, source_revision, width, height, observed_generation FROM assets WHERE relative_path = 'legacy.jpg';";
@@ -2973,6 +2975,8 @@ try
             v8Connection.CreateCommand();
         downgrade.CommandText =
             """
+            DROP TABLE saved_search_override;
+            DROP TABLE saved_search;
             DROP TABLE generation_search_value;
             DROP TABLE generation_search_stage;
             DROP TABLE generation_search_term;
