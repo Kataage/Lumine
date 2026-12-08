@@ -470,9 +470,8 @@ public sealed partial class LibraryRepository
     // Microsoft.Data.Sqlite async methods can execute synchronously. Keep
     // generation queries off the caller (potential UI) thread. Ordinary
     // catalog requests retain their existing path and scheduling behavior.
-    // Cancellation is cooperative at provider/reader boundaries, NOT a
-    // promise to interrupt a running SQLite VM. Await completion before
-    // returning so the connection is disposed before shutdown/pool reuse.
+    // Read-only SQLite execution has a scoped interrupt registration below.
+    // Await completion and disposal before returning; no detached work.
     private static Task<T> RunCatalogQueryAsync<T>(
         AssetQuery query,Func<Task<T>> work,CancellationToken token)
     {
@@ -481,9 +480,16 @@ public sealed partial class LibraryRepository
         return Task.Run(async ()=>
         {
             token.ThrowIfCancellationRequested();
-            T result=await work().ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-            return result;
+            try
+            {
+                T result=await work().ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                return result;
+            }
+            catch(SqliteException ex) when(ex.SqliteErrorCode==SQLitePCL.raw.SQLITE_INTERRUPT&&token.IsCancellationRequested)
+            {
+                throw new OperationCanceledException("Generation search interrupted.",ex,token);
+            }
         },token);
     }
 
@@ -507,9 +513,14 @@ public sealed partial class LibraryRepository
                 cancellationToken).ConfigureAwait(false);
         }
 
+        // Dirty FTS refresh above can write; interrupt only the following
+        // read-only probe and SELECTs on this privately leased connection.
+        using var interrupt = GenerationSearchReadInterrupt.Register(connection,query,cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         var generationAnchors = query.Generation is { } generation
             ? await ChooseGenerationSearchAnchorsAsync(connection,generation,cancellationToken).ConfigureAwait(false)
             : null;
+        cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where = BuildQueryPredicate(
             command,
@@ -564,9 +575,14 @@ public sealed partial class LibraryRepository
                 .ConfigureAwait(false);
         }
 
+        // Dirty FTS refresh above can write; interrupt only the following
+        // read-only probe and SELECTs on this privately leased connection.
+        using var interrupt = GenerationSearchReadInterrupt.Register(connection,query,cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         var generationAnchors = query.Generation is { } generation
             ? await ChooseGenerationSearchAnchorsAsync(connection,generation,cancellationToken).ConfigureAwait(false)
             : null;
+        cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where =
             BuildQueryPredicate(
@@ -645,9 +661,14 @@ public sealed partial class LibraryRepository
                 .ConfigureAwait(false);
         }
 
+        // Dirty FTS refresh above can write; interrupt only the following
+        // read-only probe and SELECTs on this privately leased connection.
+        using var interrupt = GenerationSearchReadInterrupt.Register(connection,query,cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         var generationAnchors = query.Generation is { } generation
             ? await ChooseGenerationSearchAnchorsAsync(connection,generation,cancellationToken).ConfigureAwait(false)
             : null;
+        cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where =
             BuildQueryPredicate(
@@ -850,9 +871,14 @@ public sealed partial class LibraryRepository
                 cancellationToken).ConfigureAwait(false);
         }
 
+        // Dirty FTS refresh above can write; interrupt only the following
+        // read-only probe and SELECTs on this privately leased connection.
+        using var interrupt = GenerationSearchReadInterrupt.Register(connection,query,cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         var generationAnchors = query.Generation is { } generation
             ? await ChooseGenerationSearchAnchorsAsync(connection,generation,cancellationToken).ConfigureAwait(false)
             : null;
+        cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where = BuildQueryPredicate(
             command,

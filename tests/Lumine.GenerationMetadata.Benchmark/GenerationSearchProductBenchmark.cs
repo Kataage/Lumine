@@ -149,6 +149,30 @@ internal static partial class GenerationSearchContractSmoke
         }
         await CompareProductRoutesAsync(db,repo,libraryId,cases.Select(x=>(x.Name,Product(x.Q))).ToArray(),
             expected,token);
+        // A scheduled cancellation may win before SQLite starts or while
+        // it is stepping. Record outcomes, not a timing-sensitive pass gate.
+        var cancelQuery=new AssetQuery{Generation=Product(cases[3].Q)};
+        var cancelledTimes=new List<double>();int finishedBeforeCancel=0;
+        for(int i=0;i<8;i++)
+        {
+            using var request=CancellationTokenSource.CreateLinkedTokenSource(token);
+            long tick=Stopwatch.GetTimestamp();
+            var pending=repo.CountAssetsAsync(libraryId,cancelQuery,request.Token);
+            request.CancelAfter(2);
+            try
+            {
+                Require(await pending==expected[3].Count,"completed cancellation race exact count");
+                finishedBeforeCancel++;
+            }
+            catch(OperationCanceledException) when(request.IsCancellationRequested&&!token.IsCancellationRequested)
+            {
+                cancelledTimes.Add(Stopwatch.GetElapsedTime(tick).TotalMilliseconds);
+            }
+            token.ThrowIfCancellationRequested();
+            Require(await repo.CountAssetsAsync(libraryId,cancelQuery,token)==expected[3].Count,"post-cancel exact count");
+        }
+        Report("cancelled_count_request_wall",cancelledTimes);
+        Console.WriteLine($"[metadata-831-cancel] requested=8 cancelled={cancelledTimes.Count} completed={finishedBeforeCancel} post_cancel_exact=8");
         var status=new AssetQuery{Generation=new GenerationSearchQuery([],Status:MetadataStatus.Missing)};
         Require((await repo.GetOrderedAssetIdsAsync(libraryId,status,token)).ToHashSet().SetEquals(missing),"status only");
         // Exercise actual guarded cache refresh + projection replacement,

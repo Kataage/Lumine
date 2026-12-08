@@ -186,6 +186,45 @@ internal static class GenerationSearchQuerySmoke
             try{await repo.CountAssetsAsync(library.Id,new AssetQuery{Generation=invalid});throw new InvalidOperationException("invalid query accepted");}
             catch(ArgumentException){}
         }
+        // Leave a SELECT active at its first row. Cancellation from another
+        // thread must interrupt the next sqlite3_step on that same lease.
+        // No sleep-dependent assumption about when SQLite starts the VM.
+        using(var cancel=new CancellationTokenSource())
+        {
+            await using var c=await db.OpenConnectionAsync(CancellationToken.None);
+            using(var interrupt=GenerationSearchReadInterrupt.Register(c,new AssetQuery{Generation=Q(jp)},cancel.Token))
+            {
+                using var cmd=c.CreateCommand();
+                cmd.CommandText="SELECT 0 UNION ALL SELECT id FROM assets;";
+                using var reader=cmd.ExecuteReader();
+                Require(reader.Read()&&reader.GetInt64(0)==0,"active native read");
+                await Task.Run(()=>cancel.Cancel());
+                bool interrupted=false;
+                try{_ = reader.Read();}
+                catch(Microsoft.Data.Sqlite.SqliteException ex) when(ex.SqliteErrorCode==9){interrupted=true;}
+                Require(interrupted,"active SQLite read interrupted");
+            }
+            // Registration is removed before reusing or returning the handle.
+            using var check=c.CreateCommand();check.CommandText="SELECT 1;";
+            Require(Convert.ToInt64(check.ExecuteScalar())==1,"same connection usable after interrupt");
+        }
+        var cancelQuery=new AssetQuery{Generation=Q(jp)};
+        using(var cancel=new CancellationTokenSource())
+        {
+            cancel.Cancel();
+            Func<Task>[] calls=[
+                ()=>repo.CountAssetsAsync(library.Id,cancelQuery,cancel.Token),
+                ()=>repo.GetOrderedAssetIdsAsync(library.Id,cancelQuery,cancel.Token),
+                ()=>repo.GetAssetPageAsync(library.Id,cancelQuery,1,cancellationToken:cancel.Token),
+                ()=>repo.GetAssetIndicesAsync(library.Id,cancelQuery,ids,cancel.Token)];
+            foreach(var call in calls)
+            {
+                try{await call();throw new InvalidOperationException("cancelled query returned");}
+                catch(OperationCanceledException ex){Require(ex.CancellationToken==cancel.Token,"original cancellation token");}
+            }
+        }
+        Require(await repo.CountAssetsAsync(library.Id,cancelQuery)==3,"catalog usable after cancellation");
+        Console.WriteLine("[metadata-831-cancel] PASS active native reader interrupt, same lease recovery, four pre-cancelled product APIs");
         Console.WriteLine($"[metadata-831-query] PASS typed membership/status/unknown/refresh, {checks} combined order/count/keyset/rank cases");
     }
 }
