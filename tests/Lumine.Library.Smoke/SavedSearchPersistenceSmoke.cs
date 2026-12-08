@@ -145,6 +145,73 @@ internal static class SavedSearchPersistenceSmoke
             (await repo.ListSavedSearchesAsync(foreign.Id)).Single().Id == other.Id &&
             await Scalar(db,"SELECT count(*) FROM saved_search") == "1", "library cascade isolation");
         Require(await Scalar(db,"SELECT count(*) FROM pragma_foreign_key_check") == "0", "foreign key check");
-        Console.WriteLine("[smart-835-persistence] v13-v14 rollback/reopen, immutable CRUD, conflicts, corruption, bounded delete Undo, cancellation and scoped cascade passed");
+        await VerifyDefinitionUndoAsync(root,query);
+        Console.WriteLine("[smart-835-persistence] v13-v14 rollback/reopen, immutable CRUD, conflicts, corruption, bounded delete Undo, cancellation and scoped cascade passed"); 
+    }
+
+    private static async Task VerifyDefinitionUndoAsync(string parent,AssetQuery query)
+    {
+        var root=Path.Combine(parent,"definition-undo");
+        Directory.CreateDirectory(root);
+        var db=new LibraryDatabase(Path.Combine(root,"catalog.db"));
+        await db.InitializeAsync();
+        var repo=new LibraryRepository(db);
+        var library=await repo.RegisterLibraryAsync("undo",root);
+        await repo.UpsertAssetsAsync(library.Id,[new AssetUpsert("a.png",10,DateTimeOffset.UtcNow)]);
+        var asset=(await repo.GetAssetAsync(library.Id,"a.png"))!;
+        long id=(await repo.CreateSavedSearchAsync(library.Id,"original",query)).Id!.Value;
+        Require((await repo.SetSavedSearchOverridesAsync(library.Id,id,1,
+            [new(asset.Id,asset.SourceRevision,SavedSearchDisposition.Include)])).Revision==2,"definition undo override fixture");
+        string initial=await Scalar(db,"SELECT hex(query_payload) FROM saved_search");
+        var rename=await repo.RenameSavedSearchAsync(library.Id,id,2,"renamed");
+        Require(rename is {Status:SavedSearchWriteStatus.Applied,Revision:3,Undo:not null},"rename receipt");
+        var receipt=rename.Undo!;
+        // A distinct catalog can have identical integer IDs and revisions.
+        var otherDb=new LibraryDatabase(Path.Combine(root,"other.db"));
+        await otherDb.InitializeAsync();
+        var otherRepo=new LibraryRepository(otherDb);
+        var otherLibrary=await otherRepo.RegisterLibraryAsync("undo",root);
+        long otherId=(await otherRepo.CreateSavedSearchAsync(otherLibrary.Id,"other",query)).Id!.Value;
+        await otherRepo.RenameSavedSearchAsync(otherLibrary.Id,otherId,1,"other2");
+        await otherRepo.RenameSavedSearchAsync(otherLibrary.Id,otherId,2,"other3");
+        Require((await otherRepo.UndoSavedSearchDefinitionAsync(receipt)).Status==SavedSearchWriteStatus.Conflict,
+            "cross database receipt");
+        long collision=(await repo.CreateSavedSearchAsync(library.Id,"original",query)).Id!.Value;
+        Require((await repo.UndoSavedSearchDefinitionAsync(receipt)).Status==SavedSearchWriteStatus.NameConflict,
+            "rename undo name collision");
+        Require((await repo.RenameSavedSearchAsync(library.Id,collision,1,"free")).Status==SavedSearchWriteStatus.Applied,
+            "release prior name");
+        repo=new LibraryRepository(new LibraryDatabase(db.DatabasePath));
+        Require((await repo.UndoSavedSearchDefinitionAsync(receipt)).Revision==4,"rename undo across repository instances");
+        Require((await repo.GetSavedSearchAsync(library.Id,id))!.Summary.Name=="original","restore name");
+        Require((await repo.UndoSavedSearchDefinitionAsync(receipt)).Status==SavedSearchWriteStatus.Conflict,"rename receipt replay");
+        var edit=await repo.UpdateSavedSearchAsync(library.Id,id,4,"changed",query with {SearchText="new"});
+        Require(edit is {Status:SavedSearchWriteStatus.Applied,Revision:5,Undo:not null},"edit receipt");
+        using(var cancelled=new CancellationTokenSource())
+        {
+            cancelled.Cancel();
+            try {await repo.UndoSavedSearchDefinitionAsync(edit.Undo!,cancelled.Token);throw new InvalidOperationException("expected cancellation");}
+            catch(OperationCanceledException){}
+        }
+        Require((await repo.GetSavedSearchAsync(library.Id,id))!.Summary.Revision==5,"canceled undo unchanged");
+        Require((await repo.UndoSavedSearchDefinitionAsync(edit.Undo!)).Revision==6,"edit undo");
+        var restored=(await repo.GetSavedSearchAsync(library.Id,id))!;
+        Require(restored.Summary.Name=="original"&&SavedSearchCodec.Encode(restored.Query).SequenceEqual(SavedSearchCodec.Encode(query)),
+            "exact previous definition");
+        Require(await Scalar(db,$"SELECT hex(query_payload) FROM saved_search WHERE id={id}")==initial,"raw previous bytes");
+        var states=await repo.GetSavedSearchOverrideStatesAsync(library.Id,id,6,[asset.Id]);
+        Require(states is {Count:1}&&states[0].Disposition==SavedSearchDisposition.Include,"undo preserves overrides");
+        var stale=await repo.RenameSavedSearchAsync(library.Id,id,6,"later");
+        await repo.SetSavedSearchOverridesAsync(library.Id,id,7,[new(asset.Id,asset.SourceRevision,SavedSearchDisposition.Exclude)]);
+        Require((await repo.UndoSavedSearchDefinitionAsync(stale.Undo!)).Status==SavedSearchWriteStatus.Conflict,"override revision invalidates undo");
+        await Execute(db,$"UPDATE saved_search SET query_payload=X'63000000' WHERE id={id};");
+        var unknownRename=await repo.RenameSavedSearchAsync(library.Id,id,8,"unknown");
+        Require((await repo.UndoSavedSearchDefinitionAsync(unknownRename.Undo!)).Revision==10,"unknown payload name undo");
+        Require(await Scalar(db,$"SELECT hex(query_payload) FROM saved_search WHERE id={id}")=="63000000","name undo does not decode payload");
+        var repair=await repo.UpdateSavedSearchAsync(library.Id,id,10,"repaired",query);
+        Require((await repo.UndoSavedSearchDefinitionAsync(repair.Undo!)).Revision==12,"explicit repair undo");
+        try {_=await repo.GetSavedSearchAsync(library.Id,id);throw new InvalidOperationException("unknown payload opened");}
+        catch(InvalidDataException){}
+        Console.WriteLine("[smart-835-definition-undo] exact bytes/name, name collision, replay, cross-db, cancellation, override revision, unknown payload passed");
     }
 }

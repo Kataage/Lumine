@@ -18,7 +18,36 @@ public enum SavedSearchWriteStatus
 
 // The revision is the current revision only after a successful operation.
 // A conflict never supplies another library's data or an implicit fallback.
-public sealed record SavedSearchWriteResult(SavedSearchWriteStatus Status, long? Id = null, long? Revision = null);
+public sealed record SavedSearchWriteResult(SavedSearchWriteStatus Status, long? Id = null, long? Revision = null)
+{
+    public SavedSearchDefinitionUndo? Undo { get; init; }
+}
+
+// One bounded capability from a committed rename or condition update.
+// Previous payload is private to the repository; null means name-only Undo.
+// It is not a public draft and cannot be synthesized by a product caller.
+public sealed class SavedSearchDefinitionUndo
+{
+    internal SavedSearchDefinitionUndo(string databasePath,long libraryId,long id,long revision,
+        string previousName,string previousKey,byte[]? previousPayload)
+    {
+        DatabasePath=databasePath;
+        LibraryId=libraryId;
+        SavedSearchId=id;
+        Revision=revision;
+        PreviousName=previousName;
+        PreviousKey=previousKey;
+        PreviousPayload=previousPayload;
+    }
+
+    public long LibraryId { get; }
+    public long SavedSearchId { get; }
+    public long Revision { get; }
+    public string PreviousName { get; }
+    internal string DatabasePath { get; }
+    internal string PreviousKey { get; }
+    internal byte[]? PreviousPayload { get; }
+}
 
 public enum SavedSearchDisposition
 {

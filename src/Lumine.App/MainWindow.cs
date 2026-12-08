@@ -98,6 +98,7 @@ public sealed class MainWindow : Window
     private Window? _savedSearchDialog;
     private CancellationTokenSource? _savedSearchCancellation;
     private Task _savedSearchOperation = Task.CompletedTask;
+    private SavedSearchDefinitionUndo? _savedSearchDefinitionUndo;
     private SavedSearchOverrideUndo? _savedSearchOverrideUndo;
     private string? _savedSearchOverrideUndoName;
     // Null means the user has not requested the list in this runtime.
@@ -4060,9 +4061,25 @@ public sealed class MainWindow : Window
                 _status.Text = "検索条件が更新されました。スマートフォルダーを開き直してください。";
                 return;
             }
+            // Only offer receipts still targeting the exact live revision.
+            // A later rename, edit, override or delete invalidates the old
+            // operation on that folder; a different folder is independent.
             var undo = _savedSearchOverrideUndo;
+            var definitionUndo = _savedSearchDefinitionUndo;
+            if (undo is not null && !items.Any(x=>x.Id==undo.SavedSearchId && x.Revision==undo.Revision))
+            {
+                _savedSearchOverrideUndo = null;
+                _savedSearchOverrideUndoName = null;
+                undo = null;
+            }
+            if (definitionUndo is not null && !items.Any(x=>x.Id==definitionUndo.SavedSearchId && x.Revision==definitionUndo.Revision))
+            {
+                _savedSearchDefinitionUndo = null;
+                definitionUndo = null;
+            }
             var dialog = SavedSearchManagerDialog.Create(this, items, state, basis, deleted,
-                undo?.LibraryId == libraryId ? _savedSearchOverrideUndoName : null);
+                undo?.LibraryId == libraryId ? _savedSearchOverrideUndoName : null,
+                definitionUndo?.LibraryId == libraryId ? definitionUndo.PreviousName : null);
             _savedSearchDialog = dialog;
             SavedSearchManagerChoice? choice;
             try
@@ -4074,6 +4091,56 @@ public sealed class MainWindow : Window
                 _savedSearchDialog = null;
             }
             if (!Current() || choice is null) return;
+            if (choice.Action == SavedSearchManagerAction.UndoDefinition)
+            {
+                if (definitionUndo is not null && definitionUndo.LibraryId == libraryId &&
+                    ReferenceEquals(definitionUndo,_savedSearchDefinitionUndo))
+                {
+                    var receipt=definitionUndo;
+                    var undone=await Task.Run(()=>repository.UndoSavedSearchDefinitionAsync(receipt,token),token);
+                    if(!Current())return;
+                    if(undone.Status is SavedSearchWriteStatus.Applied or SavedSearchWriteStatus.Conflict)
+                        _savedSearchDefinitionUndo=null;
+                    if(undone.Status==SavedSearchWriteStatus.Applied)
+                    {
+                        await RefreshLoadedSavedSearchSidebarAsync(repository,libraryId,Current,token);
+                        if(!Current())return;
+                        if(controls.State.SavedSearch?.Summary.Id==receipt.SavedSearchId)
+                        {
+                            // If an explicit repair restored an unknown
+                            // previous payload, retain the stale view (fails
+                            // closed) rather than silently showing all files.
+                            try
+                            {
+                                var restoredScope=await Task.Run(()=>repository.OpenSavedSearchScopeAsync(libraryId,receipt.SavedSearchId,token),token);
+                                if(!Current())return;
+                                if(restoredScope is not null && controls.State.SavedSearch?.Summary.Id==receipt.SavedSearchId)
+                                    await controls.ReplaceSavedSearchScopeAsync(restoredScope);
+                            }
+                            catch(InvalidDataException)
+                            {
+                                if(Current()&&controls.State.SavedSearch?.Summary.Id==receipt.SavedSearchId)
+                                    await controls.ApplyNoMatchRecoveryStateAsync(controls.State);
+                                if(Current())
+                                {
+                                    _status.Foreground=LumineDesign.Warning;
+                                    _status.Text="変更を取り消しました。以前の保存条件は現在の版で読み込めません。";
+                                }
+                                return;
+                            }
+                        }
+                    }
+                    if(!Current())return;
+                    _status.Foreground=undone.Status==SavedSearchWriteStatus.Applied?LumineDesign.MutedForeground:LumineDesign.Warning;
+                    _status.Text=undone.Status switch
+                    {
+                        SavedSearchWriteStatus.Applied=>"名前・保存条件の変更を取り消しました。",
+                        SavedSearchWriteStatus.NameConflict=>"以前の名前が使用されています。名前の重複を解消してから取り消してください。",
+                        _=>"フォルダーが変更されています。取り消しは適用されていません。"
+                    };
+                }
+                return;
+            }
             if (choice.Action == SavedSearchManagerAction.UndoOverride)
             {
                 if (undo is not null && undo.LibraryId == libraryId &&
@@ -4163,6 +4230,8 @@ public sealed class MainWindow : Window
                 };
                 return;
             }
+            if(write?.Undo is { } definitionReceipt)
+                _savedSearchDefinitionUndo=definitionReceipt;
             id = write?.Id ?? target?.Id ?? 0;
             if (id <= 0) return;
             if (write is not null)
@@ -5778,6 +5847,7 @@ public sealed class MainWindow : Window
         // this runtime. Join after the query queue to avoid abandoning an
         // applied selection or an in-flight SQLite commit on library switch.
         await _savedSearchOperation;
+        _savedSearchDefinitionUndo = null;
         _savedSearchOverrideUndo = null;
         _savedSearchOverrideUndoName = null;
         _savedSearchSidebarItems = null;

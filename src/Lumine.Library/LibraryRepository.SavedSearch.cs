@@ -85,6 +85,9 @@ public sealed partial class LibraryRepository
         if (await SavedSearchNameExistsAsync(connection, transaction, libraryId, id, normalized.Key,
             cancellationToken).ConfigureAwait(false) != 0)
             return new(SavedSearchWriteStatus.NameConflict);
+        var undo = await CaptureSavedSearchDefinitionUndoAsync(connection,transaction,libraryId,id,
+            expectedRevision,readPayload: false,cancellationToken).ConfigureAwait(false);
+        if (undo is null) return new(SavedSearchWriteStatus.Conflict);
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
@@ -99,7 +102,7 @@ public sealed partial class LibraryRepository
             return new(SavedSearchWriteStatus.Conflict);
         cancellationToken.ThrowIfCancellationRequested();
         transaction.Commit();
-        return new(SavedSearchWriteStatus.Applied, id, expectedRevision + 1);
+        return new(SavedSearchWriteStatus.Applied, id, expectedRevision + 1) { Undo = undo };
     }
 
     public async Task<SavedSearchDefinition?> GetSavedSearchAsync(long libraryId, long id,
@@ -227,6 +230,9 @@ public sealed partial class LibraryRepository
         if (await SavedSearchNameExistsAsync(connection, transaction, libraryId, id, normalized.Key,
             cancellationToken).ConfigureAwait(false) != 0)
             return new(SavedSearchWriteStatus.NameConflict);
+        var undo = await CaptureSavedSearchDefinitionUndoAsync(connection,transaction,libraryId,id,
+            expectedRevision,readPayload: true,cancellationToken).ConfigureAwait(false);
+        if (undo is null) return new(SavedSearchWriteStatus.Conflict);
 
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
@@ -244,7 +250,79 @@ public sealed partial class LibraryRepository
             return new(SavedSearchWriteStatus.Conflict);
         cancellationToken.ThrowIfCancellationRequested();
         transaction.Commit();
-        return new(SavedSearchWriteStatus.Applied, id, expectedRevision + 1);
+        return new(SavedSearchWriteStatus.Applied, id, expectedRevision + 1) { Undo = undo };
+    }
+
+    private async Task<SavedSearchDefinitionUndo?> CaptureSavedSearchDefinitionUndoAsync(
+        SqliteConnection connection,SqliteTransaction transaction,long libraryId,long id,
+        long expectedRevision,bool readPayload,CancellationToken token)
+    {
+        await using var command=connection.CreateCommand();
+        command.Transaction=transaction;
+        command.CommandText=readPayload
+            ? """
+              SELECT name,name_key,
+                CASE WHEN typeof(query_payload)='blob' AND length(query_payload) BETWEEN 4 AND 262144
+                     THEN query_payload END
+              FROM saved_search WHERE library_id=$library AND id=$id AND revision=$expected AND deleted=0;
+              """
+            : """
+              SELECT name,name_key,NULL FROM saved_search
+              WHERE library_id=$library AND id=$id AND revision=$expected AND deleted=0;
+              """;
+        BindSavedSearchIdentity(command,libraryId,id,expectedRevision);
+        await using var reader=await command.ExecuteReaderAsync(token).ConfigureAwait(false);
+        if(!await reader.ReadAsync(token).ConfigureAwait(false))return null;
+        if(readPayload&&reader.IsDBNull(2))throw new InvalidDataException("Invalid previous saved search payload size or type.");
+        // Capture raw bytes even for a structurally bounded unknown version:
+        // explicit repair can be undone without silently decoding a different
+        // definition. Reopening an unknown version still fails closed.
+        return new SavedSearchDefinitionUndo(_database.DatabasePath,libraryId,id,expectedRevision+1,
+            reader.GetString(0),reader.GetString(1),readPayload?(byte[])reader.GetValue(2):null);
+    }
+
+    public async Task<SavedSearchWriteResult> UndoSavedSearchDefinitionAsync(SavedSearchDefinitionUndo undo,
+        CancellationToken cancellationToken=default)
+    {
+        ArgumentNullException.ThrowIfNull(undo);
+        cancellationToken.ThrowIfCancellationRequested();
+        // Runtime also discards its receipt on library switch/close. This
+        // path guard rejects an accidental receipt from a different catalog,
+        // even if its integer IDs/revisions coincide.
+        if(!string.Equals(_database.DatabasePath,undo.DatabasePath,StringComparison.Ordinal))
+            return new(SavedSearchWriteStatus.Conflict);
+        long libraryId=undo.LibraryId,id=undo.SavedSearchId,revision=undo.Revision;
+        ValidateSavedSearchIdentity(libraryId,id,revision);
+        await using var connection=await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        using var transaction=connection.BeginTransaction();
+        if(await SavedSearchRevisionAsync(connection,transaction,libraryId,id,false,cancellationToken)
+            .ConfigureAwait(false)!=revision)
+            return new(SavedSearchWriteStatus.Conflict);
+        if(await SavedSearchNameExistsAsync(connection,transaction,libraryId,id,undo.PreviousKey,cancellationToken)
+            .ConfigureAwait(false)!=0)
+            return new(SavedSearchWriteStatus.NameConflict);
+        await using var command=connection.CreateCommand();
+        command.Transaction=transaction;
+        command.CommandText=undo.PreviousPayload is null
+            ? """
+              UPDATE saved_search SET name=$name,name_key=$key,revision=revision+1,updated_at_utc_ticks=$now
+              WHERE library_id=$library AND id=$id AND revision=$expected AND deleted=0;
+              """
+            : """
+              UPDATE saved_search SET name=$name,name_key=$key,query_payload=$payload,
+                revision=revision+1,updated_at_utc_ticks=$now
+              WHERE library_id=$library AND id=$id AND revision=$expected AND deleted=0;
+              """;
+        BindSavedSearchIdentity(command,libraryId,id,revision);
+        command.Parameters.AddWithValue("$name",undo.PreviousName);
+        command.Parameters.AddWithValue("$key",undo.PreviousKey);
+        command.Parameters.AddWithValue("$now",DateTimeOffset.UtcNow.UtcTicks);
+        if(undo.PreviousPayload is { } payload)command.Parameters.Add("$payload",SqliteType.Blob).Value=payload;
+        if(await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false)!=1)
+            return new(SavedSearchWriteStatus.Conflict);
+        cancellationToken.ThrowIfCancellationRequested();
+        transaction.Commit();
+        return new(SavedSearchWriteStatus.Applied,id,revision+1);
     }
 
     private static void ValidateSavedSearchIdentity(long libraryId, long id, long revision)
