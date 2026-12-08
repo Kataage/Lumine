@@ -296,6 +296,29 @@ internal static class GenerationSearchQuerySmoke
         }
         Require(await repo.CountAssetsAsync(library.Id,cancelQuery)==3,"catalog usable after cancellation");
         Console.WriteLine("[metadata-831-cancel] PASS active native reader interrupt, same lease recovery, four pre-cancelled product APIs");
+        // A no-hit prefix is only a cost hint, never a result boundary.
+        // Add 129 newer catalog assets without cached metadata so the
+        // first 128 definitely have no hit; all known matches are later.
+        var newest=Enumerable.Range(0,129).Select(i=>new AssetUpsert(
+            $"prefix-pending-{i:D3}.png",128,modified.AddDays(1))).ToArray();
+        await repo.UpsertAssetsAsync(library.Id,newest);
+        var lateQuery=new AssetQuery(SortOrder:AssetSortOrder.ModifiedNewest){Generation=Q(jp)};
+        await using(var c=await db.OpenConnectionAsync(CancellationToken.None))
+        {
+            Require(await LibraryRepository.ChooseGenerationSearchExecutionAnchorsAsync(c,library.Id,lateQuery,
+                count:false,firstPage:true,CancellationToken.None) is {Count:1},"late match uses complete candidate execution");
+        }
+        var lateExpected=(await repo.GetOrderedAssetIdsAsync(library.Id,new AssetQuery(SortOrder:AssetSortOrder.ModifiedNewest)))
+            .Where(matching.Contains).ToArray();
+        Require(lateExpected.Length==3,"late fixture has all original matches");
+        var latePage=await repo.GetAssetPageAsync(library.Id,lateQuery,2);
+        Require(latePage.Items.Select(x=>x.Id).SequenceEqual(lateExpected.Take(2))&&latePage.NextCursor is not null,
+            "matches beyond prefix returned");
+        var tailPage=await repo.GetAssetPageAsync(library.Id,lateQuery,2,latePage.NextCursor);
+        Require(tailPage.Items.Select(x=>x.Id).SequenceEqual(lateExpected.Skip(2))&&tailPage.NextCursor is null,
+            "later page parity after route switch");
+        Require(await repo.CountAssetsAsync(library.Id,lateQuery)==lateExpected.Length,"late full count");
+        Console.WriteLine("[metadata-831-prefix] PASS 129 pending newer assets, all late matches retained across page route switch");
         Console.WriteLine($"[metadata-831-query] PASS typed membership/status/unknown/refresh, {checks} combined order/count/keyset/rank cases");
     }
 }
