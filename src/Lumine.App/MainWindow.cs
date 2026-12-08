@@ -4115,6 +4115,31 @@ public sealed class MainWindow : Window
                     write = await Task.Run(() => repository.UpdateSavedSearchAsync(libraryId, target.Id,
                         target.Revision, target.Name, basis, token), token);
                     break;
+                case SavedSearchManagerAction.EditConditions:
+                    if (target is null) return;
+                    var definition = await Task.Run(() => repository.GetSavedSearchAsync(libraryId,target.Id,token),token);
+                    if (!Current()) return;
+                    if (definition is null || definition.Summary.Revision != target.Revision)
+                    {
+                        _status.Foreground = LumineDesign.Warning;
+                        _status.Text = "フォルダーが変更されています。管理画面を開き直してください。";
+                        return;
+                    }
+                    var editor = SavedSearchConditionEditor.Create(this, definition);
+                    _savedSearchDialog = editor;
+                    AssetQuery? edited;
+                    try
+                    {
+                        edited = await ProductDialogs.ShowWithFocusReturnAsync<AssetQuery?>(this, editor);
+                    }
+                    finally
+                    {
+                        _savedSearchDialog = null;
+                    }
+                    if (!Current() || edited is null) return;
+                    write = await Task.Run(() => repository.UpdateSavedSearchAsync(libraryId,target.Id,
+                        target.Revision,target.Name,edited,token),token);
+                    break;
                 case SavedSearchManagerAction.Delete:
                     if (target is null) return;
                     write = await Task.Run(() => repository.DeleteSavedSearchAsync(libraryId, target.Id, target.Revision, token), token);
@@ -4157,12 +4182,16 @@ public sealed class MainWindow : Window
             // Rename/restore of another folder must not change the active view.
             // Rename of the active folder refreshes only the immutable scope,
             // retaining its transient filters and sort.
-            if (choice.Action is SavedSearchManagerAction.Rename or SavedSearchManagerAction.Restore
+            if (choice.Action is SavedSearchManagerAction.Rename or SavedSearchManagerAction.Restore or SavedSearchManagerAction.EditConditions
                 && controls.State.SavedSearch?.Summary.Id != id)
             {
                 _status.Foreground = LumineDesign.MutedForeground;
-                _status.Text = choice.Action == SavedSearchManagerAction.Rename
-                    ? "スマートフォルダー名を変更しました。" : "スマートフォルダーを復元しました。";
+                _status.Text = choice.Action switch
+                {
+                    SavedSearchManagerAction.Rename => "スマートフォルダー名を変更しました。",
+                    SavedSearchManagerAction.EditConditions => "保存条件を変更しました。",
+                    _ => "スマートフォルダーを復元しました。"
+                };
                 return;
             }
             var scope = await Task.Run(() => repository.OpenSavedSearchScopeAsync(libraryId, id, token), token);
@@ -4173,7 +4202,7 @@ public sealed class MainWindow : Window
                 _status.Text = "スマートフォルダーが削除されたか、利用できません。";
                 return;
             }
-            if (choice.Action == SavedSearchManagerAction.Rename)
+            if (choice.Action is SavedSearchManagerAction.Rename or SavedSearchManagerAction.EditConditions)
                 await controls.ReplaceSavedSearchScopeAsync(scope);
             else
                 await controls.OpenSavedSearchScopeAsync(scope);
@@ -4265,9 +4294,42 @@ public sealed class MainWindow : Window
             }
             if (!Current() || choice is null) return;
 
-            // The modal explicitly shows the captured target and sample
-            // names; it does not operate on a newly changed live selection.
-            // CAS validates folder revision and every displayed source.
+            // Read only the chosen folder's states. A second modal confirms
+            // the actual before/after for the captured images; no write has
+            // occurred yet. Reject source replacements even during preview.
+            var ids = selection.Select(asset => asset.Id).ToArray();
+            var states = await Task.Run(() => repository.GetSavedSearchOverrideStatesAsync(libraryId,
+                choice.Target.Id, choice.Target.Revision, ids, token),token);
+            if (!Current()) return;
+            if (states is null)
+            {
+                _status.Foreground = LumineDesign.Warning;
+                _status.Text = "フォルダーが変更されています。操作をやり直してください。";
+                return;
+            }
+            var byId = states.ToDictionary(x=>x.AssetId);
+            if (states.Count != selection.Count || selection.Any(asset =>
+                !byId.TryGetValue(asset.Id,out var previous) || previous.SourceRevision != asset.SourceRevision))
+            {
+                _status.Foreground = LumineDesign.Warning;
+                _status.Text = "画像が変更または削除されました。選択し直してください。";
+                return;
+            }
+            var preview = SavedSearchOverrideDialog.CreateConfirmation(this,choice,selection,byId);
+            _savedSearchDialog = preview;
+            bool confirmed;
+            try
+            {
+                confirmed = await ProductDialogs.ShowWithFocusReturnAsync<bool>(this,preview);
+            }
+            finally
+            {
+                _savedSearchDialog = null;
+            }
+            if (!Current() || !confirmed) return;
+
+            // CAS again validates folder revision and every displayed
+            // source, including changes while the confirmation was open.
             var changes = selection.Select(asset =>
                 new SavedSearchOverrideChange(asset.Id, asset.SourceRevision, choice.Disposition)).ToArray();
             var written = await Task.Run(() => repository.SetSavedSearchOverridesAsync(libraryId,

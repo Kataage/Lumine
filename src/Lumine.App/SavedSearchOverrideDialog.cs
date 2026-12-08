@@ -24,6 +24,41 @@ internal static class SavedSearchOverrideDialog
         Text = text, TextWrapping = TextWrapping.Wrap, Foreground = LumineDesign.Foreground
     };
 
+    private static string DispositionLabel(SavedSearchDisposition disposition) => disposition switch
+    {
+        SavedSearchDisposition.Include => "手動追加",
+        SavedSearchDisposition.Exclude => "手動除外",
+        _ => "自動分類"
+    };
+
+    internal static Window CreateConfirmation(Window owner, SavedSearchOverrideChoice choice,
+        IReadOnlyList<SavedSearchSelectedAsset> selection, IReadOnlyDictionary<long,SavedSearchOverrideState> states)
+    {
+        var dialog = CreativeArchiveDialogs.CreateDialog(owner,"手動指定の確認",560,560);
+        var root = new Grid { RowDefinitions = new RowDefinitions("*,Auto"), Margin = new Thickness(12) };
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(Text("対象：" + choice.Target.Name));
+        body.Children.Add(Text("変更後：" + DispositionLabel(choice.Disposition)));
+        body.Children.Add(Text($"現在：自動分類 {states.Values.Count(x=>x.Disposition==SavedSearchDisposition.Automatic)}件 / 手動追加 {states.Values.Count(x=>x.Disposition==SavedSearchDisposition.Include)}件 / 手動除外 {states.Values.Count(x=>x.Disposition==SavedSearchDisposition.Exclude)}件"));
+        body.Children.Add(Text("自動分類は手動例外がない状態です。保存条件に一致するかどうかは別に判定されます。"));
+        var rows = selection.Select(asset => asset.Name + "： " +
+            DispositionLabel(states[asset.Id].Disposition) + " → " + DispositionLabel(choice.Disposition)).ToArray();
+        var list = new ListBox { ItemsSource=rows, MinHeight=64, MaxHeight=240 };
+        AutomationProperties.SetName(list,"画像ごとの現在の手動指定と変更後");
+        body.Children.Add(list);
+        root.Children.Add(new ScrollViewer { Content=body,
+            VerticalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Auto });
+        var footer=new WrapPanel { HorizontalAlignment=HorizontalAlignment.Right };
+        var cancel=LumineDesign.ConfigureSecondaryButton(new Button { Content="キャンセル",IsCancel=true });
+        var apply=LumineDesign.ConfigurePrimaryButton(new Button { Content="手動指定を保存" });
+        cancel.Click+=(_,_)=>dialog.Close(false);
+        apply.Click+=(_,_)=>dialog.Close(true);
+        footer.Children.Add(cancel); footer.Children.Add(apply);
+        Grid.SetRow(footer,1);root.Children.Add(footer);
+        dialog.Content=root;
+        return dialog;
+    }
+
     internal static Window Create(Window owner, IReadOnlyList<SavedSearchSummary> folders,
         IReadOnlyList<SavedSearchSelectedAsset> selection, long? activeId)
     {

@@ -10,6 +10,9 @@ public sealed partial class LibraryRepository
     internal const int SavedSearchContractVersion = 1;
     internal const int SavedSearchMaxFolderPathLength = 4096;
 
+    // Shared editor validation: no writes, queries or mutation of the draft.
+    public static void ValidateSavedSearchQuery(AssetQuery query) => _ = SnapshotSavedSearchQuery(query);
+
     internal static AssetQuery SnapshotSavedSearchQuery(AssetQuery query)
     {
         ArgumentNullException.ThrowIfNull(query);

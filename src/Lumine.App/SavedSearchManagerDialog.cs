@@ -7,7 +7,7 @@ using Lumine.Library;
 
 namespace Lumine.App;
 
-internal enum SavedSearchManagerAction { Open, Create, Rename, ReplaceConditions, Delete, Restore, UndoOverride }
+internal enum SavedSearchManagerAction { Open, Create, Rename, ReplaceConditions, Delete, Restore, UndoOverride, EditConditions }
 internal sealed record SavedSearchManagerChoice(SavedSearchManagerAction Action,
     SavedSearchSummary? Target = null, string? Name = null);
 
@@ -56,6 +56,7 @@ internal static class SavedSearchManagerDialog
         var renameName = LumineDesign.ConfigureTextBox(new TextBox { PlaceholderText = "変更後の名前", MaxLength = 128 });
         AutomationProperties.SetName(renameName, "変更後のスマートフォルダー名");
         var rename = LumineDesign.ConfigureSecondaryButton(new Button { Content = "名前を変更" });
+        var edit = LumineDesign.ConfigureSecondaryButton(new Button { Content = "保存条件を編集…" });
         var replaceConfirm = LumineDesign.ConfigureCheckBox(new CheckBox
         {
             Content = unrestricted
@@ -76,6 +77,7 @@ internal static class SavedSearchManagerDialog
         {
             bool selected = Selected() is not null;
             open.IsEnabled = selected;
+            edit.IsEnabled = selected;
             renameName.IsEnabled = selected;
             rename.IsEnabled = selected && !string.IsNullOrWhiteSpace(renameName.Text);
             replaceConfirm.IsEnabled = selected && canSave;
@@ -100,6 +102,7 @@ internal static class SavedSearchManagerDialog
         replaceConfirm.PropertyChanged += (_, _) => Validate();
         deleteConfirm.PropertyChanged += (_, _) => Validate();
         open.Click += (_, _) => Choose(SavedSearchManagerAction.Open);
+        edit.Click += (_, _) => Choose(SavedSearchManagerAction.EditConditions);
         rename.Click += (_, _) => { if (rename.IsEnabled) Choose(SavedSearchManagerAction.Rename, renameName.Text); };
         replace.Click += (_, _) => { if (replace.IsEnabled) Choose(SavedSearchManagerAction.ReplaceConditions); };
         delete.Click += (_, _) => { if (delete.IsEnabled) Choose(SavedSearchManagerAction.Delete); };
@@ -107,6 +110,7 @@ internal static class SavedSearchManagerDialog
         body.Children.Add(Text("選択したフォルダーの管理"));
         body.Children.Add(renameName);
         body.Children.Add(rename);
+        body.Children.Add(edit);
         if (canSave)
         {
             body.Children.Add(replaceConfirm);
@@ -151,7 +155,7 @@ internal static class SavedSearchManagerDialog
             body.Children.Add(save);
         }
         else
-            body.Children.Add(Text("条件を変更・新規保存するには、表示中のスマートフォルダーを閉じ、検索条件を適用してから管理画面を開いてください。"));
+            body.Children.Add(Text("新規保存や現在の検索条件で置き換える場合は、表示中のスマートフォルダーを閉じてください。保存条件の直接編集はここから行えます。"));
 
         var scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
         root.Children.Add(scroll);
