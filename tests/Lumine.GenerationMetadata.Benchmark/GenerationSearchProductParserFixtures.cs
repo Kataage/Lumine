@@ -39,7 +39,13 @@ internal static partial class GenerationSearchContractSmoke
         byte[] P(params (string Key,string Text)[] entries)=>Fixtures.WithProductMetadata(empty,entries);
         string multi=ProductGraph.TrimEnd()[..^1].Replace("\"samples\":[\"s\",0]","\"samples\":[\"s2\",0]",StringComparison.Ordinal)+ProductAdvanced+"}";
         string outputs=ProductGraph.TrimEnd()[..^1]+",\"save2\":{\"class_type\":\"SaveImage\",\"inputs\":{\"images\":[\"d\",0]}}}";
-        string unassociated=ProductGraph[..ProductGraph.LastIndexOf(",\n",StringComparison.Ordinal)]+"}";
+        // Raw string literals preserve source line endings (CRLF on Windows).
+        // Normalize before removing the final SaveImage node, and check the
+        // fixture's exact anchor instead of passing -1 to a slice.
+        string normalizedGraph=ProductGraph.ReplaceLineEndings("\n");
+        int saveBoundary=normalizedGraph.LastIndexOf(",\n  \"save\":",StringComparison.Ordinal);
+        Require(saveBoundary>=0,"SaveImage fixture boundary");
+        string unassociated=normalizedGraph[..saveBoundary]+"}";
         const string flat="flat portrait, <lora:folder/style:0.6>\nNegative prompt: blur\nSteps: 25, Sampler: Euler, CFG scale: 7, Seed: 7, Size: 8x8, Model: folder/flat.safetensors, Model hash: abc123";
         const string novel="""
             {"seed":19,"steps":25,"width":8,"height":8,"scale":5,"sampler":"k_euler",
@@ -68,7 +74,11 @@ internal static partial class GenerationSearchContractSmoke
             var d=result.Document!;
             Require(await repo.PublishGenerationSearchAsync(d.Source,item.Name,token)==GenerationSearchPublishOutcome.Published,"publish "+item.Name);
             var cache=await repo.GetDiscoveredGenerationMetadataEntryAsync(d.Source,item.Name,token);
-            Require(cache is not null&&cache.IsCompressed,"compressed "+item.Name);
+            Require(cache is not null,"persisted "+item.Name);
+            // Small negative documents intentionally remain raw JSON under
+            // the existing codec admission policy. Only the large graph
+            // fixture is required to exercise compressed storage.
+            if(item.Name=="multi.png")Require(cache!.IsCompressed,"compressed multi-stage");
             documents.Add(cache!.Document);
             Require(File.ReadAllBytes(path).SequenceEqual(item.Bytes),"original preserved");
         }

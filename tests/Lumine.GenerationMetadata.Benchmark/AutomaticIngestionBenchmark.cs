@@ -19,6 +19,9 @@ internal static class AutomaticIngestionBenchmark
         var token=timeout.Token;
         try
         {
+            // Fail fast on the small correctness suite, before generating
+            // and ingesting up to 100k files. Keep the same assertions.
+            if(productOnly)await GenerationSearchContractSmoke.CheckProductParserFixturesAsync(root,token);
             var originals=Fixtures.Create();
             var variants=Fixtures.CreateVariants(originals);
             // Product arm mixes the previous repeated multi-format corpus
@@ -176,7 +179,6 @@ internal static class AutomaticIngestionBenchmark
             // original discovery, readback, no-op and pressure regression.
             if(productOnly)
             {
-                await GenerationSearchContractSmoke.CheckProductParserFixturesAsync(root,token);
                 await GenerationSearchContractSmoke.CompareProductAsync(repo,db,process,dbPath,library.Id,count,Relative,token);
                 Console.WriteLine("[metadata-831-product-suite] PASS count="+count);
                 return;

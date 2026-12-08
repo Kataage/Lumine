@@ -461,7 +461,33 @@ public sealed partial class LibraryRepository
             cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<long> CountAssetsAsync(
+    public Task<long> CountAssetsAsync(
+        long libraryId,
+        AssetQuery query,
+        CancellationToken cancellationToken = default) =>
+        RunCatalogQueryAsync(query,()=>CountAssetsCoreAsync(libraryId,query,cancellationToken),cancellationToken);
+
+    // Microsoft.Data.Sqlite async methods can execute synchronously. Keep
+    // generation queries off the caller (potential UI) thread. Ordinary
+    // catalog requests retain their existing path and scheduling behavior.
+    // Cancellation is cooperative at provider/reader boundaries, NOT a
+    // promise to interrupt a running SQLite VM. Await completion before
+    // returning so the connection is disposed before shutdown/pool reuse.
+    private static Task<T> RunCatalogQueryAsync<T>(
+        AssetQuery query,Func<Task<T>> work,CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        if(query.Generation is null&&query.GenerationCoverage is null)return work();
+        return Task.Run(async ()=>
+        {
+            token.ThrowIfCancellationRequested();
+            T result=await work().ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            return result;
+        },token);
+    }
+
+    private async Task<long> CountAssetsCoreAsync(
         long libraryId,
         AssetQuery query,
         CancellationToken cancellationToken = default)
@@ -509,7 +535,13 @@ public sealed partial class LibraryRepository
             CultureInfo.InvariantCulture);
     }
 
-    public async Task<IReadOnlyList<long>> GetOrderedAssetIdsAsync(
+    public Task<IReadOnlyList<long>> GetOrderedAssetIdsAsync(
+        long libraryId,
+        AssetQuery query,
+        CancellationToken cancellationToken = default) =>
+        RunCatalogQueryAsync(query,()=>GetOrderedAssetIdsCoreAsync(libraryId,query,cancellationToken),cancellationToken);
+
+    private async Task<IReadOnlyList<long>> GetOrderedAssetIdsCoreAsync(
         long libraryId,
         AssetQuery query,
         CancellationToken cancellationToken = default)
@@ -570,7 +602,14 @@ public sealed partial class LibraryRepository
         return ids;
     }
 
-    public async Task<IReadOnlyDictionary<long, long>> GetAssetIndicesAsync(
+    public Task<IReadOnlyDictionary<long, long>> GetAssetIndicesAsync(
+        long libraryId,
+        AssetQuery query,
+        IReadOnlyList<long> assetIds,
+        CancellationToken cancellationToken = default) =>
+        RunCatalogQueryAsync(query,()=>GetAssetIndicesCoreAsync(libraryId,query,assetIds,cancellationToken),cancellationToken);
+
+    private async Task<IReadOnlyDictionary<long, long>> GetAssetIndicesCoreAsync(
         long libraryId,
         AssetQuery query,
         IReadOnlyList<long> assetIds,
@@ -765,7 +804,15 @@ public sealed partial class LibraryRepository
         return ordered;
     }
 
-    public async Task<AssetQueryPage> GetAssetPageAsync(
+    public Task<AssetQueryPage> GetAssetPageAsync(
+        long libraryId,
+        AssetQuery query,
+        int limit,
+        AssetQueryCursor? cursor = null,
+        CancellationToken cancellationToken = default) =>
+        RunCatalogQueryAsync(query,()=>GetAssetPageCoreAsync(libraryId,query,limit,cursor,cancellationToken),cancellationToken);
+
+    private async Task<AssetQueryPage> GetAssetPageCoreAsync(
         long libraryId,
         AssetQuery query,
         int limit,
