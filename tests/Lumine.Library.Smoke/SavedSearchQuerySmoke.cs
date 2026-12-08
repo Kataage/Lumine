@@ -70,8 +70,11 @@ internal static class SavedSearchQuerySmoke
             new(assets[4].Id,assets[4].SourceRevision,SavedSearchDisposition.Include)]);
         Require(changes.Revision==2,"override fixture");
         Require(await repo.CountAssetsAsync(lib.Id,saved)==0,"stale revision fail closed");
+        Require(!await repo.IsSavedSearchScopeCurrentAsync(lib.Id,scope),"stale diagnostic");
         scope=(await repo.OpenSavedSearchScopeAsync(lib.Id,id))!;
         saved=saved with {SavedSearch=scope};
+        Require(await repo.IsSavedSearchScopeCurrentAsync(lib.Id,scope) &&
+            !await repo.IsSavedSearchScopeCurrentAsync(foreign.Id,scope),"scope current and foreign diagnostic");
         var expected=new HashSet<long>{assets[0].Id,assets[2].Id,assets[4].Id};
         Require((await repo.GetOrderedAssetIdsAsync(lib.Id,saved)).ToHashSet().SetEquals(expected),"manual include/exclude including pending");
         Require(await repo.CountAssetsAsync(foreign.Id,saved)==0,"foreign scope");
@@ -128,6 +131,7 @@ internal static class SavedSearchQuerySmoke
         Require(await repo.CountAssetsAsync(lib.Id,saved)==expected.Count,"cancel retry");
         Require((await repo.DeleteSavedSearchAsync(lib.Id,id,2)).Revision==3,"delete");
         Require(await repo.CountAssetsAsync(lib.Id,saved)==0&&await repo.OpenSavedSearchScopeAsync(lib.Id,id) is null,"deleted closed");
+        Require(!await repo.IsSavedSearchScopeCurrentAsync(lib.Id,scope),"deleted diagnostic");
         Require((await repo.UndoDeleteSavedSearchAsync(lib.Id,id,3)).Revision==4,"restore");
         Require(await repo.CountAssetsAsync(lib.Id,saved)==0,"old scope not revived");
         var reopened=(await repo.OpenSavedSearchScopeAsync(lib.Id,id))!;

@@ -410,6 +410,11 @@ internal static class ProductNavigationViews
         return CreateScroll(stack);
     }
 
+    private sealed record SavedSearchNavigationItem(SavedSearchSummary Summary, bool Active)
+    {
+        public override string ToString() => Active ? "✓ " + Summary.Name : Summary.Name;
+    }
+
     public static Control CreateFolders(
         IReadOnlyList<LibraryFolderInfo> folders,
         string? selectedFolder,
@@ -417,7 +422,11 @@ internal static class ProductNavigationViews
         Func<string?, Task> selectFolder,
         Action<string>? reportError = null,
         Func<Task>? openSavedSearches = null,
-        string? activeSavedSearchName = null)
+        string? activeSavedSearchName = null,
+        IReadOnlyList<SavedSearchSummary>? savedSearchItems = null,
+        long? activeSavedSearchId = null,
+        Func<Task>? refreshSavedSearches = null,
+        Func<long,Task>? openSavedSearch = null)
     {
         ArgumentNullException.ThrowIfNull(folders);
         ArgumentNullException.ThrowIfNull(expandedFolders);
@@ -488,6 +497,46 @@ internal static class ProductNavigationViews
             ToolTip.SetTip(smart, activeSavedSearchName ?? "保存した検索条件を開く・管理する");
             AttachAsync(smart, openSavedSearches, reportError);
             header.Children.Add(smart);
+        }
+        if (refreshSavedSearches is not null && openSavedSearch is not null)
+        {
+            var refresh = LumineDesign.ConfigureSecondaryButton(new Button
+            {
+                Content = savedSearchItems is null ? "保存済み一覧を表示" : "保存済み一覧を更新",
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            });
+            AutomationProperties.SetName(refresh,"スマートフォルダー一覧を取得");
+            AttachAsync(refresh, refreshSavedSearches, reportError);
+            header.Children.Add(refresh);
+            if (savedSearchItems is { Count: > 0 })
+            {
+                var items = savedSearchItems.Select(item =>
+                    new SavedSearchNavigationItem(item, item.Id == activeSavedSearchId)).ToArray();
+                var list = new ListBox
+                {
+                    ItemsSource = items,
+                    MaxHeight = 120,
+                    MinHeight = 48,
+                    SelectedItem = items.FirstOrDefault(item => item.Active),
+                    HorizontalAlignment = HorizontalAlignment.Stretch
+                };
+                AutomationProperties.SetName(list,"サイドバーのスマートフォルダー一覧");
+                // Selection alone is inert: a rerender or keyboard move
+                // must never publish an unexpected query.
+                var open = LumineDesign.ConfigureSecondaryButton(new Button
+                {
+                    Content = "選択したスマートフォルダーを開く",
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    IsEnabled = list.SelectedItem is SavedSearchNavigationItem
+                });
+                list.SelectionChanged += (_,_) => open.IsEnabled = list.SelectedItem is SavedSearchNavigationItem;
+                AttachAsync(open, () => list.SelectedItem is SavedSearchNavigationItem item
+                    ? openSavedSearch(item.Summary.Id) : Task.CompletedTask, reportError);
+                header.Children.Add(list);
+                header.Children.Add(open);
+            }
+            else if (savedSearchItems is not null)
+                header.Children.Add(CreateHint("保存済みのスマートフォルダーはありません。"));
         }
         root.Children.Add(header);
 

@@ -125,6 +125,24 @@ public sealed partial class LibraryRepository
         return new SavedSearchDefinition(summary, query);
     }
 
+    // Cheap diagnostic for an empty scoped result. This is a separate
+    // snapshot from count/page; it is not the membership security guard.
+    public async Task<bool> IsSavedSearchScopeCurrentAsync(long libraryId, SavedSearchScope scope,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        if (scope.Summary.LibraryId != libraryId) return false;
+        await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT EXISTS(SELECT 1 FROM saved_search
+                WHERE library_id=$library AND id=$id AND revision=$expected AND deleted=0);
+            """;
+        BindSavedSearchIdentity(command, libraryId, scope.Summary.Id, scope.Summary.Revision);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
+            CultureInfo.InvariantCulture) != 0;
+    }
+
     public async Task<SavedSearchScope?> OpenSavedSearchScopeAsync(long libraryId, long id,
         CancellationToken cancellationToken = default)
     {

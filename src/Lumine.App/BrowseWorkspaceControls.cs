@@ -194,6 +194,7 @@ internal sealed class BrowseWorkspaceControls : UserControl
     private readonly ComboBox _color;
     private readonly Button _filterButton;
     private readonly Button _generationRefreshButton;
+    private readonly Button? _savedSearchRefreshButton;
     private readonly TextBlock _filterButtonLabel;
     private readonly Flyout _filterFlyout;
     private readonly StackPanel _filterPanel;
@@ -222,7 +223,8 @@ internal sealed class BrowseWorkspaceControls : UserControl
         LibraryBrowseFacets facets,
         Func<BrowseFilterState, Task> filtersChanged,
         Func<BrowsePreferences, Task> preferencesChanged,
-        Func<Task>? openSavedSearches = null)
+        Func<Task>? openSavedSearches = null,
+        Func<Task>? refreshSavedSearch = null)
     {
         State = state
             ?? throw new ArgumentNullException(nameof(state));
@@ -493,6 +495,25 @@ internal sealed class BrowseWorkspaceControls : UserControl
                 await openSavedSearches();
             };
             _filterPanel.Children.Add(savedSearchButton);
+        }
+
+        if (refreshSavedSearch is not null)
+        {
+            _savedSearchRefreshButton = LumineDesign.ConfigureSecondaryButton(new Button
+            {
+                Content = "表示中のスマートフォルダーを更新",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                IsVisible = State.SavedSearch is not null
+            });
+            AutomationProperties.SetName(_savedSearchRefreshButton, "表示中のスマートフォルダーを更新");
+            _savedSearchRefreshButton.Click += async (_, _) =>
+            {
+                if (_transientDisposed || State.SavedSearch is null) return;
+                _filterFlyout.Hide();
+                _filterButton.Focus();
+                await refreshSavedSearch();
+            };
+            _filterPanel.Children.Add(_savedSearchRefreshButton);
         }
 
         _filterFlyout =
@@ -1993,6 +2014,8 @@ internal sealed class BrowseWorkspaceControls : UserControl
                 ? 1
                 : 0);
         _generationRefreshButton.IsVisible = State.Generation?.IsActive == true;
+        if (_savedSearchRefreshButton is not null)
+            _savedSearchRefreshButton.IsVisible = State.SavedSearch is not null;
         flyoutFilterCount += State.Generation?.IsActive == true ? 1 : 0;
         _filterButtonLabel.Text =
             flyoutFilterCount == 0

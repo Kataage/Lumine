@@ -100,6 +100,8 @@ public sealed class MainWindow : Window
     private Task _savedSearchOperation = Task.CompletedTask;
     private SavedSearchOverrideUndo? _savedSearchOverrideUndo;
     private string? _savedSearchOverrideUndoName;
+    // Null means the user has not requested the list in this runtime.
+    private IReadOnlyList<SavedSearchSummary>? _savedSearchSidebarItems;
     private LibraryBrowseFacets _browseFacets =
         new(
             Array.Empty<string>(),
@@ -1877,7 +1879,11 @@ public sealed class MainWindow : Window
                             ApplyFolderScopeAsync,
                             ReportNavigationError,
                             OpenSavedSearchManagerAsync,
-                            _browseFilterState.SavedSearch?.Summary.Name),
+                            _browseFilterState.SavedSearch?.Summary.Name,
+                            _savedSearchSidebarItems,
+                            _browseFilterState.SavedSearch?.Summary.Id,
+                            RefreshSavedSearchSidebarAsync,
+                            OpenSavedSearchFromSidebarAsync),
                 "タグ" =>
                     _runtime is null
                         ? ProductNavigationViews.CreateNoLibrary(
@@ -3822,15 +3828,23 @@ public sealed class MainWindow : Window
             }
 
             if (!Current()) return;
+            // Only empty scoped results need a separate cheap revision
+            // diagnostic. Membership itself is already guarded inside SQL.
+            bool staleSavedSearch = runtime.AssetCount == 0 && query?.SavedSearch is { } savedScope
+                && !await Task.Run(() => runtime.CreateSavedSearchRepository()
+                    .IsSavedSearchScopeCurrentAsync(runtime.Library.Id, savedScope, token), token);
+            if (!Current()) return;
 
             if (existingShell is not null)
             {
                 _shell = existingShell;
                 _productShellState = "Workspace";
                 existingShell.SetNoMatchState(runtime.AssetCount == 0,
-                    state.PlanNoMatchRecovery().ActionLabel, ClearBrowseFiltersAsync,
+                    staleSavedSearch ? "スマートフォルダーを更新" : state.PlanNoMatchRecovery().ActionLabel,
+                    staleSavedSearch ? RefreshActiveSavedSearchAsync : ClearBrowseFiltersAsync,
                     OpenBrowseFilterPanel, focusRecoveryFromGallery: galleryHadKeyboardFocus,
-                    generationSearch: query?.Generation is not null);
+                    generationSearch: query?.Generation is not null || query?.SavedSearch?.Query.Generation is not null,
+                    staleSavedSearch: staleSavedSearch);
             }
             else if (runtime.AssetCount == 0)
             {
@@ -3838,8 +3852,9 @@ public sealed class MainWindow : Window
                     runtime.LibraryService.CountAssetsAsync(runtime.Library.Id, token), token);
                 if (!Current()) return;
                 _shell = null;
-                _productShellState = totalAssetCount == 0 ? "EmptyLibrary" : "NoMatch";
-                _viewerHost.Content = totalAssetCount == 0 ? CreateEmptyLibraryState() : CreateNoMatchState();
+                _productShellState = totalAssetCount == 0 && !staleSavedSearch ? "EmptyLibrary" : "NoMatch";
+                _viewerHost.Content = totalAssetCount == 0 && !staleSavedSearch
+                    ? CreateEmptyLibraryState() : CreateNoMatchState(staleSavedSearch);
             }
             else
             {
@@ -3893,13 +3908,114 @@ public sealed class MainWindow : Window
                 _browseFacets,
                 OnBrowseFiltersChangedAsync,
                 OnBrowsePreferencesChangedAsync,
-                OpenSavedSearchManagerAsync);
+                OpenSavedSearchManagerAsync,
+                RefreshActiveSavedSearchAsync);
         _browseControls.UpdateWorkspaceContext(
             _runtime?.Library.Name ?? "ライブラリ",
             _browseFilterState.FolderPath);
         _browseHost.Content =
             _browseControls;
         _browseHost.IsVisible = true;
+    }
+
+    private Task RefreshSavedSearchSidebarAsync() => RunSavedSearchSidebarAsync(null, false);
+
+    private Task OpenSavedSearchFromSidebarAsync(long id) => RunSavedSearchSidebarAsync(id, false);
+
+    private Task RefreshActiveSavedSearchAsync() => _browseFilterState.SavedSearch is { } scope
+        ? RunSavedSearchSidebarAsync(scope.Summary.Id, true) : Task.CompletedTask;
+
+    private Task RunSavedSearchSidebarAsync(long? id, bool preserveRefinements)
+    {
+        var runtime = _runtime;
+        var controls = _browseControls;
+        if (_closeStarted || runtime is null || controls is null ||
+            ReferenceEquals(runtime, _browseRetiringRuntime) || !_savedSearchOperation.IsCompleted)
+            return Task.CompletedTask;
+        _savedSearchOperation = RunSavedSearchSidebarOwnedAsync(runtime, controls, id, preserveRefinements);
+        return _savedSearchOperation;
+    }
+
+    private async Task RunSavedSearchSidebarOwnedAsync(CoreViewerRuntime runtime, BrowseWorkspaceControls controls,
+        long? id, bool preserveRefinements)
+    {
+        using var cancellation = new CancellationTokenSource();
+        _savedSearchCancellation = cancellation;
+        var token = cancellation.Token;
+        bool Current() => !token.IsCancellationRequested && !_closeStarted &&
+            ReferenceEquals(_runtime, runtime) && !ReferenceEquals(_browseRetiringRuntime, runtime) &&
+            ReferenceEquals(_browseControls, controls);
+        try
+        {
+            var repository = runtime.CreateSavedSearchRepository();
+            long libraryId = runtime.Library.Id;
+            if (id is null)
+            {
+                var items = await Task.Run(() => repository.ListSavedSearchesAsync(libraryId, token), token);
+                if (!Current()) return;
+                _savedSearchSidebarItems = items;
+                if (_navigationDestination == "フォルダー") RenderNavigationDestination();
+                return;
+            }
+
+            var scope = await Task.Run(() => repository.OpenSavedSearchScopeAsync(libraryId, id.Value, token), token);
+            if (!Current()) return;
+            await RefreshLoadedSavedSearchSidebarAsync(repository, libraryId, Current, token);
+            if (!Current()) return;
+            if (scope is null)
+            {
+                // A deleted scope is not silently converted to all images.
+                _status.Foreground = LumineDesign.Warning;
+                _status.Text = "スマートフォルダーが削除されています。管理画面から復元するか、フォルダーを閉じてください。";
+                return;
+            }
+            if (preserveRefinements)
+            {
+                if (controls.State.SavedSearch?.Summary.Id == id.Value)
+                    await controls.ReplaceSavedSearchScopeAsync(scope);
+            }
+            else
+                await controls.OpenSavedSearchScopeAsync(scope);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            if (Current())
+            {
+                _host?.Log.Write("browse", $"Saved search navigation failed: {exception.Message}");
+                _status.Foreground = LumineDesign.Warning;
+                _status.Text = "スマートフォルダーを読み込めませんでした。管理画面を確認してください。";
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_savedSearchCancellation, cancellation)) _savedSearchCancellation = null;
+        }
+    }
+
+    private async Task RefreshLoadedSavedSearchSidebarAsync(LibraryRepository repository, long libraryId,
+        Func<bool> current, CancellationToken token)
+    {
+        if (_savedSearchSidebarItems is null || !current()) return;
+        try
+        {
+            var items = await Task.Run(() => repository.ListSavedSearchesAsync(libraryId, token), token);
+            if (!current()) return;
+            _savedSearchSidebarItems = items;
+            if (_navigationDestination == "フォルダー") RenderNavigationDestination();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            // A committed write must not be reported as failed because
+            // this independent summary refresh failed. Discard old list.
+            if (current())
+            {
+                _host?.Log.Write("browse", $"Saved search sidebar refresh failed: {exception.Message}");
+                _savedSearchSidebarItems = null;
+                if (_navigationDestination == "フォルダー") RenderNavigationDestination();
+            }
+        }
     }
 
     private Task OpenSavedSearchManagerAsync()
@@ -4024,6 +4140,9 @@ public sealed class MainWindow : Window
             }
             id = write?.Id ?? target?.Id ?? 0;
             if (id <= 0) return;
+            if (write is not null)
+                await RefreshLoadedSavedSearchSidebarAsync(repository, libraryId, Current, token);
+            if (!Current()) return;
             if (choice.Action == SavedSearchManagerAction.Delete)
             {
                 if (controls.State.SavedSearch?.Summary.Id == id)
@@ -4184,6 +4303,9 @@ public sealed class MainWindow : Window
     private async Task FinishSavedSearchOverrideAsync(LibraryRepository repository, BrowseWorkspaceControls controls,
         long libraryId, long id, SavedSearchOverrideResult result, Func<bool> current, CancellationToken token, bool undoing)
     {
+        if (!current()) return;
+        if (result.Status == SavedSearchWriteStatus.Applied)
+            await RefreshLoadedSavedSearchSidebarAsync(repository, libraryId, current, token);
         if (!current()) return;
         if (result.Status == SavedSearchWriteStatus.Applied && controls.State.SavedSearch?.Summary.Id == id)
         {
@@ -5386,7 +5508,7 @@ public sealed class MainWindow : Window
         _browseControls?.OpenFilterPanel();
     }
 
-    private Control CreateNoMatchState()
+    private Control CreateNoMatchState(bool staleSavedSearch = false)
     {
         var recovery =
             _browseFilterState.PlanNoMatchRecovery();
@@ -5394,11 +5516,14 @@ public sealed class MainWindow : Window
             LumineDesign.ConfigurePrimaryButton(
                 new Button
                 {
-                    Content = recovery.ActionLabel
+                    Content = staleSavedSearch ? "スマートフォルダーを更新" : recovery.ActionLabel
                 });
         clear.Click +=
             async (_, _) =>
-                await ClearBrowseFiltersAsync();
+            {
+                if (staleSavedSearch) await RefreshActiveSavedSearchAsync();
+                else await ClearBrowseFiltersAsync();
+            };
 
         var edit =
             LumineDesign.ConfigureSecondaryButton(
@@ -5431,10 +5556,12 @@ public sealed class MainWindow : Window
         actions.Children.Add(edit);
 
         return LumineDesign.CreateProductState(
-            _browseFilterState.Generation?.Query is not null
-                ? "索引済みの情報に一致する画像がありません" : "一致する画像がありません",
-            _browseFilterState.Generation?.Query is not null
-                ? GenerationSearchSelection.IndexedOnlyGuidance + " " + recovery.Guidance : recovery.Guidance,
+            staleSavedSearch ? "スマートフォルダーが変更されています"
+                : _browseFilterState.Generation?.Query is not null || _browseFilterState.SavedSearch?.Query.Generation is not null
+                    ? "索引済みの情報に一致する画像がありません" : "一致する画像がありません",
+            staleSavedSearch ? "最新の保存条件を読み直してください。削除済みの場合は管理画面を確認してください。"
+                : _browseFilterState.Generation?.Query is not null || _browseFilterState.SavedSearch?.Query.Generation is not null
+                    ? GenerationSearchSelection.IndexedOnlyGuidance + " " + recovery.Guidance : recovery.Guidance,
             new Border
             {
                 Child = actions
@@ -5591,6 +5718,7 @@ public sealed class MainWindow : Window
         await _savedSearchOperation;
         _savedSearchOverrideUndo = null;
         _savedSearchOverrideUndoName = null;
+        _savedSearchSidebarItems = null;
         var shell = _shell;
         var runtime = _runtime;
 
