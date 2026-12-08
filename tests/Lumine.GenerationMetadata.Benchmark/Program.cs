@@ -12,10 +12,10 @@ using Lumine.Library;
 // Measures explicit guarded single-asset operations, never the existing technical-metadata gate.
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
-if (args.Length == 2 && args[1] is "ingestion" or "search" or "compact")
+if (args.Length == 2 && args[1] is "ingestion" or "search" or "compact" or "product")
 {
     GenerationSearchContractSmoke.Run();
-    await AutomaticIngestionBenchmark.RunAsync(args[0],searchOnly:args[1]!="ingestion",compactOnly:args[1]=="compact");
+    await AutomaticIngestionBenchmark.RunAsync(args[0],searchOnly:args[1]!="ingestion",compactOnly:args[1]=="compact",productOnly:args[1]=="product");
     return;
 }
 if (!OperatingSystem.IsWindows() || args.Length is < 1 or > 4 ||
@@ -380,6 +380,30 @@ internal static class Fixtures
             }
         }
         return result;
+    }
+
+    internal static byte[] WithProductMetadata(byte[] empty,params (string Key,string Text)[] entries)
+    {
+        using var output=new MemoryStream();
+        output.Write(empty.AsSpan(0,empty.Length-12));
+        foreach(var entry in entries)
+            WriteChunk(output,"iTXt"u8,Encoding.UTF8.GetBytes(entry.Key+"\0\0\0\0\0"+entry.Text));
+        output.Write(empty.AsSpan(empty.Length-12));
+        return output.ToArray();
+    }
+
+    internal static Fixture CreateUniqueProductFixture(byte[] empty,int index)
+    {
+        byte[] random=new byte[384];new Random(83100+index).NextBytes(random);
+        string positive="日本語, unique-"+index.ToString("D6",CultureInfo.InvariantCulture)+", "+
+            (index%1000==0?"rare-831, ":"")+Convert.ToBase64String(random);
+        string seed=((ulong)index).ToString(CultureInfo.InvariantCulture);
+        byte[] data=Encoding.UTF8.GetBytes("parameters\0\0\0\0\0"+positive+
+            "\nNegative prompt: blur\nSteps: 25, Sampler: Euler, CFG scale: 7, Seed: "+seed+", Size: 8x8, Model: unique-model.safetensors");
+        using var output=new MemoryStream();
+        output.Write(empty.AsSpan(0,empty.Length-12));WriteChunk(output,"iTXt"u8,data);
+        output.Write(empty.AsSpan(empty.Length-12));
+        return new("unique.png",output.ToArray(),positive);
     }
 
     private static void WriteChunk(Stream output,ReadOnlySpan<byte> type,ReadOnlySpan<byte> data)

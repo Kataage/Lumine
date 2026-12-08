@@ -762,7 +762,7 @@ internal sealed class RealLibraryAcceptanceSession
             throw new InvalidOperationException("Generation A/B must start from a clean owner.");
         if (enabled)
         {
-            if (!defaultMode && !runtime.TryStartGenerationIngestion())
+            if (!defaultMode && !runtime.TryStartGenerationIngestion(includeSearchProjection:false))
                 throw new InvalidOperationException("Generation A/B owner not acquired.");
             await WaitUntilAsync(() =>
             {

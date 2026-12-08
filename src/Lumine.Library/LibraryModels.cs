@@ -165,7 +165,13 @@ public sealed record AssetQuery(
     string? StatusLabel = null,
     string? ColorLabel = null,
     AssetSortOrder SortOrder = AssetSortOrder.ModifiedNewest,
-    string? FolderPathPrefix = null);
+    string? FolderPathPrefix = null)
+{
+    public GenerationSearchQuery? Generation { get; init; }
+    // Envelope coverage is independent of the recorded parser status.
+    // Current does not imply a positive metadata observation.
+    public GenerationSearchCoverage? GenerationCoverage { get; init; }
+}
 
 public sealed record AssetQueryCursor(
     AssetSortOrder SortOrder,

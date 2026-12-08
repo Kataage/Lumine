@@ -143,7 +143,9 @@ static async Task CreateFutureSchemaDatabaseAsync(string path)
             (9, 'publication-destination-and-account-profiles', 9),
             (10, 'lazy-exif-metadata', 10),
             (11, 'asset-generation-metadata', 11),
-            (12, 'future-schema', 12);
+            (12, 'generation-metadata-storage-encoding', 12),
+            (13, 'generation-search-compact-projection', 13),
+            (14, 'future-schema', 14);
         """;
     await command.ExecuteNonQueryAsync();
 }
@@ -194,10 +196,12 @@ try
 {
     var database = new LibraryDatabase(databasePath);
     await database.InitializeAsync();
-    Require(LibraryDatabase.SupportedSchemaVersion == 12, "Unexpected Library schema version.");
+    Require(LibraryDatabase.SupportedSchemaVersion == 13, "Unexpected Library schema version.");
 
     await GenerationMetadataPersistenceSmoke.RunAsync(tempRoot);
     await GenerationMetadataDiscoverySmoke.RunAsync(tempRoot);
+    await GenerationSearchMigrationSmoke.RunAsync(tempRoot);
+    await GenerationSearchQuerySmoke.RunAsync(tempRoot);
 
     // An unsuccessful factory open must not transfer a partially owned
     // SQLite connection. A directory cannot be opened as a database file.
@@ -2871,7 +2875,7 @@ try
         await legacyConnection.OpenAsync();
         await using var migration = legacyConnection.CreateCommand();
         migration.CommandText = "SELECT MAX(version) FROM schema_migrations;";
-        Require(Convert.ToInt32(await migration.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 12, "v1 database did not migrate to v12.");
+        Require(Convert.ToInt32(await migration.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 13, "v1 database did not migrate to v13.");
 
         await using var asset = legacyConnection.CreateCommand();
         asset.CommandText = "SELECT id, source_revision, width, height, observed_generation FROM assets WHERE relative_path = 'legacy.jpg';";
@@ -2967,6 +2971,10 @@ try
             v8Connection.CreateCommand();
         downgrade.CommandText =
             """
+            DROP TABLE generation_search_value;
+            DROP TABLE generation_search_stage;
+            DROP TABLE generation_search_term;
+            DROP TABLE generation_search_document;
             DROP TABLE asset_generation_metadata;
             DROP TABLE asset_exif_metadata;
             DROP TRIGGER IF EXISTS libraries_ai_publication_defaults;

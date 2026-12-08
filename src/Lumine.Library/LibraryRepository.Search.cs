@@ -461,7 +461,39 @@ public sealed partial class LibraryRepository
             cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<long> CountAssetsAsync(
+    public Task<long> CountAssetsAsync(
+        long libraryId,
+        AssetQuery query,
+        CancellationToken cancellationToken = default) =>
+        RunCatalogQueryAsync(query,()=>CountAssetsCoreAsync(libraryId,query,cancellationToken),cancellationToken);
+
+    // Microsoft.Data.Sqlite async methods can execute synchronously. Keep
+    // generation queries off the caller (potential UI) thread. Ordinary
+    // catalog requests retain their existing path and scheduling behavior.
+    // Read-only SQLite execution has a scoped interrupt registration below.
+    // Await completion and disposal before returning; no detached work.
+    private static Task<T> RunCatalogQueryAsync<T>(
+        AssetQuery query,Func<Task<T>> work,CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        if(query.Generation is null&&query.GenerationCoverage is null)return work();
+        return Task.Run(async ()=>
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                T result=await work().ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                return result;
+            }
+            catch(SqliteException ex) when(ex.SqliteErrorCode==SQLitePCL.raw.SQLITE_INTERRUPT&&token.IsCancellationRequested)
+            {
+                throw new OperationCanceledException("Generation search interrupted.",ex,token);
+            }
+        },token);
+    }
+
+    private async Task<long> CountAssetsCoreAsync(
         long libraryId,
         AssetQuery query,
         CancellationToken cancellationToken = default)
@@ -481,12 +513,19 @@ public sealed partial class LibraryRepository
                 cancellationToken).ConfigureAwait(false);
         }
 
+        // Dirty FTS refresh above can write; interrupt only the following
+        // read-only probe and SELECTs on this privately leased connection.
+        using var interrupt = GenerationSearchReadInterrupt.Register(connection,query,cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var generationAnchors = await ChooseGenerationSearchExecutionAnchorsAsync(
+            connection,libraryId,query,count:true,firstPage:false,cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where = BuildQueryPredicate(
             command,
             libraryId,
             query,
-            cursor: null);
+            cursor: null, generationAnchors: generationAnchors);
 
         command.CommandText =
             $"""
@@ -506,7 +545,13 @@ public sealed partial class LibraryRepository
             CultureInfo.InvariantCulture);
     }
 
-    public async Task<IReadOnlyList<long>> GetOrderedAssetIdsAsync(
+    public Task<IReadOnlyList<long>> GetOrderedAssetIdsAsync(
+        long libraryId,
+        AssetQuery query,
+        CancellationToken cancellationToken = default) =>
+        RunCatalogQueryAsync(query,()=>GetOrderedAssetIdsCoreAsync(libraryId,query,cancellationToken),cancellationToken);
+
+    private async Task<IReadOnlyList<long>> GetOrderedAssetIdsCoreAsync(
         long libraryId,
         AssetQuery query,
         CancellationToken cancellationToken = default)
@@ -529,13 +574,21 @@ public sealed partial class LibraryRepository
                 .ConfigureAwait(false);
         }
 
+        // Dirty FTS refresh above can write; interrupt only the following
+        // read-only probe and SELECTs on this privately leased connection.
+        using var interrupt = GenerationSearchReadInterrupt.Register(connection,query,cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var generationAnchors = query.Generation is { } generation
+            ? await ChooseGenerationSearchAnchorsAsync(connection,generation,cancellationToken).ConfigureAwait(false)
+            : null;
+        cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where =
             BuildQueryPredicate(
                 command,
                 libraryId,
                 query,
-                cursor: null);
+                cursor: null, generationAnchors: generationAnchors);
         var orderBy =
             GetOrderBy(query.SortOrder);
 
@@ -564,7 +617,14 @@ public sealed partial class LibraryRepository
         return ids;
     }
 
-    public async Task<IReadOnlyDictionary<long, long>> GetAssetIndicesAsync(
+    public Task<IReadOnlyDictionary<long, long>> GetAssetIndicesAsync(
+        long libraryId,
+        AssetQuery query,
+        IReadOnlyList<long> assetIds,
+        CancellationToken cancellationToken = default) =>
+        RunCatalogQueryAsync(query,()=>GetAssetIndicesCoreAsync(libraryId,query,assetIds,cancellationToken),cancellationToken);
+
+    private async Task<IReadOnlyDictionary<long, long>> GetAssetIndicesCoreAsync(
         long libraryId,
         AssetQuery query,
         IReadOnlyList<long> assetIds,
@@ -600,13 +660,21 @@ public sealed partial class LibraryRepository
                 .ConfigureAwait(false);
         }
 
+        // Dirty FTS refresh above can write; interrupt only the following
+        // read-only probe and SELECTs on this privately leased connection.
+        using var interrupt = GenerationSearchReadInterrupt.Register(connection,query,cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var generationAnchors = query.Generation is { } generation
+            ? await ChooseGenerationSearchAnchorsAsync(connection,generation,cancellationToken).ConfigureAwait(false)
+            : null;
+        cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where =
             BuildQueryPredicate(
                 command,
                 libraryId,
                 query,
-                cursor: null);
+                cursor: null, generationAnchors: generationAnchors);
         var orderBy =
             GetOrderBy(query.SortOrder);
 
@@ -756,7 +824,15 @@ public sealed partial class LibraryRepository
         return ordered;
     }
 
-    public async Task<AssetQueryPage> GetAssetPageAsync(
+    public Task<AssetQueryPage> GetAssetPageAsync(
+        long libraryId,
+        AssetQuery query,
+        int limit,
+        AssetQueryCursor? cursor = null,
+        CancellationToken cancellationToken = default) =>
+        RunCatalogQueryAsync(query,()=>GetAssetPageCoreAsync(libraryId,query,limit,cursor,cancellationToken),cancellationToken);
+
+    private async Task<AssetQueryPage> GetAssetPageCoreAsync(
         long libraryId,
         AssetQuery query,
         int limit,
@@ -794,12 +870,19 @@ public sealed partial class LibraryRepository
                 cancellationToken).ConfigureAwait(false);
         }
 
+        // Dirty FTS refresh above can write; interrupt only the following
+        // read-only probe and SELECTs on this privately leased connection.
+        using var interrupt = GenerationSearchReadInterrupt.Register(connection,query,cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var generationAnchors = await ChooseGenerationSearchExecutionAnchorsAsync(
+            connection,libraryId,query,count:false,firstPage:cursor is null,cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where = BuildQueryPredicate(
             command,
             libraryId,
             query,
-            cursor);
+            cursor, generationAnchors: generationAnchors);
         var orderBy = GetOrderBy(query.SortOrder);
 
         command.CommandText =
@@ -1313,11 +1396,12 @@ public sealed partial class LibraryRepository
             .ConfigureAwait(false);
     }
 
-    private static string BuildQueryPredicate(
+    internal static string BuildQueryPredicate(
         SqliteCommand command,
         long libraryId,
         AssetQuery query,
-        AssetQueryCursor? cursor)
+        AssetQueryCursor? cursor,
+        IReadOnlyList<GenerationSearchTerm>? generationAnchors = null)
     {
         var conditions = new List<string>
         {
@@ -1635,12 +1719,17 @@ public sealed partial class LibraryRepository
             }
         }
 
+        if (query.GenerationCoverage is { } coverage)
+            conditions.Add(BuildGenerationSearchCoveragePredicate(command,coverage));
+        if (query.Generation is { } generation)
+            conditions.Add(BuildGenerationSearchPredicate(command,generation,generationAnchors));
+
         return string.Join(
             Environment.NewLine + "AND ",
             conditions.Select(static condition => $"({condition})"));
     }
 
-    private static string GetOrderBy(AssetSortOrder sortOrder) =>
+    internal static string GetOrderBy(AssetSortOrder sortOrder) =>
         sortOrder switch
         {
             AssetSortOrder.ModifiedNewest =>
@@ -1771,6 +1860,9 @@ public sealed partial class LibraryRepository
 
     private static void ValidateQuery(AssetQuery query)
     {
+        if(query.GenerationCoverage is { } coverage&&!Enum.IsDefined(coverage))
+            throw new ArgumentException("Invalid generation search coverage.",nameof(query));
+        if(query.Generation is { } generation)ValidateGenerationSearchQuery(generation);
         if ((query.SearchText?.Length ?? 0) > MaxSearchTextLength)
         {
             throw new ArgumentException(

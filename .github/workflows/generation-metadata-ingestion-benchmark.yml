@@ -128,3 +128,39 @@ jobs:
           path: artifacts/generation-compact-evidence/
           if-no-files-found: warn
           retention-days: 14
+
+  product-projection:
+    runs-on: windows-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        count: [4000, 10000, 100000]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.401
+      - name: Publish NativeAOT product search diagnostic
+        run: dotnet publish tests/Lumine.GenerationMetadata.Benchmark/Lumine.GenerationMetadata.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/generation-benchmark
+      - name: Measure actual product projection and query APIs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $PWD 'artifacts/generation-product-evidence'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          "revision=$env:GITHUB_SHA" | Set-Content (Join-Path $out 'revision.txt')
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | Out-String | Add-Content (Join-Path $out 'revision.txt')
+          Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory | Out-String | Add-Content (Join-Path $out 'revision.txt')
+          $exe = Join-Path $PWD 'artifacts/generation-benchmark/Lumine.GenerationMetadata.Benchmark.exe'
+          & $exe '${{ matrix.count }}' 'product' 2>&1 | Tee-Object -FilePath (Join-Path $out 'benchmark.log')
+          if ($LASTEXITCODE -ne 0) { throw "Product projection benchmark failed ($LASTEXITCODE)" }
+          if (-not (Select-String -Path (Join-Path $out 'benchmark.log') -SimpleMatch "[metadata-831-product-suite] PASS count=${{ matrix.count }}" -Quiet)) { throw "Missing product suite completion evidence" }
+      - name: Retain product evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: generation-product-${{ matrix.count }}-${{ github.run_id }}
+          path: artifacts/generation-product-evidence/
+          if-no-files-found: warn
+          retention-days: 14

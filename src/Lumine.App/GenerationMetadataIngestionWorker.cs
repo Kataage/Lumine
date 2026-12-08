@@ -38,7 +38,13 @@ internal sealed class GenerationIngestionLease(SemaphoreSlim gate)
 internal readonly record struct GenerationIngestionDiagnostics(
     bool Running, long Stored, long Deferred, long CompletedSweeps,
     long PausedSlices, long BusySlices, long SliceFailures, string? TerminalFault,
-    bool WaitingForOwner);
+    bool WaitingForOwner)
+{
+    internal long ProjectionPublished { get; init; }
+    internal long ProjectionDeferred { get; init; }
+    internal long ProjectionCompletedSweeps { get; init; }
+    internal long CollectedTerms { get; init; }
+}
 
 // Explicit lifetime owner. No fire-and-forget task, timer callback, or per-file queue.
 // A caller must await DisposeAsync before releasing the catalog/clearing pools.
@@ -51,6 +57,7 @@ internal sealed class GenerationMetadataIngestionWorker : IAsyncDisposable
     private Task? _disposeTask;
     private long _stored, _deferred, _sweeps, _sliceFailures, _pausedSlices, _busySlices;
     private string? _terminalFault;
+    private long _projectionPublished, _projectionDeferred, _projectionSweeps, _collectedTerms;
 
     internal long Stored => Interlocked.Read(ref _stored);
     internal long Deferred => Interlocked.Read(ref _deferred);
@@ -63,60 +70,142 @@ internal sealed class GenerationMetadataIngestionWorker : IAsyncDisposable
         Stored, Deferred, CompletedSweeps, Interlocked.Read(ref _pausedSlices),
         Interlocked.Read(ref _busySlices), SliceFailures,
         TerminalFault ?? (_loop.IsFaulted ? "WorkerTaskFaulted" : null),
-        !_loop.IsCompleted && _ownership is { IsHeld: false });
+        !_loop.IsCompleted && _ownership is { IsHeld: false })
+        {
+            ProjectionPublished=Interlocked.Read(ref _projectionPublished),
+            ProjectionDeferred=Interlocked.Read(ref _projectionDeferred),
+            ProjectionCompletedSweeps=Interlocked.Read(ref _projectionSweeps),
+            CollectedTerms=Interlocked.Read(ref _collectedTerms)
+        };
 
     internal GenerationMetadataIngestionWorker(
         GenerationMetadataIngestionPump pump, Func<bool> canRun,
-        GenerationIngestionLease? ownership = null)
+        GenerationIngestionLease? ownership = null,
+        LibraryRepository? searchRepository = null, long? searchLibraryId = null)
     {
         ArgumentNullException.ThrowIfNull(pump);
         ArgumentNullException.ThrowIfNull(canRun);
         _ownership = ownership;
-        _loop = Task.Run(() => RunAsync(pump, canRun, _stop.Token));
+        var projection=searchRepository is null?null:new GenerationSearchProjectionPump(searchRepository,searchLibraryId);
+        _loop = Task.Run(() => RunAsync(pump, canRun, projection, searchRepository, _stop.Token));
     }
 
     private async Task RunAsync(GenerationMetadataIngestionPump pump, Func<bool> canRun,
+        GenerationSearchProjectionPump? projection, LibraryRepository? searchRepository,
         CancellationToken token)
     {
-        int consecutiveFailures = 0;
+        // One owner and one task; no overlapping acquisition/projection/GC.
+        // Each lane has its own due time and failure budget. Acquisition-only
+        // diagnostics keep their original cadence and counters.
+        long[] due=[0,projection is null?long.MaxValue:0,long.MaxValue];
+        int[] failures=new int[3];
+        long? termHorizon=null;long termAfter=0;
         try
         {
             if (_ownership is not null)
                 await _ownership.AcquireAsync(token).ConfigureAwait(false);
-            // Do not immediately compete with owner startup.
             await Task.Delay(TimeSpan.FromSeconds(1), token).ConfigureAwait(false);
             while (true)
             {
                 token.ThrowIfCancellationRequested();
+                int lane=0;
+                for(int i=1;i<due.Length;i++)if(due[i]<due[lane])lane=i;
+                long now=Environment.TickCount64;
+                if(due[lane]>now)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(60_000,due[lane]-now)),token).ConfigureAwait(false);
+                    continue;
+                }
                 TimeSpan delay;
                 try
                 {
-                    var slice = await pump.RunSliceAsync(canRun, token).ConfigureAwait(false);
-                    Interlocked.Add(ref _stored, slice.Stored);
-                    Interlocked.Add(ref _deferred, slice.Deferred);
-                    if (slice.Status == GenerationIngestionSliceStatus.SweepCompleted)
-                        Interlocked.Increment(ref _sweeps);
-                    else if (slice.Status == GenerationIngestionSliceStatus.Paused)
-                        Interlocked.Increment(ref _pausedSlices);
-                    else if (slice.Status == GenerationIngestionSliceStatus.Busy)
-                        Interlocked.Increment(ref _busySlices);
-                    consecutiveFailures = 0;
-                    delay = GenerationMetadataIngestionPump.RecommendedDelay(slice.Status);
+                    if(lane==0)
+                    {
+                        var slice = await pump.RunSliceAsync(canRun, token).ConfigureAwait(false);
+                        Interlocked.Add(ref _stored, slice.Stored);
+                        Interlocked.Add(ref _deferred, slice.Deferred);
+                        if (slice.Status == GenerationIngestionSliceStatus.SweepCompleted)
+                        {
+                            Interlocked.Increment(ref _sweeps);
+                            // A projection sweep may have passed assets before
+                            // their cache became current. Revisit promptly when
+                            // acquisition completes, without resetting a live cursor.
+                            if(projection is not null)due[1]=Math.Min(due[1],Environment.TickCount64);
+                        }
+                        else if (slice.Status == GenerationIngestionSliceStatus.Paused)
+                            Interlocked.Increment(ref _pausedSlices);
+                        else if (slice.Status == GenerationIngestionSliceStatus.Busy)
+                            Interlocked.Increment(ref _busySlices);
+                        delay=GenerationMetadataIngestionPump.RecommendedDelay(slice.Status);
+                    }
+                    else if(lane==1)
+                    {
+                        var slice=await projection!.RunSliceAsync(canRun,token).ConfigureAwait(false);
+                        Interlocked.Add(ref _projectionPublished,slice.Published);
+                        Interlocked.Add(ref _projectionDeferred,slice.Deferred);
+                        if(slice.Status==GenerationSearchSliceStatus.SweepCompleted)
+                        {
+                            Interlocked.Increment(ref _projectionSweeps);
+                            // Begin at most one dictionary sweep per completed
+                            // projection sweep. Never reset an active GC cursor.
+                            if(due[2]==long.MaxValue)due[2]=Environment.TickCount64;
+                        }
+                        delay=slice.Status switch
+                        {
+                            GenerationSearchSliceStatus.SweepCompleted=>GenerationMetadataIngestionPump.BetweenSweeps,
+                            GenerationSearchSliceStatus.Paused or GenerationSearchSliceStatus.Busy=>GenerationMetadataIngestionPump.PausedDelay,
+                            _=>GenerationMetadataIngestionPump.BetweenSlices
+                        };
+                    }
+                    else
+                    {
+                        delay=GenerationMetadataIngestionPump.PausedDelay;
+                        if(canRun())
+                        {
+                            termHorizon??=await searchRepository!.GetGenerationSearchTermHorizonAsync(token).ConfigureAwait(false);
+                            token.ThrowIfCancellationRequested();
+                            if(canRun())
+                            {
+                                var page=await searchRepository!.CollectGenerationSearchTermsAsync(
+                                    termAfter,termHorizon.Value,token:token,canRun:canRun).ConfigureAwait(false);
+                                if(page.Paused)
+                                {
+                                    // Retain the same horizon/cursor; the
+                                    // transaction rolled back the entire page.
+                                    failures[lane]=0;
+                                    due[lane]=Environment.TickCount64+(long)GenerationMetadataIngestionPump.PausedDelay.TotalMilliseconds;
+                                    await Task.Delay(GenerationMetadataIngestionPump.BetweenSlices,token).ConfigureAwait(false);
+                                    continue;
+                                }
+                                termAfter=page.NextAfterId;
+                                Interlocked.Add(ref _collectedTerms,page.Deleted);
+                                if(page.Completed)
+                                {
+                                    termHorizon=null;termAfter=0;due[2]=long.MaxValue;failures[lane]=0;
+                                    await Task.Delay(GenerationMetadataIngestionPump.BetweenSlices,token).ConfigureAwait(false);
+                                    continue;
+                                }
+                                delay=GenerationMetadataIngestionPump.BetweenSlices;
+                            }
+                        }
+                    }
+                    failures[lane]=0;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException &&
                     ex is not OutOfMemoryException && ex is not AccessViolationException)
                 {
-                    // Unexpected catalog/program failures are not negative cache.
-                    // Retry the retained cursor only a bounded number of times.
                     Interlocked.Increment(ref _sliceFailures);
-                    if (++consecutiveFailures >= 4)
+                    if (++failures[lane] >= 4)
                     {
                         Volatile.Write(ref _terminalFault, ex.GetType().Name);
                         return;
                     }
-                    delay = TimeSpan.FromSeconds(1 << (consecutiveFailures - 1));
+                    delay = TimeSpan.FromSeconds(1 << (failures[lane] - 1));
                 }
-                await Task.Delay(delay, token).ConfigureAwait(false);
+                due[lane]=Environment.TickCount64+(long)delay.TotalMilliseconds;
+                // Enforce a quiet interval between all lanes, not merely
+                // between writes within one lane.
+                await Task.Delay(GenerationMetadataIngestionPump.BetweenSlices,token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
