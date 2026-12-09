@@ -7,7 +7,7 @@ using SQLitePCL;
 
 namespace Lumine.Library;
 
-public enum TagDictionaryMatch { Exact, Prefix }
+public enum TagDictionaryMatch { Exact, Prefix, Contains }
 
 // Source/Revision/Notice are supplied by the importer, not verified claims.
 public sealed record TagDictionarySource(string Name, string Revision, string Notice);
@@ -29,7 +29,7 @@ public sealed class TagDictionaryStore
 {
     public const long MaxInputBytes = 64L * 1024 * 1024;
     public const int MaxTags = 500000, MaxTerms = 2000000, MaxAliasesPerTag = 128, MaxHits = 64;
-    private const int SnapshotVersion = 1;
+    private const int SnapshotVersion = 2;
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly string _root;
     private string Pointer => Path.Combine(_root, "active.txt");
@@ -193,15 +193,17 @@ public sealed class TagDictionaryStore
                         PRAGMA journal_mode=DELETE;
                         PRAGMA synchronous=FULL;
                         PRAGMA foreign_keys=ON;
-                        PRAGMA user_version=1;
+                        PRAGMA user_version=2;
                         CREATE TABLE snapshot(id TEXT NOT NULL, source TEXT NOT NULL, revision TEXT NOT NULL,
                             notice TEXT NOT NULL, sha TEXT NOT NULL, tags INTEGER NOT NULL,
                             terms INTEGER NOT NULL, conflicts INTEGER NOT NULL);
                         CREATE TABLE tag(id INTEGER PRIMARY KEY, raw TEXT NOT NULL,
                             key TEXT NOT NULL UNIQUE, category INTEGER NOT NULL, post_count INTEGER NOT NULL);
-                        CREATE TABLE term(kind INTEGER NOT NULL, key TEXT NOT NULL,
+                        CREATE TABLE term(id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, key TEXT NOT NULL,
                             tag_id INTEGER NOT NULL REFERENCES tag(id), raw TEXT NOT NULL,
-                            PRIMARY KEY(kind,key,tag_id,raw)) WITHOUT ROWID;
+                            UNIQUE(kind,key,tag_id,raw));
+                        CREATE VIRTUAL TABLE term_fts USING fts5(key,content='',
+                            tokenize='trigram case_sensitive 1',detail='none');
                         """;
                     schema.ExecuteNonQuery();
                 }
@@ -214,7 +216,7 @@ public sealed class TagDictionaryStore
                 tag.Prepare();
                 using var term = c.CreateCommand();
                 term.Transaction = tx;
-                term.CommandText = "INSERT INTO term VALUES($kind,$key,$id,$raw)";
+                term.CommandText = "INSERT INTO term(kind,key,tag_id,raw) VALUES($kind,$key,$id,$raw)";
                 foreach (string parameter in new[] { "$kind", "$key", "$id", "$raw" })
                     term.Parameters.AddWithValue(parameter, 0);
                 term.Prepare();
@@ -268,7 +270,18 @@ public sealed class TagDictionaryStore
                 var handle = c.Handle ?? throw new InvalidOperationException("Dictionary connection closed.");
                 using (token.UnsafeRegister(static state => raw.sqlite3_interrupt((sqlite3)state!), handle))
                 {
-                    try { conflicts = Convert.ToInt32(conflict.ExecuteScalar(), CultureInfo.InvariantCulture); }
+                    try
+                    {
+                        token.ThrowIfCancellationRequested();
+                        using var index = c.CreateCommand();
+                        index.Transaction = tx;
+                        // Immutable snapshot: build contentless candidate index
+                        // once, before publishing. Raw terms stay in term.
+                        index.CommandText = "INSERT INTO term_fts(rowid,key) SELECT id,key FROM term";
+                        index.ExecuteNonQuery();
+                        token.ThrowIfCancellationRequested();
+                        conflicts = Convert.ToInt32(conflict.ExecuteScalar(), CultureInfo.InvariantCulture);
+                    }
                     catch (SqliteException) when (token.IsCancellationRequested)
                     { throw new OperationCanceledException(token); }
                 }
@@ -422,10 +435,29 @@ public sealed class TagDictionaryStore
         return null;
     }
 
+    // Each quoted token contains exactly three Unicode scalars (not UTF-16
+    // units). detail=none cannot accept longer phrases. A bounded subset of
+    // necessary trigrams is sufficient: the literal instr recheck is mandatory.
+    private static string? ContainsCandidateQuery(string key)
+    {
+        var scalars = new List<string>();
+        foreach (Rune rune in key.EnumerateRunes()) scalars.Add(rune.ToString());
+        if (scalars.Count < 3) return null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var tokens = new List<string>(8);
+        for (int i = 0; i + 2 < scalars.Count && tokens.Count < 8; i++)
+        {
+            string gram = scalars[i] + scalars[i + 1] + scalars[i + 2];
+            if (seen.Add(gram))
+                tokens.Add("\"" + gram.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"");
+        }
+        return string.Join(" AND ", tokens);
+    }
+
     private TagDictionaryLookup Lookup(string input, TagDictionaryMatch match, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (match is not (TagDictionaryMatch.Exact or TagDictionaryMatch.Prefix))
+        if (match is not (TagDictionaryMatch.Exact or TagDictionaryMatch.Prefix or TagDictionaryMatch.Contains))
             throw new ArgumentException("Unsupported dictionary match.", nameof(match));
         if (!TagDictionaryKey.TryCreate(input, TagDictionaryTermKind.JapaneseLabel, out _))
             throw new ArgumentException("Invalid dictionary lookup.", nameof(input));
@@ -440,7 +472,7 @@ public sealed class TagDictionaryStore
         using var interrupt = token.UnsafeRegister(static state => raw.sqlite3_interrupt((sqlite3)state!), handle);
         try
         {
-            // Ordered per kind; key range and LIMIT use the term primary key.
+            // Ordered per kind; exact/prefix use the unique covering key index.
             // Terms, not distinct canonical IDs, are returned with provenance.
             foreach (var kind in new[] { TagDictionaryTermKind.Canonical, TagDictionaryTermKind.Alias,
                 TagDictionaryTermKind.JapaneseLabel })
@@ -450,13 +482,35 @@ public sealed class TagDictionaryStore
                 if (!TagDictionaryKey.TryCreate(input, kind, out string key)) continue;
                 using var cmd = c.CreateCommand();
                 string? end = match == TagDictionaryMatch.Prefix ? PrefixEnd(key) : null;
-                cmd.CommandText = """
-                    SELECT t.raw,t.key,t.category,t.post_count,s.kind,s.raw
-                    FROM term s JOIN tag t ON t.id=s.tag_id
-                    WHERE s.kind=$kind AND
-                    """ + " " + (match == TagDictionaryMatch.Exact ? "s.key=$key" :
-                        end is null ? "s.key >= $key" : "s.key >= $key AND s.key < $end") +
-                    " ORDER BY s.key,s.tag_id,s.raw LIMIT $limit";
+                string? candidate = match == TagDictionaryMatch.Contains ? ContainsCandidateQuery(key) : null;
+                const string projection = "SELECT t.raw,t.key,t.category,t.post_count,s.kind,s.raw ";
+                const string orderedLimit = " ORDER BY s.key,s.tag_id,s.raw LIMIT $limit";
+                if (candidate is not null)
+                {
+                    // CROSS JOIN fixes candidate-first loop order; FTS5 emits
+                    // rowids, then point-read the authoritative term/tag.
+                    // Do not LIMIT candidates before checking the literal.
+                    cmd.CommandText = projection + """
+                        FROM term_fts CROSS JOIN term s ON s.id=term_fts.rowid
+                        CROSS JOIN tag t ON t.id=s.tag_id
+                        WHERE term_fts MATCH $candidate AND s.kind=$kind AND instr(s.key,$key)>0
+                        """ + orderedLimit;
+                    cmd.Parameters.AddWithValue("$candidate", candidate);
+                }
+                else
+                {
+                    // Short explicit Contains has no trigram candidates:
+                    // scan only this bounded dictionary kind, never assets.
+                    string predicate = match switch
+                    {
+                        TagDictionaryMatch.Exact => "s.key=$key",
+                        TagDictionaryMatch.Prefix => end is null ? "s.key >= $key" :
+                            "s.key >= $key AND s.key < $end",
+                        _ => "instr(s.key,$key)>0"
+                    };
+                    cmd.CommandText = projection + "FROM term s JOIN tag t ON t.id=s.tag_id WHERE s.kind=$kind AND " +
+                        predicate + orderedLimit;
+                }
                 cmd.Parameters.AddWithValue("$kind", (int)kind);
                 cmd.Parameters.AddWithValue("$key", key);
                 if (end is not null) cmd.Parameters.AddWithValue("$end", end);

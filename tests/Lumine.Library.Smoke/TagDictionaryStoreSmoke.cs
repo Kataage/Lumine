@@ -52,6 +52,20 @@ internal static class TagDictionaryStoreSmoke
         Require((await store.LookupAsync("100%", TagDictionaryMatch.Prefix)).Hits.Count == 1 &&
             (await store.LookupAsync("100", TagDictionaryMatch.Exact)).Hits.Count == 0,
             "prefix vs exact");
+        Require((await store.LookupAsync("シャツ", TagDictionaryMatch.Contains)).Hits.Single().CanonicalKey == "white_shirt",
+            "Japanese trigram inside label");
+        Require((await store.LookupAsync("いシ", TagDictionaryMatch.Contains)).Hits.Single().CanonicalKey == "white_shirt",
+            "two-scalar interior substring");
+        Require((await store.LookupAsync("子", TagDictionaryMatch.Contains)).Hits.Count == 2,
+            "one-scalar homonym substring");
+        Require((await store.LookupAsync("shirt", TagDictionaryMatch.Contains)).Hits.Count == 2 &&
+            (await store.LookupAsync("shirt", TagDictionaryMatch.Exact)).Hits.Count == 0,
+            "contains canonical and reported alias, not exact");
+        Require((await store.LookupAsync("%_\"", TagDictionaryMatch.Contains)).Hits.Single().CanonicalKey == "100%_\"quoted\"",
+            "FTS metacharacters are literal");
+        Require((await store.LookupAsync("%_", TagDictionaryMatch.Contains)).Hits.Count == 1 &&
+            (await store.LookupAsync("not present", TagDictionaryMatch.Contains)).Hits.Count == 0,
+            "short punctuation and no-hit");
         Require(File.ReadAllBytes(input).SequenceEqual(bytes), "source unchanged");
         // Malformed input, duplicate canonical key, invalid UTF8 and cancel:
         // never replace the previous active snapshot.
@@ -159,6 +173,31 @@ internal static class TagDictionaryStoreSmoke
         Require(Directory.GetFiles(root, "snapshot-*.db").Length == 2 &&
             Directory.GetFiles(root, "*.tmp").Length == 0 &&
             Directory.GetFiles(root, "*-journal").Length == 0, "bounded committed snapshots and no temp files");
+        // Rebuild an isolated dictionary with grams that occur separately
+        // and supplementary scalars; compare the actual product query with
+        // an ordinal substring oracle in the original deterministic order.
+        var containsStore = new TagDictionaryStore(Path.Combine(parent, "contains-841"));
+        string[] names = ["abcd", "abc_x_bcd", "zzabcdzz", "x😀星雲y",
+            "x😀星y", "x%_\"y", "repeat_aaaaaaa", "long_abcdefghijklm", "abc_abc"];
+        static string CsvField(string value) => "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+        File.WriteAllLines(input, names.Select(name => CsvField(name) + ",0,1,,"), new UTF8Encoding(false));
+        var literalPreview = await containsStore.PrepareCsvAsync(input, source);
+        await containsStore.ActivateAsync(literalPreview);
+        foreach (string query in new[] { "abcd", "abc", "😀星雲", "😀星", "😀", "%_\"", "%_", "aaaaa",
+                     "abcdefghijklm", "not_found", "abc_abc", "星", "_" })
+        {
+            string[] expected = names.Where(name => name.Contains(query, StringComparison.Ordinal))
+                .OrderBy(name => name, StringComparer.Ordinal).ToArray();
+            // The chosen fixture keys are ASCII-ordered before the
+            // supplementary characters; SQLite BINARY order is the same.
+            var actual = await containsStore.LookupAsync(query, TagDictionaryMatch.Contains);
+            Require(!actual.Truncated && actual.Hits.Select(x => x.CanonicalKey).SequenceEqual(expected),
+                "literal substring oracle " + query);
+        }
+        var dense = await store.LookupAsync("通", TagDictionaryMatch.Contains);
+        Require(dense.Hits.Count == TagDictionaryStore.MaxHits && dense.Truncated,
+            "short contains preserves cap/truncation");
+        Console.WriteLine("[tag-841-contains] PASS literal substring parity, quoted grams, short Unicode, supplementary scalars and cap");
         Console.WriteLine("[tag-841-preview] PASS persisted review, explicit activation/discard, stale/superseded, mid-import/activation cancellation and lease");
         Console.WriteLine("[tag-841-store] PASS strict CSV, hash, reported aliases, literal exact/prefix, homonyms, failure/rollback/reopen and cap");
     }
