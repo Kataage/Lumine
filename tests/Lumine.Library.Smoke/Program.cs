@@ -200,6 +200,7 @@ try
     await database.InitializeAsync();
     Require(LibraryDatabase.SupportedSchemaVersion == 15, "Unexpected Library schema version.");
 
+    await TagDictionaryStoreSmoke.RunAsync(tempRoot);
     await GenerationMetadataPersistenceSmoke.RunAsync(tempRoot);
     await GenerationMetadataDiscoverySmoke.RunAsync(tempRoot);
     await GenerationSearchMigrationSmoke.RunAsync(tempRoot);

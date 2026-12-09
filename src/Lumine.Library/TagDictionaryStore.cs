@@ -1,0 +1,398 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using Lumine.Core.Tags;
+using Microsoft.Data.Sqlite;
+using SQLitePCL;
+
+namespace Lumine.Library;
+
+public enum TagDictionaryMatch { Exact, Prefix }
+
+// Source/Revision/Notice are supplied by the importer, not verified claims.
+public sealed record TagDictionarySource(string Name, string Revision, string Notice);
+public sealed record TagDictionarySnapshot(string Id, TagDictionarySource Source,
+    string Sha256, int TagCount, int TermCount, int ReportedAliasConflictCount);
+public sealed record TagDictionaryHit(string CanonicalName, string CanonicalKey, int Category,
+    long PostCount, TagDictionaryTermKind Kind, string RawTerm);
+public sealed record TagDictionaryLookup(TagDictionarySnapshot? Snapshot,
+    IReadOnlyList<TagDictionaryHit> Hits, bool Truncated);
+
+// Explicit action only. Root must be the application's private data directory,
+// not a library/image folder or an untrusted prebuilt database. No startup
+// IO, no network, no asset catalog or user tag writes. SQLite is opened
+// without pooling so a closed snapshot can be deleted on Windows.
+public sealed class TagDictionaryStore
+{
+    public const long MaxInputBytes = 64L * 1024 * 1024;
+    public const int MaxTags = 500000, MaxTerms = 2000000, MaxAliasesPerTag = 128, MaxHits = 64;
+    private const int SnapshotVersion = 1;
+    private static readonly UTF8Encoding Utf8 = new(false, true);
+    private readonly string _root;
+    private string Pointer => Path.Combine(_root, "active.txt");
+    private string LockPath => Path.Combine(_root, "dictionary.lock");
+
+    public TagDictionaryStore(string privateRoot)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(privateRoot);
+        _root = Path.GetFullPath(privateRoot);
+    }
+
+    public Task<TagDictionarySnapshot> ImportCsvAsync(string csvPath, TagDictionarySource source,
+        CancellationToken token = default) => Task.Run(() => Import(csvPath, source, token), token);
+    public Task<TagDictionaryLookup> LookupAsync(string input, TagDictionaryMatch match,
+        CancellationToken token = default) => Task.Run(() => Lookup(input, match, token), token);
+    public Task<TagDictionarySnapshot?> RollbackAsync(CancellationToken token = default) =>
+        Task.Run(() => Rollback(token), token);
+
+    // Nonqueued exclusive operation across instances/processes. Busy surfaces
+    // as IOException; callers must offer retry, not block the UI. No external
+    // writes to the app-owned directory are supported.
+    private FileStream Acquire() => new(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    private string Db(string id) => Path.Combine(_root, "snapshot-" + id + ".db");
+    private static bool ValidId(string id) => id.Length == 32 &&
+        Guid.TryParseExact(id, "N", out _) && id == id.ToLowerInvariant();
+    private (string? Current, string? Previous) ReadPointer()
+    {
+        if (!File.Exists(Pointer)) return (null, null);
+        using var stream = new FileStream(Pointer, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (stream.Length is < 32 or > 65) throw new InvalidDataException("Invalid dictionary pointer.");
+        using var reader = new StreamReader(stream, Utf8, false);
+        string[] ids = reader.ReadToEnd().Split('\n');
+        if (ids.Length is < 1 or > 2 || !ids.All(ValidId) ||
+            (ids.Length == 2 && ids[0] == ids[1]))
+            throw new InvalidDataException("Invalid dictionary pointer.");
+        return (ids[0], ids.Length == 2 ? ids[1] : null);
+    }
+
+    private void PublishPointer(string current, string? previous, CancellationToken token)
+    {
+        string temp = Path.Combine(_root, "pointer-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                byte[] bytes = Utf8.GetBytes(previous is null ? current : current + "\n" + previous);
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+            token.ThrowIfCancellationRequested();
+            if (File.Exists(Pointer)) File.Replace(temp, Pointer, null);
+            else File.Move(temp, Pointer, overwrite: false);
+            // Once publication commits, do not report cancellation/failure.
+        }
+        finally { TryDelete(temp); }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private void CollectObsolete(string current, string? previous)
+    {
+        // Only our private snapshot naming convention, under the exclusive lock.
+        // Crash leftovers are harmless and removed at the next successful publish.
+        try
+        {
+            foreach (string path in Directory.EnumerateFiles(_root, "snapshot-*.db"))
+            {
+                string name = Path.GetFileNameWithoutExtension(path);
+                string id = name["snapshot-".Length..];
+                if (ValidId(id) && id != current && id != previous)
+                    TryDelete(path);
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static SqliteConnection Open(string path, SqliteOpenMode mode)
+    {
+        var c = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = path, Mode = mode, Pooling = false, DefaultTimeout = 2
+        }.ToString());
+        try
+        {
+            c.Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "PRAGMA cache_size=-4096; PRAGMA temp_store=FILE; PRAGMA trusted_schema=OFF;";
+            cmd.ExecuteNonQuery();
+            return c;
+        }
+        catch { c.Dispose(); throw; }
+    }
+
+    private static void ValidateSource(TagDictionarySource source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        foreach (var (value, limit) in new[] { (source.Name, 256), (source.Revision, 256), (source.Notice, 2048) })
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.Length > limit || value.Any(char.IsControl))
+                throw new ArgumentException("Invalid dictionary source description.");
+            _ = Utf8.GetByteCount(value);
+        }
+    }
+
+    private static string Key(string value, TagDictionaryTermKind kind) =>
+        TagDictionaryKey.TryCreate(value, kind, out var key) ? key :
+            throw new InvalidDataException("Invalid dictionary term.");
+
+    private TagDictionarySnapshot Import(string csvPath, TagDictionarySource source, CancellationToken token)
+    {
+        ValidateSource(source);
+        token.ThrowIfCancellationRequested();
+        using var input = new FileStream(csvPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (input.Length is < 1 or > MaxInputBytes) throw new InvalidDataException("Dictionary file budget.");
+        // Hash exactly the bytes from the same held read-only file handle.
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = new byte[65536];
+        long readTotal = 0;
+        int n;
+        while ((n = input.Read(buffer)) != 0)
+        {
+            token.ThrowIfCancellationRequested();
+            readTotal += n;
+            if (readTotal > MaxInputBytes) throw new InvalidDataException("Dictionary file budget.");
+            hash.AppendData(buffer, 0, n);
+        }
+        string sha = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        input.Position = 0;
+        int b1 = input.ReadByte(), b2 = input.ReadByte(), b3 = input.ReadByte();
+        input.Position = b1 == 0xef && b2 == 0xbb && b3 == 0xbf ? 3 : 0;
+        using var reader = new StreamReader(input, Utf8, detectEncodingFromByteOrderMarks: false);
+        Directory.CreateDirectory(_root);
+        using var lease = Acquire();
+        var old = ReadPointer();
+        string id = Guid.NewGuid().ToString("N"), path = Db(id);
+        bool published = false;
+        try
+        {
+            int tags = 0, terms = 0, conflicts;
+            using (var c = Open(path, SqliteOpenMode.ReadWriteCreate))
+            {
+                using (var schema = c.CreateCommand())
+                {
+                    schema.CommandText = """
+                        PRAGMA journal_mode=DELETE;
+                        PRAGMA synchronous=FULL;
+                        PRAGMA foreign_keys=ON;
+                        PRAGMA user_version=1;
+                        CREATE TABLE snapshot(id TEXT NOT NULL, source TEXT NOT NULL, revision TEXT NOT NULL,
+                            notice TEXT NOT NULL, sha TEXT NOT NULL, tags INTEGER NOT NULL,
+                            terms INTEGER NOT NULL, conflicts INTEGER NOT NULL);
+                        CREATE TABLE tag(id INTEGER PRIMARY KEY, raw TEXT NOT NULL,
+                            key TEXT NOT NULL UNIQUE, category INTEGER NOT NULL, post_count INTEGER NOT NULL);
+                        CREATE TABLE term(kind INTEGER NOT NULL, key TEXT NOT NULL,
+                            tag_id INTEGER NOT NULL REFERENCES tag(id), raw TEXT NOT NULL,
+                            PRIMARY KEY(kind,key,tag_id,raw)) WITHOUT ROWID;
+                        """;
+                    schema.ExecuteNonQuery();
+                }
+                using var tx = c.BeginTransaction();
+                using var tag = c.CreateCommand();
+                tag.Transaction = tx;
+                tag.CommandText = "INSERT INTO tag VALUES($id,$raw,$key,$category,$count)";
+                foreach (string parameter in new[] { "$id", "$raw", "$key", "$category", "$count" })
+                    tag.Parameters.AddWithValue(parameter, 0);
+                tag.Prepare();
+                using var term = c.CreateCommand();
+                term.Transaction = tx;
+                term.CommandText = "INSERT INTO term VALUES($kind,$key,$id,$raw)";
+                foreach (string parameter in new[] { "$kind", "$key", "$id", "$raw" })
+                    term.Parameters.AddWithValue(parameter, 0);
+                term.Prepare();
+                void AddTerm(string rawTerm, TagDictionaryTermKind kind)
+                {
+                    if (++terms > MaxTerms) throw new InvalidDataException("Dictionary term budget.");
+                    term.Parameters["$kind"].Value = (int)kind;
+                    term.Parameters["$key"].Value = Key(rawTerm, kind);
+                    term.Parameters["$id"].Value = tags;
+                    term.Parameters["$raw"].Value = rawTerm;
+                    term.ExecuteNonQuery();
+                }
+                while (TagDictionaryCsv.ReadRow(reader, token) is { } fields)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (++tags > MaxTags) throw new InvalidDataException("Dictionary tag budget.");
+                    if (!int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out int category) ||
+                        category is not (0 or 1 or 3 or 4 or 5) ||
+                        !long.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out long count))
+                        throw new InvalidDataException("Invalid category/count.");
+                    tag.Parameters["$id"].Value = tags;
+                    tag.Parameters["$raw"].Value = fields[0];
+                    tag.Parameters["$key"].Value = Key(fields[0], TagDictionaryTermKind.Canonical);
+                    tag.Parameters["$category"].Value = category;
+                    tag.Parameters["$count"].Value = count;
+                    tag.ExecuteNonQuery(); // Duplicate canonical lookup key rejects entire import.
+                    AddTerm(fields[0], TagDictionaryTermKind.Canonical);
+                    if (fields[3].Length != 0)
+                    {
+                        string[] aliases = fields[3].Split(',');
+                        if (aliases.Length > MaxAliasesPerTag) throw new InvalidDataException("Alias budget.");
+                        foreach (var alias in aliases) AddTerm(alias, TagDictionaryTermKind.Alias);
+                    }
+                    if (fields[4].Length != 0) AddTerm(fields[4], TagDictionaryTermKind.JapaneseLabel);
+                }
+                if (tags == 0) throw new InvalidDataException("Empty dictionary.");
+                // CSV has no per-edge status/provenance. Every alias is reported,
+                // never authoritative; preserve contradictory/cyclic candidates
+                // without following edges. Count conflicting lookup keys.
+                using var conflict = c.CreateCommand();
+                conflict.Transaction = tx;
+                // Count conflicts across the union of canonical and reported alias IDs.
+                conflict.CommandText = """
+                    SELECT count(*) FROM (
+                      SELECT key FROM term WHERE kind IN (0,1)
+                      GROUP BY key HAVING count(DISTINCT tag_id)>1
+                    )
+                    """;
+                var handle = c.Handle ?? throw new InvalidOperationException("Dictionary connection closed.");
+                using (token.UnsafeRegister(static state => raw.sqlite3_interrupt((sqlite3)state!), handle))
+                {
+                    try { conflicts = Convert.ToInt32(conflict.ExecuteScalar(), CultureInfo.InvariantCulture); }
+                    catch (SqliteException) when (token.IsCancellationRequested)
+                    { throw new OperationCanceledException(token); }
+                }
+                token.ThrowIfCancellationRequested();
+                using var meta = c.CreateCommand();
+                meta.Transaction = tx;
+                meta.CommandText = "INSERT INTO snapshot VALUES($id,$source,$revision,$notice,$sha,$tags,$terms,$conflicts)";
+                meta.Parameters.AddWithValue("$id", id);
+                meta.Parameters.AddWithValue("$source", source.Name);
+                meta.Parameters.AddWithValue("$revision", source.Revision);
+                meta.Parameters.AddWithValue("$notice", source.Notice);
+                meta.Parameters.AddWithValue("$sha", sha);
+                meta.Parameters.AddWithValue("$tags", tags);
+                meta.Parameters.AddWithValue("$terms", terms);
+                meta.Parameters.AddWithValue("$conflicts", conflicts);
+                meta.ExecuteNonQuery();
+                token.ThrowIfCancellationRequested();
+                tx.Commit();
+            }
+            var snapshot = new TagDictionarySnapshot(id, source, sha, tags, terms, conflicts);
+            PublishPointer(id, old.Current, token);
+            published = true;
+            CollectObsolete(id, old.Current);
+            return snapshot;
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
+        {
+            throw new InvalidDataException("Duplicate or invalid dictionary record.", ex);
+        }
+        finally
+        {
+            if (!published)
+            {
+                TryDelete(path);
+                TryDelete(path + "-journal");
+            }
+        }
+    }
+
+    private static TagDictionarySnapshot ReadSnapshot(SqliteConnection c, string id)
+    {
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "PRAGMA user_version";
+        if (Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) != SnapshotVersion)
+            throw new InvalidDataException("Unsupported dictionary snapshot.");
+        cmd.CommandText = "SELECT id,source,revision,notice,sha,tags,terms,conflicts FROM snapshot LIMIT 2";
+        using var r = cmd.ExecuteReader();
+        if (!r.Read() || r.GetString(0) != id) throw new InvalidDataException("Invalid dictionary identity.");
+        var snapshot = new TagDictionarySnapshot(id, new(r.GetString(1), r.GetString(2), r.GetString(3)),
+            r.GetString(4), r.GetInt32(5), r.GetInt32(6), r.GetInt32(7));
+        if (r.Read() || snapshot.TagCount is < 1 or > MaxTags ||
+            snapshot.TermCount < snapshot.TagCount || snapshot.TermCount > MaxTerms ||
+            snapshot.ReportedAliasConflictCount < 0)
+            throw new InvalidDataException("Invalid dictionary metadata.");
+        return snapshot;
+    }
+
+    private TagDictionarySnapshot? Rollback(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!Directory.Exists(_root)) return null;
+        using var lease = Acquire();
+        var old = ReadPointer();
+        if (old.Previous is not { } previous) return null;
+        TagDictionarySnapshot snapshot;
+        using (var c = Open(Db(previous), SqliteOpenMode.ReadOnly))
+            snapshot = ReadSnapshot(c, previous);
+        PublishPointer(previous, old.Current, token);
+        return snapshot;
+    }
+
+    // Exclusive Unicode scalar successor, not prefix + max char. SQLite
+    // BINARY UTF8 ordering follows scalar order for valid Unicode strings.
+    private static string? PrefixEnd(string key)
+    {
+        for (int i = key.Length - 1; i >= 0; i--)
+        {
+            if (char.IsLowSurrogate(key[i])) i--;
+            int scalar = char.ConvertToUtf32(key, i);
+            if (scalar == 0x10ffff) continue;
+            int next = scalar + 1;
+            if (next == 0xd800) next = 0xe000;
+            return key[..i] + char.ConvertFromUtf32(next);
+        }
+        return null;
+    }
+
+    private TagDictionaryLookup Lookup(string input, TagDictionaryMatch match, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (match is not (TagDictionaryMatch.Exact or TagDictionaryMatch.Prefix))
+            throw new ArgumentException("Unsupported dictionary match.", nameof(match));
+        if (!TagDictionaryKey.TryCreate(input, TagDictionaryTermKind.JapaneseLabel, out _))
+            throw new ArgumentException("Invalid dictionary lookup.", nameof(input));
+        if (!Directory.Exists(_root)) return new(null, [], false);
+        using var lease = Acquire();
+        var pointer = ReadPointer();
+        if (pointer.Current is not { } id) return new(null, [], false);
+        using var c = Open(Db(id), SqliteOpenMode.ReadOnly);
+        var snapshot = ReadSnapshot(c, id);
+        var hits = new List<TagDictionaryHit>(MaxHits + 1);
+        var handle = c.Handle ?? throw new InvalidOperationException("Dictionary connection closed.");
+        using var interrupt = token.UnsafeRegister(static state => raw.sqlite3_interrupt((sqlite3)state!), handle);
+        try
+        {
+            // Ordered per kind; key range and LIMIT use the term primary key.
+            // Terms, not distinct canonical IDs, are returned with provenance.
+            foreach (var kind in new[] { TagDictionaryTermKind.Canonical, TagDictionaryTermKind.Alias,
+                TagDictionaryTermKind.JapaneseLabel })
+            {
+                token.ThrowIfCancellationRequested();
+                if (hits.Count > MaxHits) break;
+                if (!TagDictionaryKey.TryCreate(input, kind, out string key)) continue;
+                using var cmd = c.CreateCommand();
+                string? end = match == TagDictionaryMatch.Prefix ? PrefixEnd(key) : null;
+                cmd.CommandText = """
+                    SELECT t.raw,t.key,t.category,t.post_count,s.kind,s.raw
+                    FROM term s JOIN tag t ON t.id=s.tag_id
+                    WHERE s.kind=$kind AND
+                    """ + " " + (match == TagDictionaryMatch.Exact ? "s.key=$key" :
+                        end is null ? "s.key >= $key" : "s.key >= $key AND s.key < $end") +
+                    " ORDER BY s.key,s.tag_id,s.raw LIMIT $limit";
+                cmd.Parameters.AddWithValue("$kind", (int)kind);
+                cmd.Parameters.AddWithValue("$key", key);
+                if (end is not null) cmd.Parameters.AddWithValue("$end", end);
+                cmd.Parameters.AddWithValue("$limit", MaxHits + 1 - hits.Count);
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    token.ThrowIfCancellationRequested();
+                    hits.Add(new(r.GetString(0), r.GetString(1), r.GetInt32(2), r.GetInt64(3),
+                        (TagDictionaryTermKind)r.GetInt32(4), r.GetString(5)));
+                }
+            }
+        }
+        catch (SqliteException) when (token.IsCancellationRequested)
+        { throw new OperationCanceledException(token); }
+        bool truncated = hits.Count > MaxHits;
+        if (truncated) hits.RemoveAt(MaxHits);
+        return new(snapshot, hits.AsReadOnly(), truncated);
+    }
+}
