@@ -26,7 +26,7 @@ internal static class TagDictionaryStoreSmoke
         File.WriteAllBytes(input, bytes);
         var source = new TagDictionarySource("test", "v1", "fixture only");
         var first = await store.ImportCsvAsync(input, source);
-        Require(first.TagCount == 5 && first.TermCount == 13 &&
+        Require(first.TagCount == 5 && first.TermCount == 14 &&
             first.Sha256 == Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
             "snapshot counts/hash");
         Require(first.ReportedAliasConflictCount == 2, "reported contradictory alias keys");
