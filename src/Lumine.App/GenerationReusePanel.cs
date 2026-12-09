@@ -15,7 +15,8 @@ internal sealed class GenerationReusePanel : StackPanel
 {
     private readonly CoreViewerRuntime _runtime;
     private readonly ComboBox _kind;
-    private readonly Button _read, _copy, _save, _editingCopy;
+    private readonly Button _read, _copy, _save, _editingCopy, _openEditingFolder;
+    private string? _publishedEditingCopy;
     private readonly TextBlock _status;
     private ViewerAsset? _asset;
     private GenerationReusePayload? _payload;
@@ -25,6 +26,8 @@ internal sealed class GenerationReusePanel : StackPanel
     internal Func<GenerationReusePayload, CancellationToken, Task<bool>>? ClipboardForSmoke { get; set; }
     internal Func<GenerationReusePayload, Task<string?>>? DestinationForSmoke { get; set; }
     internal Func<ViewerAsset, Task<string?>>? EditingDestinationForSmoke { get; set; }
+    internal Func<DirectoryInfo, Task<bool>>? EditingFolderForSmoke { get; set; }
+    internal bool EditingFolderEnabledForSmoke => _openEditingFolder.IsEnabled;
     internal Task? LastOperationForSmoke { get; private set; }
     internal string StatusForSmoke => _status.Text ?? "";
     internal bool CopyEnabledForSmoke => _copy.IsEnabled;
@@ -44,6 +47,7 @@ internal sealed class GenerationReusePanel : StackPanel
         _copy = CreateButton("生成データをコピー");
         _save = CreateButton("生成データを書き出す");
         _editingCopy = CreateButton("CLIP STUDIO用に画像を複製");
+        _openEditingFolder = CreateButton("複製の保存先を開く");
         _status = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = LumineDesign.MutedForeground };
         AutomationProperties.SetName(_status, "生成データの再利用状態");
         Children.Add(new TextBlock
@@ -64,11 +68,13 @@ internal sealed class GenerationReusePanel : StackPanel
             Foreground = LumineDesign.MutedForeground
         });
         Children.Add(_editingCopy);
+        Children.Add(_openEditingFolder);
         _kind.SelectionChanged += (_, _) => ResetPayload();
         _read.Click += async (_, _) => await TrackAsync(ReadAsync());
         _copy.Click += async (_, _) => await TrackAsync(PublishAsync(false));
         _save.Click += async (_, _) => await TrackAsync(PublishAsync(true));
         _editingCopy.Click += async (_, _) => await TrackAsync(CopyEditingImageAsync());
+        _openEditingFolder.Click += async (_, _) => await TrackAsync(OpenEditingFolderAsync());
         SetAsset(null);
     }
 
@@ -96,6 +102,7 @@ internal sealed class GenerationReusePanel : StackPanel
         // CTS is disposed by its operation, not by the replacement.
         _operation = null;
         _payload = null;
+        _publishedEditingCopy = null;
         _status.Text = _asset is null ? "画像を選択してください。" : "形式を選び、生成データを確認してください。";
         RefreshControls();
     }
@@ -108,6 +115,7 @@ internal sealed class GenerationReusePanel : StackPanel
         _copy.IsEnabled = idle && _payload is not null;
         _save.IsEnabled = _copy.IsEnabled;
         _editingCopy.IsEnabled = idle && _asset is { } asset && GenerationReuseService.SupportsEditingCopy(asset.RelativePath);
+        _openEditingFolder.IsEnabled = idle && _publishedEditingCopy is not null;
     }
 
     private async Task TrackAsync(Task task)
@@ -183,6 +191,7 @@ internal sealed class GenerationReusePanel : StackPanel
     private async Task CopyEditingImageAsync()
     {
         if (!_editingCopy.IsEnabled || _asset is not { } asset) return;
+        _publishedEditingCopy = null;
         await RunAsync(async (version, token) =>
         {
             string? path = EditingDestinationForSmoke is { } choose
@@ -195,9 +204,40 @@ internal sealed class GenerationReusePanel : StackPanel
             }
             var result = await _runtime.CopyEditingImageAsync(asset, path, token);
             if (!Current(version, token)) return;
-            _status.Text = result.Status == GenerationReuseActionStatus.Ready
-                ? "複製を保存しました。CLIP STUDIO PAINTで保存先の画像を開いてください。"
-                : Explain(result.Status);
+            if (result.Status == GenerationReuseActionStatus.Ready)
+            {
+                _publishedEditingCopy = Path.GetFullPath(path);
+                _status.Text = "複製を保存しました。保存先を開き、CLIP STUDIO PAINTで複製を開いてください。"
+                    + "\n" + Path.GetFileName(_publishedEditingCopy);
+            }
+            else _status.Text = Explain(result.Status);
+        });
+    }
+
+    private async Task OpenEditingFolderAsync()
+    {
+        if (!_openEditingFolder.IsEnabled || _publishedEditingCopy is not { } copy) return;
+        await RunAsync(async (version, token) =>
+        {
+            var directory = await Task.Run(() =>
+                GenerationReuseService.ResolveEditingCopyDirectory(copy), token);
+            if (!Current(version, token)) return;
+            if (directory is null)
+            {
+                _publishedEditingCopy = null;
+                _status.Text = "複製の保存先を確認できません。画像を再度複製してください。";
+                return;
+            }
+            // Only a directory is passed to the OS launcher. Never open
+            // the original, an associated executable or a metadata URI.
+            bool opened = EditingFolderForSmoke is { } hook
+                ? await hook(directory)
+                : TopLevel.GetTopLevel(this)?.Launcher is { } launcher &&
+                    await launcher.LaunchDirectoryInfoAsync(directory);
+            if (Current(version, token))
+                _status.Text = opened
+                    ? "保存先を開きました。CLIP STUDIO PAINTで「" + Path.GetFileName(copy) + "」を開いてください。"
+                    : "保存先を開けませんでした。複製した画像は保存されています。";
         });
     }
 

@@ -41,7 +41,7 @@ internal static class GenerationSearchUiSmoke
         ,"s2":{"class_type":"KSamplerAdvanced","inputs":{"model":["ck",0],"positive":["p2",0],"negative":["n",0],"latent_image":["s",0],"noise_seed":42,"add_noise":"disable","steps":30,"cfg":5,"sampler_name":"euler","scheduler":"normal","start_at_step":10,"end_at_step":30,"return_with_leftover_noise":"disable"}}
         """;
 
-    private static byte[] Png(string? keyword = null, string? value = null)
+    private static byte[] Png(string? keyword = null, string? value = null, string? workflow = null)
     {
         byte[] source = Convert.FromBase64String(BasePng);
         using var output = new MemoryStream();
@@ -51,11 +51,13 @@ internal static class GenerationSearchUiSmoke
         {
             int length = checked((int)BinaryPrimitives.ReadUInt32BigEndian(source.AsSpan(offset, 4)));
             string kind = Encoding.ASCII.GetString(source, offset + 4, 4);
-            if (kind == "IDAT" && keyword is not null)
+            if (kind == "IDAT" && (keyword is not null || workflow is not null))
             {
+                void AddText(string key, string? text)
+                {
                 // Uncompressed UTF-8 iTXt: keyword, flag, method, empty
                 // language and translated keyword, then actual text.
-                var data = Encoding.UTF8.GetBytes(keyword + "\0\0\0\0\0" + value);
+                var data = Encoding.UTF8.GetBytes(key + "\0\0\0\0\0" + text);
                 var chunk = new byte[12 + data.Length];
                 BinaryPrimitives.WriteUInt32BigEndian(chunk, (uint)data.Length);
                 Encoding.ASCII.GetBytes("iTXt").CopyTo(chunk, 4);
@@ -69,7 +71,11 @@ internal static class GenerationSearchUiSmoke
                 }
                 BinaryPrimitives.WriteUInt32BigEndian(chunk.AsSpan(8 + data.Length), ~crc);
                 output.Write(chunk);
+                }
+                if (keyword is not null) AddText(keyword, value);
+                if (workflow is not null) AddText("workflow", workflow);
                 keyword = null;
+                workflow = null;
             }
             if (kind != "iTXt") output.Write(source, offset, length + 12);
             offset += length + 12;
@@ -96,9 +102,14 @@ internal static class GenerationSearchUiSmoke
         var paths = AppDataPaths.FromRoot(Path.Combine(root, "data"));
         var multi = Graph.TrimEnd()[..^1].Replace("\"samples\":[\"s\",0]", "\"samples\":[\"s2\",0]", StringComparison.Ordinal) + Advanced + "}";
         string flat = "flat portrait, <lora:folder/style:0.6>\nNegative prompt: blur\nSteps: 25, Sampler: Euler, CFG scale: 7, Seed: 7, Size: 8x8, Model: folder/flat.safetensors, Model hash: abc123";
+        // Real PNG carries the UI and API artifacts independently. The
+        // small UI graph is declared metadata, not proof it generated pixels.
+        const string workflow = """
+            {"last_node_id":1,"last_link_id":0,"nodes":[{"id":1,"type":"CLIPTextEncode","pos":[0,0],"size":[320,140],"flags":{},"order":0,"mode":0,"inputs":[],"outputs":[],"properties":{},"widgets_values":["日本語"]}],"links":[],"groups":[],"config":{},"extra":{},"version":0.4}
+            """;
         var files = new Dictionary<string, byte[]>
         {
-            ["multi.png"] = Png("prompt", multi),
+            ["multi.png"] = Png("prompt", multi, workflow),
             ["flat.png"] = Png("parameters", flat),
             ["missing.png"] = Png(),
             ["pending.png"] = Png("parameters", flat),
@@ -200,6 +211,18 @@ internal static class GenerationSearchUiSmoke
                 reusePanel.StatusForSmoke.Contains("複製を保存しました。", StringComparison.Ordinal),
                 "mounted editing copy byte-for-byte");
             reusePanel.EditingDestinationForSmoke = null;
+            Require(reusePanel.EditingFolderEnabledForSmoke, "folder handoff only after actual copy");
+            int folderCalls = 0;
+            reusePanel.EditingFolderForSmoke = directory =>
+            {
+                Require(directory.FullName == Path.GetFullPath(root), "only actual copy directory handed off");
+                folderCalls++;
+                return Task.FromResult(true);
+            };
+            Click(FindButton(window, "複製の保存先を開く"));
+            await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(folderCalls == 1 && reusePanel.StatusForSmoke.Contains("保存先を開きました。", StringComparison.Ordinal),
+                "mounted folder-only handoff");
             Console.WriteLine("[reuse-839-mounted-editing-copy] real image copy, explicit destination and original preserved passed");
             var pickerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var pickerRelease = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -211,8 +234,47 @@ internal static class GenerationSearchUiSmoke
             string cancelledOutput = Path.Combine(root, "stale-reuse.txt");
             pickerRelease.TrySetResult(cancelledOutput);
             await oldReuse.WaitAsync(TimeSpan.FromSeconds(10));
-            Require(!File.Exists(cancelledOutput) && !reusePanel.CopyEnabledForSmoke,
-                "hidden Inspector cannot publish stale picker result");
+            Require(!File.Exists(cancelledOutput) && !reusePanel.CopyEnabledForSmoke &&
+                !reusePanel.EditingFolderEnabledForSmoke,
+                "hidden Inspector cannot publish stale picker result or open previous folder");
+            reusePanel.EditingFolderForSmoke = null;
+
+            long graphIndex = -1;
+            for (long i = 0; i < runtime.AssetCount; i++)
+                if ((await runtime.ViewerSession.GetAssetAsync(i)).RelativePath == "multi.png") graphIndex = i;
+            Require(graphIndex >= 0, "graph fixture index");
+            shell.GridViewer.SelectAsset(graphIndex);
+            await shell.ShowContextDetailAsync();
+            shell.ContextDetail.SelectTabForSmoke(3);
+            Dispatcher.UIThread.RunJobs();
+            var graphKind = Named<ComboBox>(window, "再利用するデータ形式");
+            async Task CheckGraph(int index, string expected, string name)
+            {
+                graphKind.SelectedIndex = index;
+                Click(FindButton(window, "生成データを確認"));
+                await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+                Require(reusePanel.CopyEnabledForSmoke && reusePanel.SaveEnabledForSmoke, "graph available: " + name);
+                Click(FindButton(window, "生成データをコピー"));
+                await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+                Require(copied == expected, "exact independent graph copy: " + name);
+                string output = Path.Combine(root, name);
+                reusePanel.DestinationForSmoke = _ => Task.FromResult<string?>(output);
+                Click(FindButton(window, "生成データを書き出す"));
+                await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+                Require(File.ReadAllBytes(output).SequenceEqual(Encoding.UTF8.GetBytes(expected)),
+                    "exact independent graph file: " + name);
+            }
+            await CheckGraph(0, workflow, "編集ワークフロー.json");
+            await CheckGraph(1, multi, "APIグラフ.json");
+            graphKind.SelectedIndex = 3;
+            Click(FindButton(window, "生成データを確認"));
+            await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(!reusePanel.CopyEnabledForSmoke && reusePanel.StatusForSmoke.Contains("複数", StringComparison.Ordinal),
+                "multiple graph stages never silently choose a prompt");
+            Require(File.ReadAllBytes(Path.Combine(libraryRoot, "multi.png")).SequenceEqual(files["multi.png"]),
+                "graph source unchanged");
+            shell.HideContextDetail();
+            Console.WriteLine("[reuse-839-mounted-comfy] real PNG independent UI/API exact copy/export and ambiguous prompt refusal passed");
             reusePanel.ClipboardForSmoke = null;
             reusePanel.DestinationForSmoke = null;
             shell.GridViewer.ClearSelection();

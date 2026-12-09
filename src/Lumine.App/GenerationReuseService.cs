@@ -272,6 +272,28 @@ internal sealed class GenerationReuseService(LibraryRepository repository, Gener
             IsFixedLocalPath(path) && HasNoReparsePoints(path);
     }
 
+    // Folder-only system handoff; do not invoke a file association, arbitrary
+    // executable or command string from embedded metadata.
+    internal static DirectoryInfo? ResolveEditingCopyDirectory(string publishedCopy)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(publishedCopy) ||
+                !Path.IsPathFullyQualified(publishedCopy) || !SupportsEditingCopy(publishedCopy))
+                return null;
+            string path = Path.GetFullPath(publishedCopy);
+            string? directory = Path.GetDirectoryName(path);
+            if (directory is null || !IsFixedLocalPath(path) || !File.Exists(path) ||
+                !HasNoReparsePoints(path))
+                return null;
+            return new DirectoryInfo(directory);
+        }
+        catch (ArgumentException) { return null; }
+        catch (NotSupportedException) { return null; }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
     private static bool IsFixedLocalPath(string path) =>
         OperatingSystem.IsWindows() && !path.StartsWith(@"\\", StringComparison.Ordinal) &&
         Path.GetPathRoot(path) is { } root && new DriveInfo(root).DriveType == DriveType.Fixed;
