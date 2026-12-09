@@ -133,6 +133,63 @@ internal static class GenerationSearchUiSmoke
             }
             foreach (var name in files.Keys.Where(name => name != "pending.png")) await Publish(name);
 
+            // Mounted Inspector, real PNG/cache, actual command routing.
+            // Replace only clipboard/file picker, not metadata or file I/O.
+            long reuseIndex = -1;
+            for (long i = 0; i < runtime.AssetCount; i++)
+                if ((await runtime.ViewerSession.GetAssetAsync(i)).RelativePath == "flat.png") reuseIndex = i;
+            Require(reuseIndex >= 0, "reuse fixture index");
+            shell.GridViewer.SelectAsset(reuseIndex);
+            await shell.ShowContextDetailAsync();
+            shell.ContextDetail.SelectTabForSmoke(3);
+            Dispatcher.UIThread.RunJobs();
+            var reusePanel = shell.ContextDetail.GenerationReuseForSmoke;
+            Require(!reusePanel.CopyEnabledForSmoke && !reusePanel.SaveEnabledForSmoke,
+                "no implicit reuse acquisition");
+            Named<ComboBox>(window, "再利用するデータ形式").SelectedIndex = 2;
+            Click(FindButton(window, "生成データを確認"));
+            await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(reusePanel.CopyEnabledForSmoke && reusePanel.SaveEnabledForSmoke,
+                "actual real Forge raw data ready");
+            string? copied = null;
+            reusePanel.ClipboardForSmoke = (payload, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                Require(Dispatcher.UIThread.CheckAccess(), "clipboard dispatcher ownership");
+                copied = payload.Text;
+                return Task.FromResult(true);
+            };
+            Click(FindButton(window, "生成データをコピー"));
+            await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(copied == flat && reusePanel.StatusForSmoke == "原文をコピーしました。",
+                "exact original clipboard payload");
+            string reuseOutput = Path.Combine(root, "制作再利用.txt");
+            reusePanel.DestinationForSmoke = _ => Task.FromResult<string?>(reuseOutput);
+            Click(FindButton(window, "生成データを書き出す"));
+            await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(File.ReadAllBytes(reuseOutput).SequenceEqual(Encoding.UTF8.GetBytes(flat)),
+                "actual output preserves raw text");
+            capture(window, "inspector-generation-reuse");
+            var pickerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pickerRelease = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            reusePanel.DestinationForSmoke = _ => { pickerEntered.TrySetResult(); return pickerRelease.Task; };
+            Click(FindButton(window, "生成データを書き出す"));
+            var oldReuse = reusePanel.LastOperationForSmoke!;
+            await pickerEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            shell.HideContextDetail();
+            string cancelledOutput = Path.Combine(root, "stale-reuse.txt");
+            pickerRelease.TrySetResult(cancelledOutput);
+            await oldReuse.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(!File.Exists(cancelledOutput) && !reusePanel.CopyEnabledForSmoke,
+                "hidden Inspector cannot publish stale picker result");
+            reusePanel.ClipboardForSmoke = null;
+            reusePanel.DestinationForSmoke = null;
+            shell.GridViewer.ClearSelection();
+            Require(File.ReadAllBytes(Path.Combine(libraryRoot, "flat.png")).SequenceEqual(files["flat.png"]),
+                "source unchanged by mounted reuse");
+            Console.WriteLine("[reuse-839-mounted] demand read, exact clipboard callback/export, hide during picker and original preserved passed");
+
+
             GenerationSearchSelection Select(GenerationSearchQuery? query = null, GenerationSearchCoverage? coverage = null)
             {
                 var draft = GenerationSearchDraft.FromApplied(query, coverage);
