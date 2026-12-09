@@ -63,6 +63,16 @@ internal sealed class CoreViewerShell : UserControl
     // for that restore event, not subsequent user selection changes.
     private bool _preserveInspectorDraftDuringQueryRestore;
     private bool _detached;
+    private long _selectionEventVersion;
+    private long _contextDetailLoadVersion;
+    private long _contextDetailLoadIndex = -1;
+    private ViewerSession? _contextDetailLoadSession;
+    private CancellationTokenSource? _contextDetailLoadCancellation;
+    private Task? _contextDetailLoadTask;
+
+    // Allows a mounted regression to control completion order of real asset lookups.
+    internal Func<ViewerSession, long, CancellationToken, ValueTask<ViewerAsset>>?
+        InspectorAssetLookupForSmoke { get; set; }
 
     public CoreViewerShell(
         CoreViewerRuntime runtime,
@@ -902,6 +912,8 @@ internal sealed class CoreViewerShell : UserControl
         _selectionSummaryCancellation?.Dispose();
         _selectionSummaryCancellation = null;
 
+        _selectionEventVersion++;
+        InvalidateContextDetailLoad();
         _grid.SelectionChanged -=
             OnSelectionChanged;
         _detail.UnbindGrid();
@@ -1014,6 +1026,7 @@ internal sealed class CoreViewerShell : UserControl
         var selectedIndex = _grid.SelectedAssetIndex;
         if (selectedIndex < 0)
         {
+            InvalidateContextDetailLoad();
             _contextDetail.ShowNoSelection();
             return;
         }
@@ -1073,6 +1086,7 @@ internal sealed class CoreViewerShell : UserControl
 
         _contextSurface.Transitions = null;
         _contextSurface.IsVisible = false;
+        InvalidateContextDetailLoad();
         _contextSurface.RenderTransform =
             TransformOperations.Parse("translateX(0px)");
         ApplyInspectorLayout(
@@ -1277,25 +1291,81 @@ internal sealed class CoreViewerShell : UserControl
             KeyModifiers.None);
     }
 
-    private async Task LoadContextDetailAsync(
-        long index)
+    private void InvalidateContextDetailLoad()
     {
-        if ((ulong)index
-            >= (ulong)_runtime.AssetCount)
+        _contextDetailLoadVersion++;
+        var cancellation = _contextDetailLoadCancellation;
+        var pending = _contextDetailLoadTask;
+        _contextDetailLoadCancellation = null;
+        _contextDetailLoadTask = null;
+        _contextDetailLoadSession = null;
+        _contextDetailLoadIndex = -1;
+        if (cancellation is not null)
         {
-            _contextDetail.ShowNoSelection();
-            return;
+            // A completed load's linked panel token is still used by lazy
+            // EXIF/creative requests. Do not cancel that token on a clean
+            // same-asset query restore that preserves the editor draft.
+            if (pending is null || !pending.IsCompleted)
+                cancellation.Cancel();
+            cancellation.Dispose();
         }
+    }
+
+    private Task LoadContextDetailAsync(long index, bool forceReload = false)
+    {
+        if (_detached || !_contextSurface.IsVisible
+            || _grid.SelectedAssetIndex != index)
+            return Task.CompletedTask;
+        if ((ulong)index >= (ulong)_runtime.AssetCount)
+        {
+            InvalidateContextDetailLoad();
+            _contextDetail.ShowNoSelection();
+            return Task.CompletedTask;
+        }
+
+        var session = _runtime.ViewerSession;
+        // An explicit open and SelectionChanged for the same current asset
+        // must await the same work, not cancel each other's preview.
+        if (!forceReload && _contextDetailLoadTask is { IsCompleted: false } pending
+            && ReferenceEquals(session, _contextDetailLoadSession)
+            && _contextDetailLoadIndex == index)
+            return pending;
+
+        InvalidateContextDetailLoad();
+        var cancellation = new CancellationTokenSource();
+        _contextDetailLoadCancellation = cancellation;
+        _contextDetailLoadSession = session;
+        _contextDetailLoadIndex = index;
+        var version = _contextDetailLoadVersion;
+        var task = LoadOwnedContextDetailAsync(session, index, version, cancellation.Token);
+        _contextDetailLoadTask = task;
+        return task;
+    }
+
+    private async Task LoadOwnedContextDetailAsync(
+        ViewerSession session, long index, long version, CancellationToken token)
+    {
+        bool IsCurrent() =>
+            !token.IsCancellationRequested
+            && !_detached && _contextSurface.IsVisible
+            && version == _contextDetailLoadVersion
+            && ReferenceEquals(session, _runtime.ViewerSession)
+            && _grid.SelectedAssetIndex == index;
 
         try
         {
-            var asset =
-                await _runtime.ViewerSession
-                    .GetAssetAsync(index);
-            await _contextDetail.ShowAssetAsync(
-                asset);
+            var asset = InspectorAssetLookupForSmoke is { } lookup
+                ? await lookup(session, index, token)
+                : await session.GetAssetAsync(index, token);
+            // Old index lookups can complete after a newer selection or
+            // query rebind. They must never start a replacement panel load.
+            if (IsCurrent())
+                await _contextDetail.ShowAssetAsync(asset, token);
         }
         catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException) when (!IsCurrent())
         {
         }
     }
@@ -2219,7 +2289,7 @@ internal sealed class CoreViewerShell : UserControl
             && _grid.SelectedAssetIndex >= 0)
         {
             await LoadContextDetailAsync(
-                _grid.SelectedAssetIndex);
+                _grid.SelectedAssetIndex, forceReload: true);
         }
     }
 
@@ -2569,6 +2639,9 @@ internal sealed class CoreViewerShell : UserControl
         // externally committed metadata (e.g. bulk edits).
         var preserveRestoredInspectorDraft =
             _preserveInspectorDraftDuringQueryRestore;
+        var selectionVersion = ++_selectionEventVersion;
+        if (_contextDetailLoadIndex != selection.PrimaryIndex)
+            InvalidateContextDetailLoad();
         var isBulk =
             selection.Count > 1;
         _selectionBar.IsVisible =
@@ -2647,6 +2720,12 @@ internal sealed class CoreViewerShell : UserControl
                     "整理情報を取得できませんでした。";
             }
         }
+
+        // A bulk summary may finish after a subsequent selection event.
+        // Never allow its old primary (including no-selection) to win.
+        if (_detached || selectionVersion != _selectionEventVersion
+            || selection.PrimaryIndex != _grid.SelectedAssetIndex)
+            return;
 
         var hasPrimary =
             selection.PrimaryIndex >= 0;
@@ -3209,8 +3288,10 @@ internal sealed class CoreViewerShell : UserControl
             return;
         }
 
+        // This is a committed metadata mutation, not a duplicate open.
+        // Do not join a pending read which may contain the older values.
         await LoadContextDetailAsync(
-            _grid.SelectedAssetIndex);
+            _grid.SelectedAssetIndex, forceReload: true);
     }
 
     private async Task ShowCreateWorkDialogAsync()
@@ -3832,6 +3913,8 @@ internal sealed class CoreViewerShell : UserControl
         }
 
         _detached = true;
+        _selectionEventVersion++;
+        InvalidateContextDetailLoad();
         if (_focusedSurface.IsVisible)
         {
             CloseFocusedView();

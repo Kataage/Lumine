@@ -4829,12 +4829,20 @@ try
         shellImagePath,
         width: 1200,
         height: 900);
-    WriteBmp24(
-        Path.Combine(
-            shellLibraryRoot,
-            "viewer-shell-second.bmp"),
-        width: 640,
-        height: 480);
+    // Keep BMP coverage for the shell, but use a native PNG for the
+    // selected asset's EXIF success path. The libvips EXIF probe does
+    // not share the Viewer BMP fallback, and magickload is optional.
+    var shellExifImagePath =
+        Path.Combine(shellLibraryRoot, "viewer-shell-second.png");
+    using (var blank = NetVips.Image.Black(640, 480, bands: 3))
+    using (var values = blank.NewFromImage([12, 34, 56]))
+    using (var rgb = values.Copy(interpretation: Enums.Interpretation.Srgb))
+    {
+        rgb.Pngsave(shellExifImagePath);
+    }
+    var shellFixtureTime = DateTime.UtcNow.AddMinutes(-1);
+    File.SetLastWriteTimeUtc(shellImagePath, shellFixtureTime.AddSeconds(-10));
+    File.SetLastWriteTimeUtc(shellExifImagePath, shellFixtureTime);
 
     var shellOpenProgress =
         new List<CoreViewerOpenProgress>();
@@ -4950,6 +4958,9 @@ try
 
             var firstContextAsset =
                 await shellRuntime.ViewerSession.GetAssetAsync(0);
+            Require(
+                firstContextAsset.RelativePath == "viewer-shell-second.png",
+                "EXIF race fixture must be the explicitly newest native PNG.");
             await shellRuntime.LibraryService.SetUserMetadataAsync(
                 shellRuntime.Library.Id,
                 firstContextAsset.Id,
@@ -4971,6 +4982,78 @@ try
                 && shell.ContextDetail.HasPreview
                 && !shell.ContextDetail.PreviewStatusVisibleForSmoke,
                 "Contextual detail panel did not render the selected image preview.");
+            // Control completion order without sleeping or weakening the
+            // existing compact geometry/preview acceptance. Use actual assets
+            // and the real thumbnail/metadata pipeline after lookup.
+            var inspectorLookupStarted = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseInspectorLookup = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var firstLookupCalls = 0;
+            shell.HideContextDetail();
+            shell.InspectorAssetLookupForSmoke = async (session, index, token) =>
+            {
+                var asset = await session.GetAssetAsync(index, token);
+                if (index == 0)
+                {
+                    firstLookupCalls++;
+                    inspectorLookupStarted.TrySetResult(true);
+                    // Deliberately ignore cancellation until the held lookup
+                    // returns, to exercise the shell's stale-result guard.
+                    await releaseInspectorLookup.Task;
+                }
+                return asset;
+            };
+            Task? oldInspectorOpen = null;
+            Task? duplicateInspectorOpen = null;
+            try
+            {
+                oldInspectorOpen = shell.ShowContextDetailAsync();
+                await inspectorLookupStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                duplicateInspectorOpen = shell.ShowContextDetailAsync();
+                Require(
+                    firstLookupCalls == 1 && !duplicateInspectorOpen.IsCompleted,
+                    "Duplicate Inspector open did not join the current lookup.");
+
+                shell.GridViewer.SelectAsset(1);
+                await shell.ShowContextDetailAsync();
+                var newestInspectorAsset =
+                    await shellRuntime.ViewerSession.GetAssetAsync(1);
+                Require(
+                    shell.ContextDetail.AssetId == newestInspectorAsset.Id
+                    && shell.ContextDetail.HasPreview
+                    && !shell.ContextDetail.PreviewStatusVisibleForSmoke,
+                    "New Inspector selection failed while old lookup was held.");
+
+                releaseInspectorLookup.TrySetResult(true);
+                await Task.WhenAll(oldInspectorOpen, duplicateInspectorOpen);
+                Dispatcher.UIThread.RunJobs();
+                Require(
+                    firstLookupCalls == 1
+                    && shell.ContextDetail.AssetId == newestInspectorAsset.Id
+                    && shell.ContextDetail.HasPreview
+                    && !shell.ContextDetail.PreviewStatusVisibleForSmoke,
+                    "Obsolete Inspector lookup replaced the current selected preview.");
+                Console.WriteLine("[inspector-837-ownership] duplicate open joined; held old lookup could not replace current real preview");
+            }
+            finally
+            {
+                releaseInspectorLookup.TrySetResult(true);
+                shell.InspectorAssetLookupForSmoke = null;
+                if (oldInspectorOpen is not null)
+                    await oldInspectorOpen;
+                if (duplicateInspectorOpen is not null)
+                    await duplicateInspectorOpen;
+            }
+            shell.HideContextDetail();
+            shell.GridViewer.SelectAsset(0);
+            await shell.ShowContextDetailAsync();
+            Dispatcher.UIThread.RunJobs();
+            Require(shell.ContextDetail.AssetId == firstContextAsset.Id
+                && shell.ContextDetail.HasPreview
+                && !shell.ContextDetail.PreviewStatusVisibleForSmoke,
+                "Inspector did not restore the first real preview after ownership regression.");
+
             var expectedContextPath =
                 Path.GetFullPath(
                     Path.Combine(
@@ -5929,6 +6012,101 @@ try
                 && shell.ContextDetail.TechnicalText.Contains(
                     "ソース版:", StringComparison.Ordinal),
                 "Inspector information still uses dense technical prose, drops facts or clips the label/value grid at scaled text.");
+
+            // Two loads of the same asset must have distinct EXIF owners.
+            // Hold both real-asset requests, then fail the obsolete one
+            // after its successor has started. No time-based race required.
+            var oldExifStarted = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var newExifStarted = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseOldExif = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseNewExif = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var exifLookups = 0;
+            string? currentExifProviderFailure = null;
+            AssetExifMetadata? currentExifResult = null;
+            shell.ContextDetail.InspectorExifLookupForSmoke = async (asset, token) =>
+            {
+                var call = ++exifLookups;
+                if (call == 1)
+                {
+                    oldExifStarted.TrySetResult(true);
+                    await releaseOldExif.Task;
+                    // Simulate a provider returning a non-cancellation
+                    // exception after its request has been canceled.
+                    throw new InvalidOperationException("Obsolete EXIF provider failure");
+                }
+
+                if (call == 2)
+                {
+                    newExifStarted.TrySetResult(true);
+                    await releaseNewExif.Task;
+                }
+
+                try
+                {
+                    var result = await shellRuntime.GetExifMetadataAsync(asset, token);
+                    if (call == 2)
+                        currentExifResult = result;
+                    return result;
+                }
+                catch (Exception exception)
+                {
+                    if (call == 2)
+                        currentExifProviderFailure = exception.GetType().Name;
+                    throw;
+                }
+            };
+            Task? oldExifOpen = null;
+            Task? newExifOpen = null;
+            try
+            {
+                oldExifOpen = shell.ContextDetail.ShowAssetAsync(firstContextAsset);
+                await oldExifStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                newExifOpen = shell.ContextDetail.ShowAssetAsync(firstContextAsset);
+                await newExifStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                releaseOldExif.TrySetResult(true);
+                await oldExifOpen;
+                Require(
+                    shell.ContextDetail.ExifTextForSmoke == "EXIF情報を読み込んでいます…"
+                    && !shell.ContextDetail.ExifRetryVisibleForSmoke,
+                    "Canceled same-asset EXIF failure overwrote the current request.");
+
+                shell.ContextDetail.SelectTabForSmoke(3);
+                Dispatcher.UIThread.RunJobs();
+                Require(exifLookups == 2,
+                    "Obsolete EXIF completion cleared the newer request's ownership.");
+
+                releaseNewExif.TrySetResult(true);
+                await newExifOpen;
+                Require(
+                    currentExifResult is { HasValues: false }
+                    && currentExifResult.AssetId == firstContextAsset.Id
+                    && !shell.ContextDetail.ExifRetryVisibleForSmoke
+                    && shell.ContextDetail.ExifTextForSmoke == "EXIF情報はありません。"
+                    && shell.ContextDetail.AssetId == firstContextAsset.Id
+                    && shell.ContextDetail.HasPreview,
+                    $"Current real PNG EXIF request did not complete after obsolete failure; "
+                    + $"providerFailure={currentExifProviderFailure ?? "none"}, "
+                    + $"result={(currentExifResult is null ? "missing" : "present")}, "
+                    + $"retry={shell.ContextDetail.ExifRetryVisibleForSmoke}, "
+                    + $"text={shell.ContextDetail.ExifTextForSmoke}, "
+                    + $"preview={shell.ContextDetail.HasPreview}, calls={exifLookups}.");
+                Console.WriteLine("[inspector-837-exif-ownership] obsolete same-asset failure ignored; no duplicate lookup; current real EXIF completed");
+            }
+            finally
+            {
+                releaseOldExif.TrySetResult(true);
+                releaseNewExif.TrySetResult(true);
+                shell.ContextDetail.InspectorExifLookupForSmoke = null;
+                if (oldExifOpen is not null)
+                    await oldExifOpen;
+                if (newExifOpen is not null)
+                    await newExifOpen;
+            }
 
             shell.ContextDetail.SelectTabForSmoke(0);
             Dispatcher.UIThread.RunJobs();
@@ -14665,6 +14843,8 @@ try
                                     $"closedGridWidth={unpinnedClosedCanvasWidth:F1}, " +
                                     $"previewHeight={window.CurrentShell.ContextDetail.PreviewHeightForSmoke:F1}, " +
                                     $"hasPreview={window.CurrentShell.ContextDetail.HasPreview}, " +
+                                    $"previewStatus={window.CurrentShell.ContextDetail.PreviewStatusForSmoke}, " +
+                                    $"previewStatusVisible={window.CurrentShell.ContextDetail.PreviewStatusVisibleForSmoke}, " +
                                     $"horizontalSummary={window.CurrentShell.ContextDetail.UsesCompactHorizontalSummaryForSmoke}, " +
                                     $"pinned={window.CurrentShell.IsInspectorPinnedForSmoke}, " +
                                     $"tabStrip={window.CurrentShell.ContextDetail.TabStripUsesLumineStatesForSmoke}, " +
