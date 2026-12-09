@@ -506,6 +506,31 @@ internal static class GenerationSearchUiSmoke
             Named<TextBox>(tagDialog, "付与タグ検索値").Text = "白いシャツ";
             Require(!Named<TextBlock>(tagDialog, "タグ検索条件の入力エラー").IsVisible,
                 "editing clears tag validation");
+            // The same mounted dialog must keep its footer usable at the
+            // compact geometry already required for generation search.
+            window.Width = 900; window.Height = 600;
+            tagDialog.Width = 500; tagDialog.Height = 400;
+            void CheckTagFooter841()
+            {
+                for (int pass = 0; pass < 3; pass++)
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                }
+                foreach (string label in new[] { "タグ検索を適用", "キャンセル", "タグ複合条件を解除" })
+                {
+                    var action = FindButton(tagDialog, label);
+                    var pos = action.TranslatePoint(new Point(0, 0), tagDialog);
+                    Require(action.IsVisible && action.IsEnabled && action.Bounds.Width > 0 &&
+                        action.Bounds.Height > 0 && pos is { } pt && pt.X >= -1 && pt.Y >= -1 &&
+                        pt.X + action.Bounds.Width <= tagDialog.Bounds.Width + 1 &&
+                        pt.Y + action.Bounds.Height <= tagDialog.Bounds.Height + 1,
+                        "assigned tag narrow footer " + label);
+                }
+            }
+            CheckTagFooter841();
+            Require(FindButton(tagDialog, "タグ検索を適用").Focus(), "assigned tag Apply keyboard focus");
+            capture(tagDialog, "assigned-tag-editor-narrow");
             // Mount the actual manager; replace only the OS picker, not the
             // repository, import, activation, rollback or UI commands.
             Click(FindButton(tagDialog, "辞書の管理…"));
@@ -532,6 +557,10 @@ internal static class GenerationSearchUiSmoke
             void Confirm841(string prefix) => tagDialog.GetVisualDescendants().OfType<CheckBox>().Single(x =>
                 x.Content is string label && label.StartsWith(prefix, StringComparison.Ordinal)).IsChecked = true;
             Confirm841("表示された出典");
+            CheckTagFooter841();
+            CaptureReuseCommands(tagDialog, capture, "tag-dictionary-review-narrow",
+                FindButton(tagDialog, "確認した辞書を有効化"));
+            CheckTagFooter841();
             await Manage841("確認した辞書を有効化");
             var initial841 = (await dictionary.GetStateAsync()).Active!;
             Require(initial841.Id == reviewed.Pending.Snapshot.Id, "UI activates exact reviewed revision");
@@ -549,6 +578,29 @@ internal static class GenerationSearchUiSmoke
             await Manage841("以前の辞書に戻す");
             Require((await dictionary.GetStateAsync()).Active?.Id == initial841.Id, "UI reviewed rollback");
             await Names("flat.png", "pending.png");
+            // Deterministic late picker completion: the real manager is
+            // removed while the OS picker stand-in is awaiting a result.
+            // Releasing it must not change the active or pending dictionary.
+            var beforeDetach841 = await dictionary.GetStateAsync();
+            var latePicker841 = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            manager841.PickFileForSmoke = () => latePicker841.Task;
+            Click(FindButton(tagDialog, "ローカルCSVを選択"));
+            var detachedWork841 = manager841.LastOperationForSmoke;
+            Require(!detachedWork841.IsCompleted, "picker actually pending before manager close");
+            Click(FindButton(tagDialog, "辞書の管理…"));
+            Dispatcher.UIThread.RunJobs();
+            Require(!tagDialog.GetVisualDescendants().OfType<TagDictionaryManagementPanel>().Any(),
+                "manager detached while picker pending");
+            latePicker841.SetResult(dictionaryCsv);
+            await detachedWork841.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(await dictionary.GetStateAsync() == beforeDetach841,
+                "late detached picker does not mutate dictionary state");
+            Click(FindButton(tagDialog, "辞書の管理…"));
+            Dispatcher.UIThread.RunJobs();
+            manager841 = tagDialog.GetVisualDescendants().OfType<TagDictionaryManagementPanel>().Single();
+            await manager841.LastOperationForSmoke.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(Named<TextBlock>(tagDialog, "選択した辞書CSV").Text == "未選択",
+                "reopened manager has no stale selected file");
             Click(FindButton(tagDialog, "辞書の管理…"));
             Dispatcher.UIThread.RunJobs();
             Click(FindButton(tagDialog, "辞書でタグを調べる…"));
@@ -560,6 +612,18 @@ internal static class GenerationSearchUiSmoke
             Require(candidates.Items.Count == 2, "dictionary homonyms remain separate candidates");
             Require(Named<TextBox>(tagDialog, "付与タグ検索値").Text == "白いシャツ" &&
                 !FindButton(tagDialog, "選択した正式タグを条件に使用").IsEnabled, "lookup does not auto-resolve or change draft");
+            // Editing a lookup invalidates its selected result immediately.
+            // The draft must not change before explicit candidate selection.
+            candidates.SelectedIndex = 0;
+            Require(FindButton(tagDialog, "選択した正式タグを条件に使用").IsEnabled, "explicit candidate available");
+            CheckTagFooter841();
+            CaptureReuseCommands(tagDialog, capture, "tag-dictionary-candidates-narrow",
+                candidates, FindButton(tagDialog, "選択した正式タグを条件に使用"));
+            Named<TextBox>(tagDialog, "辞書検索語").Text = "not_saved";
+            Require(candidates.Items.Count == 0 &&
+                !FindButton(tagDialog, "選択した正式タグを条件に使用").IsEnabled &&
+                Named<TextBox>(tagDialog, "付与タグ検索値").Text == "白いシャツ",
+                "changing lookup clears selected result and keeps tag draft");
             // English match must still show the unmatched Japanese label.
             Named<TextBox>(tagDialog, "辞書検索語").Text = "white_shirt";
             Click(FindButton(tagDialog, "辞書を検索"));
@@ -591,6 +655,8 @@ internal static class GenerationSearchUiSmoke
             Require(runtime.CurrentQuery?.AssignedTags is null && runtime.CurrentQuery?.Generation is not null,
                 "clear only assigned conditions");
             await tagRepo.SetAssetTagsAsync(runtime.Library.Id, tagAsset.Id, []);
+            window.Width = 1024; window.Height = 720;
+            Console.WriteLine("[tag-841-narrow-lifecycle] PASS compact footer/focus, candidate invalidation, late picker detach/reopen and state preservation");
             Console.WriteLine("[tag-841-mounted-editor] PASS actual Browse validation, explicit dictionary homonym selection, apply, generation intersection, cancel and clear");
 
             // #835 mounted product acceptance: reuse actual parsed PNGs,
