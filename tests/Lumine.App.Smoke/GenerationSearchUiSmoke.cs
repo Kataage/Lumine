@@ -170,6 +170,28 @@ internal static class GenerationSearchUiSmoke
             Require(File.ReadAllBytes(reuseOutput).SequenceEqual(Encoding.UTF8.GetBytes(flat)),
                 "actual output preserves raw text");
             capture(window, "inspector-generation-reuse");
+            var reuseKind = Named<ComboBox>(window, "再利用するデータ形式");
+            async Task CheckPrompt(int index, string expected)
+            {
+                reuseKind.SelectedIndex = index;
+                Click(FindButton(window, "生成データを確認"));
+                await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+                Require(reusePanel.CopyEnabledForSmoke && reusePanel.StatusForSmoke.Contains("抽出プロンプト", StringComparison.Ordinal),
+                    "real extracted prompt ready");
+                Click(FindButton(window, "生成データをコピー"));
+                await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+                Require(copied == expected && reusePanel.StatusForSmoke == "抽出プロンプトをコピーしました。",
+                    "real extracted prompt copy");
+            }
+            await CheckPrompt(3, "flat portrait, <lora:folder/style:0.6>");
+            await CheckPrompt(4, "blur");
+            string promptOutput = Path.Combine(root, "負のプロンプト.txt");
+            reusePanel.DestinationForSmoke = _ => Task.FromResult<string?>(promptOutput);
+            Click(FindButton(window, "生成データを書き出す"));
+            await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(File.ReadAllBytes(promptOutput).SequenceEqual(Encoding.UTF8.GetBytes("blur")),
+                "prompt text export");
+            Console.WriteLine("[reuse-839-mounted-prompts] real Forge positive and negative copy/export passed");
             var pickerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var pickerRelease = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
             reusePanel.DestinationForSmoke = _ => { pickerEntered.TrySetResult(); return pickerRelease.Task; };

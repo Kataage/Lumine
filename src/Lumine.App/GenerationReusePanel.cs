@@ -35,7 +35,7 @@ internal sealed class GenerationReusePanel : StackPanel
         Spacing = LumineDesign.Space6;
         _kind = new ComboBox
         {
-            ItemsSource = new[] { "ComfyUI ワークフロー (編集用)", "ComfyUI API グラフ (実行用)", "Forge 生成パラメーター" },
+            ItemsSource = new[] { "ComfyUI ワークフロー (編集用)", "ComfyUI API グラフ (実行用)", "Forge 生成パラメーター", "Positive プロンプト（抽出）", "Negative プロンプト（抽出）" },
             SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch
         };
         AutomationProperties.SetName(_kind, "再利用するデータ形式");
@@ -46,7 +46,7 @@ internal sealed class GenerationReusePanel : StackPanel
         AutomationProperties.SetName(_status, "生成データの再利用状態");
         Children.Add(new TextBlock
         {
-            Text = "画像内の原文を再利用します。秘密情報・ローカルパス・カスタムノードを含むことがあります。実行や送信は行いません。",
+            Text = "画像内の原文や抽出プロンプトを再利用します。複数候補は自動選択しません。秘密情報・ローカルパスを含むことがあります。実行や送信は行いません。",
             TextWrapping = TextWrapping.Wrap, FontSize = LumineDesign.CaptionFontSize,
             Foreground = LumineDesign.MutedForeground
         });
@@ -94,7 +94,7 @@ internal sealed class GenerationReusePanel : StackPanel
     {
         bool idle = _operation is null && _asset is not null;
         _kind.IsEnabled = idle;
-        _read.IsEnabled = idle && _kind.SelectedIndex is >= 0 and <= 2;
+        _read.IsEnabled = idle && _kind.SelectedIndex is >= 0 and <= 4;
         _copy.IsEnabled = idle && _payload is not null;
         _save.IsEnabled = _copy.IsEnabled;
     }
@@ -119,8 +119,7 @@ internal sealed class GenerationReusePanel : StackPanel
             if (!Current(version, token)) return;
             _payload = result.Payload;
             _status.Text = result.Payload is { } p
-                ? (p.Partial ? "一部の生成情報が未確認です。原文のみ利用できます。" : "原文を確認しました。") +
-                    $" {System.Text.Encoding.UTF8.GetByteCount(p.Text):N0} バイト · {p.Origin.Key}"
+                ? Describe(p)
                 : Explain(result.Status);
         });
     }
@@ -162,7 +161,7 @@ internal sealed class GenerationReusePanel : StackPanel
             }
             if (!Current(version, token)) return;
             _status.Text = result.Status == GenerationReuseActionStatus.Ready
-                ? save ? "原文を書き出しました。" : "原文をコピーしました。"
+                ? (IsPrompt(payload.Kind) ? "抽出プロンプト" : "原文") + (save ? "を書き出しました。" : "をコピーしました。")
                 : Explain(result.Status);
             if (result.Status is GenerationReuseActionStatus.Stale or GenerationReuseActionStatus.Unavailable
                 or GenerationReuseActionStatus.Invalid or GenerationReuseActionStatus.Ambiguous)
@@ -200,11 +199,13 @@ internal sealed class GenerationReusePanel : StackPanel
     {
         var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
         if (storage is null || !storage.CanSave) throw new InvalidOperationException("Save picker unavailable.");
-        string ext = payload.Kind == GenerationReuseKind.ForgeParameters ? "txt" : "json";
+        string ext = payload.Kind is GenerationReuseKind.ComfyWorkflow or GenerationReuseKind.ComfyApiPrompt ? "json" : "txt";
         string suffix = payload.Kind switch
         {
             GenerationReuseKind.ComfyWorkflow => "-workflow",
             GenerationReuseKind.ComfyApiPrompt => "-api",
+            GenerationReuseKind.PositivePrompt => "-positive",
+            GenerationReuseKind.NegativePrompt => "-negative",
             _ => "-parameters"
         };
         var file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
@@ -221,6 +222,19 @@ internal sealed class GenerationReusePanel : StackPanel
         {
             return file.TryGetLocalPath() ?? throw new InvalidOperationException("Local destination required.");
         }
+    }
+
+    private static bool IsPrompt(GenerationReuseKind kind) =>
+        kind is GenerationReuseKind.PositivePrompt or GenerationReuseKind.NegativePrompt;
+
+    private static string Describe(GenerationReusePayload p)
+    {
+        string label = IsPrompt(p.Kind)
+            ? "抽出プロンプト（生成時の実行は未確認）"
+            : "原文を確認しました。";
+        if (p.Partial) label += " 一部の生成情報が未確認です。";
+        string node = p.Origin.NodeId is { } id ? " · ノード " + id : "";
+        return label + $" {System.Text.Encoding.UTF8.GetByteCount(p.Text):N0} バイト · {p.Origin.Key}" + node;
     }
 
     private static string Explain(GenerationReuseActionStatus status) => status switch

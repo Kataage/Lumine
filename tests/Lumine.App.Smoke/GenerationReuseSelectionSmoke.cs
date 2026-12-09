@@ -48,6 +48,23 @@ internal static class GenerationReuseSelectionSmoke
         Require(Select(Doc(), GenerationReuseKind.ComfyApiPrompt).Status == GenerationReuseStatus.Missing, "missing");
         Require(GenerationReuseSelection.Select(document, stamp with { Revision = 4 },
             GenerationReuseKind.ComfyWorkflow).Status == GenerationReuseStatus.Stale, "stale stamp");
+        var stage = new GenerationStage("s", ProjectionScope.OutputCandidate, null, null, null, null, null,
+            null, null, [new("positive", "日本語", new("png", "prompt", 42, "p", "positive")),
+                new("negative", "blur", new("png", "prompt", 42, "n", "negative"))], [], [], []);
+        var projected = document with { Stages = [stage], Outputs = [new("save", ["s"], false)] };
+        Require(Select(projected, GenerationReuseKind.PositivePrompt).Payload is
+            { Text: "日本語", Origin.NodeId: "p", Partial: true }, "unique positive provenance");
+        Require(Select(projected, GenerationReuseKind.NegativePrompt).Payload?.Text == "blur", "unique negative");
+        Require(Select(projected with { Stages = [stage, stage with { Id = "other" }] },
+            GenerationReuseKind.PositivePrompt).Status == GenerationReuseStatus.Ambiguous, "multiple stages rejected");
+        Require(Select(projected with { Stages = [stage with { Prompts = [stage.Prompts[0], stage.Prompts[0]] }] },
+            GenerationReuseKind.PositivePrompt).Status == GenerationReuseStatus.Ambiguous, "multiple conditioning nodes rejected");
+        Require(Select(projected with { Outputs = [new("save", ["s"], true)] },
+            GenerationReuseKind.PositivePrompt).Status == GenerationReuseStatus.Ambiguous, "partial output rejected");
+        Require(Select(projected with { Stages = [stage with { Prompts = [stage.Prompts[0] with
+            { Origin = new("png", "prompt", 43, "p", "positive") }] }] },
+            GenerationReuseKind.PositivePrompt).Status == GenerationReuseStatus.Invalid, "mismatched provenance rejected");
+        Console.WriteLine("[reuse-839-prompts] unique positive/negative, source provenance and ambiguous graph rejection passed");
         using var cts = new CancellationTokenSource();
         cts.Cancel();
         try

@@ -211,7 +211,7 @@ internal sealed class GenerationReuseService(LibraryRepository repository, Gener
             destination = Path.GetFullPath(destination);
             string? directory = Path.GetDirectoryName(destination);
             string fileName = Path.GetFileName(destination);
-            string extension = payload.Kind == GenerationReuseKind.ForgeParameters ? ".txt" : ".json";
+            string extension = payload.Kind is GenerationReuseKind.ComfyWorkflow or GenerationReuseKind.ComfyApiPrompt ? ".json" : ".txt";
             if (directory is null || string.IsNullOrWhiteSpace(fileName) ||
                 fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
                 fileName.EndsWith('.') || fileName.EndsWith(' ') ||

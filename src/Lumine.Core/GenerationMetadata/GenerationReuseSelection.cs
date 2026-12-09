@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Lumine.Core.GenerationMetadata;
 
-public enum GenerationReuseKind { ComfyWorkflow, ComfyApiPrompt, ForgeParameters }
+public enum GenerationReuseKind { ComfyWorkflow, ComfyApiPrompt, ForgeParameters, PositivePrompt, NegativePrompt }
 public enum GenerationReuseStatus { Ready, Missing, Ambiguous, Invalid, Unsupported, Stale }
 
 // Payload is the extracted Unicode text, not the original container encoding.
@@ -30,6 +30,8 @@ public static class GenerationReuseSelection
             return Fail(GenerationReuseStatus.Ambiguous);
         if (document.Status == MetadataStatus.Invalid)
             return Fail(GenerationReuseStatus.Invalid);
+        if (kind is GenerationReuseKind.PositivePrompt or GenerationReuseKind.NegativePrompt)
+            return SelectPrompt(document, current, kind, token);
         string key = kind switch
         {
             GenerationReuseKind.ComfyWorkflow => "workflow",
@@ -128,6 +130,66 @@ public static class GenerationReuseSelection
         return new(GenerationReuseStatus.Ready, new(kind, entry.Text, current,
             new(document.Container, key, entry.ChunkOffset),
             document.Status != MetadataStatus.Recognized));
+    }
+
+    // Prompt extraction is a separate, explicitly labelled operation. Never
+    // concatenate conditioning nodes, infer execution, or choose among stages.
+    // Flat infotext prompts may have parser-normalized whitespace; unlike the
+    // raw artifacts they are not advertised as byte-exact container text.
+    private static GenerationReuseResult SelectPrompt(MetadataDocument document,
+        SourceStamp current, GenerationReuseKind kind, CancellationToken token)
+    {
+        if (document.Family is not (MetadataFamily.ComfyGraph or MetadataFamily.A1111Compatible))
+            return Fail(document.Status == MetadataStatus.Missing
+                ? GenerationReuseStatus.Missing : GenerationReuseStatus.Unsupported);
+        var parent = Select(document, current, document.Family == MetadataFamily.ComfyGraph
+            ? GenerationReuseKind.ComfyApiPrompt : GenerationReuseKind.ForgeParameters, token);
+        if (parent.Status != GenerationReuseStatus.Ready)
+            return parent;
+        string role = kind == GenerationReuseKind.PositivePrompt ? "positive" : "negative";
+        GenerationStage? stage = null;
+        foreach (var candidate in document.Stages)
+        {
+            token.ThrowIfCancellationRequested();
+            // An unassociated sampler or a second stage is not a confirmed
+            // prompt for the selected image. Refuse rather than guess.
+            if (stage is not null || candidate.Scope == ProjectionScope.Unassociated)
+                return Fail(GenerationReuseStatus.Ambiguous);
+            stage = candidate;
+        }
+        if (stage is null) return Fail(GenerationReuseStatus.Missing);
+        if (document.Family == MetadataFamily.ComfyGraph &&
+            (document.Outputs.Count != 1 || document.Outputs[0].Partial ||
+             document.Outputs[0].StageIds.Count != 1 ||
+             document.Outputs[0].StageIds[0] != stage.Id))
+            return Fail(GenerationReuseStatus.Ambiguous);
+        PromptValue? prompt = null;
+        foreach (var value in stage.Prompts)
+        {
+            token.ThrowIfCancellationRequested();
+            if (value.Role != role || value.CharacterIndex is not null) continue;
+            if (prompt is not null) return Fail(GenerationReuseStatus.Ambiguous);
+            prompt = value;
+        }
+        if (prompt is null) return Fail(GenerationReuseStatus.Missing);
+        if (prompt.Origin.Key != parent.Payload!.Origin.Key ||
+            prompt.Origin.Container != parent.Payload.Origin.Container ||
+            prompt.Origin.Offset != parent.Payload.Origin.Offset ||
+            prompt.Origin.Role != role)
+            return Fail(GenerationReuseStatus.Invalid);
+        try
+        {
+            // An explicitly empty prompt is an observation, but not a useful
+            // clipboard/export action. Do not copy a fabricated placeholder.
+            if (string.IsNullOrWhiteSpace(prompt.Text)) return Fail(GenerationReuseStatus.Missing);
+            if (prompt.Text.Contains('\0') || prompt.Text.Length > MaxUtf8Bytes ||
+                StrictUtf8.GetByteCount(prompt.Text) > MaxUtf8Bytes)
+                return Fail(GenerationReuseStatus.Invalid);
+        }
+        catch (EncoderFallbackException) { return Fail(GenerationReuseStatus.Invalid); }
+        token.ThrowIfCancellationRequested();
+        return new(GenerationReuseStatus.Ready, new(kind, prompt.Text, current,
+            prompt.Origin, document.Status != MetadataStatus.Recognized || stage.Issues.Count != 0));
     }
 
     private static bool UniqueKeys(JsonElement element, CancellationToken token)
