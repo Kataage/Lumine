@@ -27,6 +27,7 @@ internal sealed class CoreViewerShell : UserControl
     private readonly CoreViewerRuntime _runtime;
     private readonly Func<Task>? _afterBulkMutation;
     private readonly Action<string>? _entryRequested;
+    private readonly Func<CoreViewerShell, Task>? _editSavedSearchOverrides;
     private readonly Border _selectionBar;
     private readonly WrapPanel _bulkActions;
     private Button? _lineageAction;
@@ -45,6 +46,7 @@ internal sealed class CoreViewerShell : UserControl
     private readonly Button _noMatchRecoveryButton;
     private readonly Border _noMatchActionHost;
     private bool _noMatchGeneration;
+    private bool _noMatchStaleSavedSearch;
     private Func<Task>? _clearNoMatchFilters;
     private Action? _editNoMatchFilters;
     private CancellationTokenSource? _selectionSummaryCancellation;
@@ -66,13 +68,15 @@ internal sealed class CoreViewerShell : UserControl
         CoreViewerRuntime runtime,
         BrowsePreferences? preferences = null,
         Func<Task>? afterBulkMutation = null,
-        Action<string>? entryRequested = null)
+        Action<string>? entryRequested = null,
+        Func<CoreViewerShell, Task>? editSavedSearchOverrides = null)
     {
         ArgumentNullException.ThrowIfNull(runtime);
 
         _runtime = runtime;
         _afterBulkMutation = afterBulkMutation;
         _entryRequested = entryRequested;
+        _editSavedSearchOverrides = editSavedSearchOverrides;
 
         preferences ??=
             new BrowsePreferences(
@@ -393,7 +397,8 @@ internal sealed class CoreViewerShell : UserControl
         Func<Task>? clearFilters = null,
         Action? editFilters = null,
         bool focusRecoveryFromGallery = false,
-        bool generationSearch = false)
+        bool generationSearch = false,
+        bool staleSavedSearch = false)
     {
         var wasVisible = _noMatchSurface.IsVisible;
         var recoveryHeldFocus =
@@ -413,15 +418,18 @@ internal sealed class CoreViewerShell : UserControl
             visible
                 ? editFilters
                 : null;
-        if (visible && _noMatchGeneration != generationSearch)
+        if (visible && (_noMatchGeneration != generationSearch || _noMatchStaleSavedSearch != staleSavedSearch))
         {
             _noMatchGeneration = generationSearch;
+            _noMatchStaleSavedSearch = staleSavedSearch;
             // Detach the existing action host before reusing its controls.
             if (_noMatchActionHost.Parent is Panel oldPanel)
                 oldPanel.Children.Remove(_noMatchActionHost);
             _noMatchSurface.Content = LumineDesign.CreateProductState(
-                generationSearch ? "索引済みの情報に一致する画像がありません" : "一致する画像がありません",
-                generationSearch ? GenerationSearchSelection.IndexedOnlyGuidance : "検索・絞り込み・フォルダーを確認してください。",
+                staleSavedSearch ? "スマートフォルダーが変更されています"
+                    : generationSearch ? "索引済みの情報に一致する画像がありません" : "一致する画像がありません",
+                staleSavedSearch ? "最新の保存条件を読み直してください。削除済みの場合は管理画面を確認してください。"
+                    : generationSearch ? GenerationSearchSelection.IndexedOnlyGuidance : "検索・絞り込み・フォルダーを確認してください。",
                 _noMatchActionHost);
         }
         _noMatchSurface.IsVisible =
@@ -1351,6 +1359,9 @@ internal sealed class CoreViewerShell : UserControl
                     request.Index)));
 
         menu.Items.Add(new Separator());
+        if (_editSavedSearchOverrides is not null)
+            menu.Items.Add(CreateContextMenuItem("スマートフォルダーの手動指定…",
+                () => _editSavedSearchOverrides(this)));
         menu.Items.Add(
             CreateContextMenuItem(
                 "Workを作成",
@@ -2101,6 +2112,9 @@ internal sealed class CoreViewerShell : UserControl
         // available within one short, explicitly grouped overflow menu.
         // Source deletion is visually separated from ordinary commands.
         creativePanel.Children.Add(publication);
+        if (_editSavedSearchOverrides is not null)
+            creativePanel.Children.Add(CreateBulkButton("スマートフォルダーの手動指定…",
+                () => _editSavedSearchOverrides(this)));
         var dangerDivider = new Border();
         dangerDivider.Classes.Add("lumine-divider");
         creativePanel.Children.Add(dangerDivider);
@@ -2807,6 +2821,31 @@ internal sealed class CoreViewerShell : UserControl
         return new CreativeSelectionPreview(
             count,
             names);
+    }
+
+    internal int SavedSearchSelectionCount => _grid.SelectedAssetCount;
+    internal void SelectSavedSearchAssetForSmoke(long index) => _grid.SelectAsset(index);
+
+    // Capture source revisions from the displayed session, not a later DB
+    // lookup that could silently bind a replacement file at the same path.
+    internal async Task<IReadOnlyList<SavedSearchSelectedAsset>?> CaptureSavedSearchSelectionAsync(
+        CancellationToken token)
+    {
+        if (_detached || _grid.SelectedAssetCount is < 1 or > LibraryRepository.MaxSavedSearchOverrideBatch)
+            return null;
+        var session = _runtime.ViewerSession;
+        var indices = _grid.SelectedAssetIndices.ToArray();
+        var result = new List<SavedSearchSelectedAsset>(indices.Length);
+        foreach (long index in indices)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_detached || !ReferenceEquals(session, _runtime.ViewerSession)) return null;
+            var asset = await session.GetAssetAsync(index, token);
+            result.Add(new(asset.Id, asset.SourceRevision, asset.DisplayName));
+        }
+        if (_detached || !ReferenceEquals(session, _runtime.ViewerSession) ||
+            !indices.SequenceEqual(_grid.SelectedAssetIndices)) return null;
+        return result.AsReadOnly();
     }
 
     private ValueTask<IReadOnlyList<long>>

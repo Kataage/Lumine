@@ -25,7 +25,8 @@ internal sealed record BrowseFilterState(
     string? ColorLabel = null,
     AssetSortOrder SortOrder =
         AssetSortOrder.ModifiedNewest,
-    GenerationSearchSelection? Generation = null)
+    GenerationSearchSelection? Generation = null,
+    SavedSearchScope? SavedSearch = null)
 {
     public bool HasFilters =>
         !string.IsNullOrWhiteSpace(SearchText)
@@ -35,7 +36,8 @@ internal sealed record BrowseFilterState(
         || !string.IsNullOrWhiteSpace(StatusLabel)
         || FavoriteOnly
         || !string.IsNullOrWhiteSpace(ColorLabel)
-        || Generation?.IsActive == true;
+        || Generation?.IsActive == true
+        || SavedSearch is not null;
 
     public IReadOnlyList<string> TagNames =>
         RequiredTags
@@ -131,6 +133,14 @@ internal sealed record BrowseFilterState(
                 this with { FolderPath = null });
         }
 
+        if (SavedSearch is not null)
+        {
+            return new BrowseNoMatchRecovery(
+                "スマートフォルダーを閉じる",
+                "保存条件や手動例外は削除せず、ライブラリ全体の表示に戻ります。フィルター内のスマートフォルダーから再度開けます。",
+                this with { SavedSearch = null });
+        }
+
         return new BrowseNoMatchRecovery(
             "画像フォルダーを追加",
             "表示できる画像がありません。別の画像フォルダーを追加できます。",
@@ -161,6 +171,7 @@ internal sealed record BrowseFilterState(
             other.ColorLabel,
             StringComparison.Ordinal)
         && SortOrder == other.SortOrder
+        && ReferenceEquals(SavedSearch, other.SavedSearch)
         && (Generation?.IsActive != true
             ? other.Generation?.IsActive != true
             : other.Generation is not null && Generation.EquivalentTo(other.Generation));
@@ -183,6 +194,7 @@ internal sealed class BrowseWorkspaceControls : UserControl
     private readonly ComboBox _color;
     private readonly Button _filterButton;
     private readonly Button _generationRefreshButton;
+    private readonly Button? _savedSearchRefreshButton;
     private readonly TextBlock _filterButtonLabel;
     private readonly Flyout _filterFlyout;
     private readonly StackPanel _filterPanel;
@@ -210,7 +222,9 @@ internal sealed class BrowseWorkspaceControls : UserControl
         IReadOnlyList<LibraryTagInfo> tags,
         LibraryBrowseFacets facets,
         Func<BrowseFilterState, Task> filtersChanged,
-        Func<BrowsePreferences, Task> preferencesChanged)
+        Func<BrowsePreferences, Task> preferencesChanged,
+        Func<Task>? openSavedSearches = null,
+        Func<Task>? refreshSavedSearch = null)
     {
         State = state
             ?? throw new ArgumentNullException(nameof(state));
@@ -465,6 +479,42 @@ internal sealed class BrowseWorkspaceControls : UserControl
         AutomationProperties.SetName(_generationRefreshButton, "生成検索結果を更新");
         _generationRefreshButton.Click += async (_, _) => await RefreshGenerationResultsAsync();
         _filterPanel.Children.Add(_generationRefreshButton);
+        if (openSavedSearches is not null)
+        {
+            var savedSearchButton = LumineDesign.ConfigureSecondaryButton(new Button
+            {
+                Content = "スマートフォルダー…",
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            });
+            AutomationProperties.SetName(savedSearchButton, "スマートフォルダーを開く");
+            savedSearchButton.Click += async (_, _) =>
+            {
+                if (_transientDisposed) return;
+                _filterFlyout.Hide();
+                _filterButton.Focus();
+                await openSavedSearches();
+            };
+            _filterPanel.Children.Add(savedSearchButton);
+        }
+
+        if (refreshSavedSearch is not null)
+        {
+            _savedSearchRefreshButton = LumineDesign.ConfigureSecondaryButton(new Button
+            {
+                Content = "表示中のスマートフォルダーを更新",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                IsVisible = State.SavedSearch is not null
+            });
+            AutomationProperties.SetName(_savedSearchRefreshButton, "表示中のスマートフォルダーを更新");
+            _savedSearchRefreshButton.Click += async (_, _) =>
+            {
+                if (_transientDisposed || State.SavedSearch is null) return;
+                _filterFlyout.Hide();
+                _filterButton.Focus();
+                await refreshSavedSearch();
+            };
+            _filterPanel.Children.Add(_savedSearchRefreshButton);
+        }
 
         _filterFlyout =
             new Flyout
@@ -1348,6 +1398,26 @@ internal sealed class BrowseWorkspaceControls : UserControl
         RenderChips();
     }
 
+    internal Task OpenSavedSearchScopeAsync(SavedSearchScope scope)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        _searchDebounce?.Cancel();
+        // Explicitly opening a saved definition resets transient refinements.
+        return SetStateAsync(new BrowseFilterState(SortOrder: scope.Query.SortOrder, SavedSearch: scope));
+    }
+
+    internal Task ReplaceSavedSearchScopeAsync(SavedSearchScope? scope)
+    {
+        _searchDebounce?.Cancel();
+        return SetStateAsync(State with { SavedSearch = scope });
+    }
+
+    internal Task ExitSavedSearchAndFolderAsync()
+    {
+        _searchDebounce?.Cancel();
+        return SetStateAsync(State with { SavedSearch = null, FolderPath = null });
+    }
+
     public Task SetFolderScopeAsync(
         string? folderPath) =>
         SetStateAsync(
@@ -1944,6 +2014,8 @@ internal sealed class BrowseWorkspaceControls : UserControl
                 ? 1
                 : 0);
         _generationRefreshButton.IsVisible = State.Generation?.IsActive == true;
+        if (_savedSearchRefreshButton is not null)
+            _savedSearchRefreshButton.IsVisible = State.SavedSearch is not null;
         flyoutFilterCount += State.Generation?.IsActive == true ? 1 : 0;
         _filterButtonLabel.Text =
             flyoutFilterCount == 0
@@ -1957,6 +2029,14 @@ internal sealed class BrowseWorkspaceControls : UserControl
         SetActiveClass(
             _filterButton,
             flyoutFilterCount > 0);
+
+        if (State.SavedSearch is { } saved)
+        {
+            AddChip("スマートフォルダー", saved.Summary.Name,
+                () => SetStateAsync(State with { SavedSearch = null }));
+            if (_chips.Children.LastOrDefault() is Button savedChip)
+                ToolTip.SetTip(savedChip, "保存条件は変更されません。閉じるにはクリックしてください。再読み込みはフィルター内のスマートフォルダーから行えます。");
+        }
 
         AddChip(
             "フォルダー",

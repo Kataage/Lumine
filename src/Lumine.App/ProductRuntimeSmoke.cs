@@ -107,6 +107,15 @@ internal static class ProductRuntimeSmoke
         }
 
         await GenerationMetadataRuntimeSmoke.RunAsync(host.Log, host.ResourcePolicy, cancellationToken).ConfigureAwait(false);
+
+        // Only explicit smoke invocations opt into persistent cross-process
+        // fixtures. Never create smart folders in the supplied user library.
+        if (GetOptionalValue(args,"--smart-folder-restart-phase=") is { } phase)
+        {
+            if (GetOptionalValue(args,"--data-dir=") is null)
+                throw new ArgumentException("Smart-folder restart smoke requires explicit isolated --data-dir.");
+            await SavedSearchRuntimeSmoke.RunAsync(host,phase,cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private sealed class SmokeOpenProgress(AppEventLog log)

@@ -146,7 +146,7 @@ internal static class GenerationMetadataPersistenceSmoke
         await using (var connection = await reopened.OpenConnectionAsync(CancellationToken.None))
         {
             await using var command = connection.CreateCommand();
-            command.CommandText = "DROP TABLE generation_search_value; DROP TABLE generation_search_stage; DROP TABLE generation_search_term; DROP TABLE generation_search_document; DROP TABLE asset_generation_metadata; DELETE FROM schema_migrations WHERE version>=11;";
+            command.CommandText = "DROP TABLE saved_search_catalog_identity; DROP TABLE saved_search_override; DROP TABLE saved_search; DROP TABLE generation_search_value; DROP TABLE generation_search_stage; DROP TABLE generation_search_term; DROP TABLE generation_search_document; DROP TABLE asset_generation_metadata; DELETE FROM schema_migrations WHERE version>=11;";
             await command.ExecuteNonQueryAsync();
         }
         await reopened.InitializeAsync();

@@ -139,6 +139,10 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
 
     public LibraryService LibraryService { get; }
 
+    // The manager owns its independently leased connections and is joined
+    // by MainWindow before this runtime is retired.
+    internal LibraryRepository CreateSavedSearchRepository() => new(new LibraryDatabase(_databasePath));
+
     public WindowsLibrarySyncSession SyncSession { get; }
 
     public ThumbnailCache ThumbnailCache { get; }

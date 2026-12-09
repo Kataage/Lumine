@@ -50,7 +50,7 @@ internal static class GenerationStorageIntegrationSmoke
         await using(var connection=await db.OpenConnectionAsync(CancellationToken.None))
         {
             await using var command=connection.CreateCommand();
-            command.CommandText="DROP TABLE generation_search_value; DROP TABLE generation_search_stage; DROP TABLE generation_search_term; DROP TABLE generation_search_document; ALTER TABLE asset_generation_metadata DROP COLUMN storage_encoding; DELETE FROM schema_migrations WHERE version>=12;";
+            command.CommandText="DROP TABLE saved_search_catalog_identity; DROP TABLE saved_search_override; DROP TABLE saved_search; DROP TABLE generation_search_value; DROP TABLE generation_search_stage; DROP TABLE generation_search_term; DROP TABLE generation_search_document; ALTER TABLE asset_generation_metadata DROP COLUMN storage_encoding; DELETE FROM schema_migrations WHERE version>=12;";
             await command.ExecuteNonQueryAsync();
         }
         LibraryDatabase.ClearPools();

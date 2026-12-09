@@ -476,7 +476,7 @@ public sealed partial class LibraryRepository
         AssetQuery query,Func<Task<T>> work,CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(query);
-        if(query.Generation is null&&query.GenerationCoverage is null)return work();
+        if(query.Generation is null&&query.GenerationCoverage is null&&query.SavedSearch is null)return work();
         return Task.Run(async ()=>
         {
             token.ThrowIfCancellationRequested();
@@ -488,7 +488,7 @@ public sealed partial class LibraryRepository
             }
             catch(SqliteException ex) when(ex.SqliteErrorCode==SQLitePCL.raw.SQLITE_INTERRUPT&&token.IsCancellationRequested)
             {
-                throw new OperationCanceledException("Generation search interrupted.",ex,token);
+                throw new OperationCanceledException("Catalog search interrupted.",ex,token);
             }
         },token);
     }
@@ -501,11 +501,15 @@ public sealed partial class LibraryRepository
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
         ArgumentNullException.ThrowIfNull(query);
         ValidateQuery(query);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (query.SavedSearch is { } catalogScope && !IsSavedSearchScopeFromDatabase(catalogScope))
+            return 0;
 
         await using var connection = await _database.OpenConnectionAsync(
             cancellationToken).ConfigureAwait(false);
 
-        if (!string.IsNullOrWhiteSpace(query.SearchText))
+        if (!string.IsNullOrWhiteSpace(query.SearchText) ||
+            !string.IsNullOrWhiteSpace(query.SavedSearch?.Query.SearchText))
         {
             await RefreshDirtySearchIndexAsync(
                 connection,
@@ -519,13 +523,16 @@ public sealed partial class LibraryRepository
         cancellationToken.ThrowIfCancellationRequested();
         var generationAnchors = await ChooseGenerationSearchExecutionAnchorsAsync(
             connection,libraryId,query,count:true,firstPage:false,cancellationToken).ConfigureAwait(false);
+        var savedSearchAnchors = query.SavedSearch is { } savedScope
+            ? await ChooseSavedSearchExecutionAnchorsAsync(connection,libraryId,savedScope,cancellationToken).ConfigureAwait(false)
+            : null;
         cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where = BuildQueryPredicate(
             command,
             libraryId,
             query,
-            cursor: null, generationAnchors: generationAnchors);
+            cursor: null, generationAnchors: generationAnchors, savedSearchAnchors: savedSearchAnchors);
 
         command.CommandText =
             $"""
@@ -559,13 +566,17 @@ public sealed partial class LibraryRepository
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
         ArgumentNullException.ThrowIfNull(query);
         ValidateQuery(query);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (query.SavedSearch is { } catalogScope && !IsSavedSearchScopeFromDatabase(catalogScope))
+            return Array.Empty<long>();
 
         await using var connection =
             await _database.OpenConnectionAsync(
                 cancellationToken)
                 .ConfigureAwait(false);
 
-        if (!string.IsNullOrWhiteSpace(query.SearchText))
+        if (!string.IsNullOrWhiteSpace(query.SearchText) ||
+            !string.IsNullOrWhiteSpace(query.SavedSearch?.Query.SearchText))
         {
             await RefreshDirtySearchIndexAsync(
                 connection,
@@ -581,6 +592,9 @@ public sealed partial class LibraryRepository
         var generationAnchors = query.Generation is { } generation
             ? await ChooseGenerationSearchAnchorsAsync(connection,generation,cancellationToken).ConfigureAwait(false)
             : null;
+        var savedSearchAnchors = query.SavedSearch is { } savedScope
+            ? await ChooseSavedSearchExecutionAnchorsAsync(connection,libraryId,savedScope,cancellationToken).ConfigureAwait(false)
+            : null;
         cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where =
@@ -588,7 +602,7 @@ public sealed partial class LibraryRepository
                 command,
                 libraryId,
                 query,
-                cursor: null, generationAnchors: generationAnchors);
+                cursor: null, generationAnchors: generationAnchors, savedSearchAnchors: savedSearchAnchors);
         var orderBy =
             GetOrderBy(query.SortOrder);
 
@@ -634,6 +648,9 @@ public sealed partial class LibraryRepository
         ArgumentNullException.ThrowIfNull(query);
         ArgumentNullException.ThrowIfNull(assetIds);
         ValidateQuery(query);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (query.SavedSearch is { } catalogScope && !IsSavedSearchScopeFromDatabase(catalogScope))
+            return new Dictionary<long,long>();
 
         var trackedIds =
             assetIds
@@ -651,7 +668,8 @@ public sealed partial class LibraryRepository
                 cancellationToken)
                 .ConfigureAwait(false);
 
-        if (!string.IsNullOrWhiteSpace(query.SearchText))
+        if (!string.IsNullOrWhiteSpace(query.SearchText) ||
+            !string.IsNullOrWhiteSpace(query.SavedSearch?.Query.SearchText))
         {
             await RefreshDirtySearchIndexAsync(
                 connection,
@@ -667,6 +685,9 @@ public sealed partial class LibraryRepository
         var generationAnchors = query.Generation is { } generation
             ? await ChooseGenerationSearchAnchorsAsync(connection,generation,cancellationToken).ConfigureAwait(false)
             : null;
+        var savedSearchAnchors = query.SavedSearch is { } savedScope
+            ? await ChooseSavedSearchExecutionAnchorsAsync(connection,libraryId,savedScope,cancellationToken).ConfigureAwait(false)
+            : null;
         cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where =
@@ -674,7 +695,7 @@ public sealed partial class LibraryRepository
                 command,
                 libraryId,
                 query,
-                cursor: null, generationAnchors: generationAnchors);
+                cursor: null, generationAnchors: generationAnchors, savedSearchAnchors: savedSearchAnchors);
         var orderBy =
             GetOrderBy(query.SortOrder);
 
@@ -850,6 +871,9 @@ public sealed partial class LibraryRepository
         }
 
         ValidateQuery(query);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (query.SavedSearch is { } catalogScope && !IsSavedSearchScopeFromDatabase(catalogScope))
+            return new AssetQueryPage(Array.Empty<AssetInfo>(),null);
 
         if (cursor is not null
             && cursor.SortOrder != query.SortOrder)
@@ -862,7 +886,8 @@ public sealed partial class LibraryRepository
         await using var connection = await _database.OpenConnectionAsync(
             cancellationToken).ConfigureAwait(false);
 
-        if (!string.IsNullOrWhiteSpace(query.SearchText))
+        if (!string.IsNullOrWhiteSpace(query.SearchText) ||
+            !string.IsNullOrWhiteSpace(query.SavedSearch?.Query.SearchText))
         {
             await RefreshDirtySearchIndexAsync(
                 connection,
@@ -876,13 +901,16 @@ public sealed partial class LibraryRepository
         cancellationToken.ThrowIfCancellationRequested();
         var generationAnchors = await ChooseGenerationSearchExecutionAnchorsAsync(
             connection,libraryId,query,count:false,firstPage:cursor is null,cancellationToken).ConfigureAwait(false);
+        var savedSearchAnchors = query.SavedSearch is { } savedScope
+            ? await ChooseSavedSearchExecutionAnchorsAsync(connection,libraryId,savedScope,cancellationToken).ConfigureAwait(false)
+            : null;
         cancellationToken.ThrowIfCancellationRequested();
         await using var command = connection.CreateCommand();
         var where = BuildQueryPredicate(
             command,
             libraryId,
             query,
-            cursor, generationAnchors: generationAnchors);
+            cursor, generationAnchors: generationAnchors, savedSearchAnchors: savedSearchAnchors);
         var orderBy = GetOrderBy(query.SortOrder);
 
         command.CommandText =
@@ -1401,7 +1429,23 @@ public sealed partial class LibraryRepository
         long libraryId,
         AssetQuery query,
         AssetQueryCursor? cursor,
-        IReadOnlyList<GenerationSearchTerm>? generationAnchors = null)
+        IReadOnlyList<GenerationSearchTerm>? generationAnchors = null,
+        bool separateSavedSearchOverrides = false,
+        IReadOnlyList<GenerationSearchTerm>? savedSearchAnchors = null,
+        bool forceSavedSearchCase = false)
+    {
+        var ordinary = BuildOrdinaryQueryPredicate(command, libraryId, query, cursor, generationAnchors);
+        if (query.SavedSearch is not { } scope) return ordinary;
+        return "(" + ordinary + ") AND (" + BuildSavedSearchMembershipPredicate(command, libraryId, scope,
+            separateSavedSearchOverrides, savedSearchAnchors, forceSavedSearchCase) + ")";
+    }
+
+    private static string BuildOrdinaryQueryPredicate(
+        SqliteCommand command,
+        long libraryId,
+        AssetQuery query,
+        AssetQueryCursor? cursor,
+        IReadOnlyList<GenerationSearchTerm>? generationAnchors)
     {
         var conditions = new List<string>
         {
@@ -1860,6 +1904,8 @@ public sealed partial class LibraryRepository
 
     private static void ValidateQuery(AssetQuery query)
     {
+        if (query.SavedSearch is { } scope && (scope.Summary.LibraryId <= 0 || scope.Summary.Id <= 0 || scope.Summary.Revision <= 0))
+            throw new ArgumentException("Invalid saved search scope.", nameof(query));
         if(query.GenerationCoverage is { } coverage&&!Enum.IsDefined(coverage))
             throw new ArgumentException("Invalid generation search coverage.",nameof(query));
         if(query.Generation is { } generation)ValidateGenerationSearchQuery(generation);
