@@ -1,0 +1,45 @@
+name: tag-dictionary-pinned-source-probe
+
+# Test-only pinned public CSV retrieval. No bundled data, no artifact
+# uploads, no product network behavior. Recheck rights before distribution.
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'src/Lumine.Library/TagDictionary*.cs'
+      - 'src/Lumine.Core/Tags/**'
+      - 'tests/Lumine.Library.Smoke/PinnedTagDictionarySmoke.cs'
+      - '.github/workflows/tag-dictionary-pinned-source.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pinned-source-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Fetch and verify exact pinned source (test only)
+        shell: pwsh
+        run: |
+          $csv = Join-Path $env:RUNNER_TEMP 'lumine-841-pinned.csv'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/PYU224/tagdb-updater/b846ac3f403e7d8d8bab220b6c129e79886b197e/dist/danbooru-ja.csv' -OutFile $csv
+          $actual = (git hash-object --no-filters -- $csv).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne '930e5fb59e7d3ecdd8255009bcda1cd7a3a1840c') { throw 'Pinned source Git blob mismatch' }
+      - name: Run actual product dictionary importer and lookup timings
+        shell: pwsh
+        run: |
+          $csv = Join-Path $env:RUNNER_TEMP 'lumine-841-pinned.csv'
+          dotnet run --project tests/Lumine.Library.Smoke/Lumine.Library.Smoke.csproj -c Release -- --dictionary-pinned-csv $csv
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned source probe failed' }
+      - name: Delete downloaded source
+        if: always()
+        shell: pwsh
+        run: |
+          $csv = Join-Path $env:RUNNER_TEMP 'lumine-841-pinned.csv'
+          if (Test-Path -LiteralPath $csv) { Remove-Item -LiteralPath $csv -Force }
