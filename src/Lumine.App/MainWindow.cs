@@ -4019,6 +4019,12 @@ public sealed class MainWindow : Window
         }
     }
 
+    internal Window? SavedSearchDialogForSmoke => _savedSearchDialog;
+    internal Task OpenSavedSearchManagerForSmokeAsync() => OpenSavedSearchManagerAsync();
+    internal Task EditSavedSearchOverridesForSmokeAsync() => _shell is { } shell
+        ? EditSavedSearchOverridesAsync(shell) : Task.CompletedTask;
+    internal Task RefreshActiveSavedSearchForSmokeAsync() => RefreshActiveSavedSearchAsync();
+
     private Task OpenSavedSearchManagerAsync()
     {
         var runtime = _runtime;

@@ -259,6 +259,135 @@ internal static class GenerationSearchUiSmoke
             await cancel.WaitAsync(TimeSpan.FromSeconds(10));
             await Names("flat.png", "pending.png");
 
+
+            // #835 mounted product acceptance: reuse actual parsed PNGs,
+            // actual MainWindow modal owner, shared Browse and Viewer.
+            // No direct repository mutation substitutes for a UI command
+            // except the explicitly simulated external revision conflict.
+            async Task<Window> WaitSmartDialog(string title)
+            {
+                var until=System.Diagnostics.Stopwatch.StartNew();
+                while(until.Elapsed<TimeSpan.FromSeconds(15))
+                {
+                    if(window.SavedSearchDialogForSmoke is {IsVisible:true} modal && modal.Title==title)
+                        return modal;
+                    await Task.Delay(20);
+                }
+                throw new InvalidOperationException("Smart folder dialog not shown: "+title);
+            }
+            async Task FinishSmart(Task operation)
+            {
+                await operation.WaitAsync(TimeSpan.FromSeconds(20));
+                Require(window.SavedSearchDialogForSmoke is null,"smart modal ownership released");
+            }
+            var createSmart=window.OpenSavedSearchManagerForSmokeAsync();
+            var manager=await WaitSmartDialog("スマートフォルダー");
+            Named<TextBox>(manager,"スマートフォルダー名").Text="Seed 7 fixture";
+            Click(FindButton(manager,"保存して開く"));
+            await FinishSmart(createSmart);
+            await Names("flat.png","pending.png");
+            long smartId=browse.State.SavedSearch?.Summary.Id??throw new InvalidOperationException("saved scope missing");
+            Require(runtime.CurrentQuery?.SavedSearch?.Summary.Id==smartId&&runtime.CurrentQuery.Generation is null,
+                "saved basis separate from transient query");
+            var savedDefinition=(await repository.GetSavedSearchAsync(runtime.Library.Id,smartId))!;
+            Require(savedDefinition.Query.Generation is not null&&savedDefinition.Summary.Name=="Seed 7 fixture",
+                "actual persisted typed condition");
+
+            var editSmart=window.OpenSavedSearchManagerForSmokeAsync();
+            manager=await WaitSmartDialog("スマートフォルダー");
+            Click(FindButton(manager,"保存条件を編集…"));
+            var smartEditor=await WaitSmartDialog("保存条件を編集");
+            smartEditor.Width=500;smartEditor.Height=400;
+            Dispatcher.UIThread.RunJobs();
+            Named<TextBox>(smartEditor,"検索語").Text="flat";
+            var confirmation=smartEditor.GetVisualDescendants().OfType<CheckBox>().Single(x=>
+                x.Content as string=="保存条件を変更する（手動例外は維持）");
+            confirmation.IsChecked=true;
+            var smartSave=FindButton(smartEditor,"保存条件を更新");
+            var smartPos=smartSave.TranslatePoint(new Point(0,0),smartEditor);
+            Require(smartPos is { } savePos && savePos.X>=0&&savePos.Y>=0&&
+                savePos.X+smartSave.Bounds.Width<=smartEditor.Bounds.Width+1&&
+                savePos.Y+smartSave.Bounds.Height<=smartEditor.Bounds.Height+1,"smart editor narrow save bounds");
+            Require(smartSave.Focus(),"smart editor keyboard save focus");
+            capture(smartEditor,"smart-folder-editor-narrow");
+            Click(smartSave);
+            await FinishSmart(editSmart);
+            await Names("flat.png");
+            Require((await repository.GetSavedSearchAsync(runtime.Library.Id,smartId))!.Query.SearchText=="flat",
+                "direct editor persisted literal");
+
+            var undoEdit=window.OpenSavedSearchManagerForSmokeAsync();
+            manager=await WaitSmartDialog("スマートフォルダー");
+            Click(FindButton(manager,"名前・条件変更を取り消す"));
+            await FinishSmart(undoEdit);
+            await Names("flat.png","pending.png");
+
+            // Cancel an actual direct edit: no revision change.
+            long beforeCancel=browse.State.SavedSearch!.Summary.Revision;
+            var cancelSmart=window.OpenSavedSearchManagerForSmokeAsync();
+            manager=await WaitSmartDialog("スマートフォルダー");
+            Click(FindButton(manager,"保存条件を編集…"));
+            smartEditor=await WaitSmartDialog("保存条件を編集");
+            Named<TextBox>(smartEditor,"検索語").Text="not saved";
+            Click(FindButton(smartEditor,"キャンセル"));
+            await FinishSmart(cancelSmart);
+            Require((await repository.GetSavedSearchAsync(runtime.Library.Id,smartId))!.Summary.Revision==beforeCancel,
+                "cancel editor no write");
+
+            int flatIndex=-1;
+            for(int i=0;i<runtime.AssetCount;i++)
+                if((await runtime.ViewerSession.GetAssetAsync(i)).RelativePath=="flat.png")flatIndex=i;
+            Require(flatIndex>=0,"flat selected for exclusion");
+            shell.SelectSavedSearchAssetForSmoke(flatIndex);
+            var manual=window.EditSavedSearchOverridesForSmokeAsync();
+            var overrideDialog=await WaitSmartDialog("スマートフォルダーの手動指定");
+            Click(FindButton(overrideDialog,"手動除外（条件に一致しても除外する）"));
+            var preview=await WaitSmartDialog("手動指定の確認");
+            Require(Named<ListBox>(preview,"画像ごとの現在の手動指定と変更後").Items.Count==1,
+                "one exact selected image preview");
+            capture(preview,"smart-folder-override-confirm");
+            Click(FindButton(preview,"手動指定を保存"));
+            await FinishSmart(manual);
+            await Names("pending.png");
+            var undoManual=window.OpenSavedSearchManagerForSmokeAsync();
+            manager=await WaitSmartDialog("スマートフォルダー");
+            Click(FindButton(manager,"手動指定を取り消す"));
+            await FinishSmart(undoManual);
+            await Names("flat.png","pending.png");
+
+            // External modification intentionally bypasses the UI to
+            // verify that stale scope cannot show another revision's data.
+            var active=browse.State.SavedSearch!;
+            Require((await repository.RenameSavedSearchAsync(runtime.Library.Id,smartId,active.Summary.Revision,
+                "externally renamed")).Status==SavedSearchWriteStatus.Applied,"external edit");
+            await browse.ApplyNoMatchRecoveryStateAsync(browse.State);
+            await Names();
+            Require(shell.NoMatchRecoveryLabelForSmoke=="スマートフォルダーを更新","stale scope recovery action");
+            await window.RefreshActiveSavedSearchForSmokeAsync();
+            await Names("flat.png","pending.png");
+            Require(browse.State.SavedSearch?.Summary.Name=="externally renamed","fresh revision displayed");
+
+            var removeSmart=window.OpenSavedSearchManagerForSmokeAsync();
+            manager=await WaitSmartDialog("スマートフォルダー");
+            manager.GetVisualDescendants().OfType<CheckBox>().Single(x=>
+                x.Content as string=="選択したフォルダーを削除する（元画像は残る）").IsChecked=true;
+            Click(FindButton(manager,"フォルダーを削除"));
+            await FinishSmart(removeSmart);
+            Require(browse.State.SavedSearch is null&&await repository.GetSavedSearchAsync(runtime.Library.Id,smartId) is null,
+                "delete closes active scope");
+            await Names(files.Keys.ToArray());
+            var restoreSmart=window.OpenSavedSearchManagerForSmokeAsync();
+            manager=await WaitSmartDialog("スマートフォルダー");
+            Click(FindButton(manager,"削除を取り消す"));
+            await FinishSmart(restoreSmart);
+            Require((await repository.GetSavedSearchAsync(runtime.Library.Id,smartId))?.Summary.Name=="externally renamed",
+                "restore exact definition");
+            Require(browse.State.SavedSearch is null,"restore unrelated does not navigate");
+
+            // Leave original #833 fixture in its previous state.
+            await Apply(seed7,"flat.png","pending.png");
+            Console.WriteLine("[smart-835-mounted] real PNG saved typed basis, direct editor/narrow focus/cancel, definition Undo, manual exclusion/preview/Undo, stale recovery, delete/restore passed");
+
             // Supersede an actual mounted transaction after Prepare but
             // before read; latest query must own the final visible Viewer.
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

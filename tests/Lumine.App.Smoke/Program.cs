@@ -16421,6 +16421,8 @@ try
                 "no-match-1440x900",
                 "generation-search-editor-narrow",
                 "generation-search-indexed-no-match",
+                "smart-folder-editor-narrow",
+                "smart-folder-override-confirm",
                 "error-1440x900",
                 "error-900x600-text225"
             };

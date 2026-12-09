@@ -2824,6 +2824,7 @@ internal sealed class CoreViewerShell : UserControl
     }
 
     internal int SavedSearchSelectionCount => _grid.SelectedAssetCount;
+    internal void SelectSavedSearchAssetForSmoke(long index) => _grid.SelectAsset(index);
 
     // Capture source revisions from the displayed session, not a later DB
     // lookup that could silently bind a replacement file at the same path.
