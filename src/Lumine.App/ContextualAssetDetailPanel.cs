@@ -126,6 +126,9 @@ internal sealed class ContextualAssetDetailPanel : UserControl
     private int _selectedTabIndex;
     private long _exifLoadedAssetId;
     private long _exifLoadingAssetId;
+    private long _exifLoadVersion;
+    internal Func<ViewerAsset, CancellationToken, Task<AssetExifMetadata>>?
+        InspectorExifLookupForSmoke { get; set; }
     private string _fullPath = string.Empty;
 
     public ContextualAssetDetailPanel(
@@ -1725,6 +1728,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         SetTechnicalFacts(asset);
         _exifLoadedAssetId = 0;
         _exifLoadingAssetId = 0;
+        _exifLoadVersion++;
         _exif.Text =
             _selectedTabIndex == 3
                 ? "EXIF情報を読み込んでいます…"
@@ -1782,7 +1786,8 @@ internal sealed class ContextualAssetDetailPanel : UserControl
                 asset.Id,
                 token);
 
-            if (_selectedTabIndex == 3)
+            token.ThrowIfCancellationRequested();
+            if (_assetId == asset.Id && _selectedTabIndex == 3)
             {
                 await LoadExifAsync(
                     asset,
@@ -1811,12 +1816,14 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         ViewerAsset asset,
         CancellationToken cancellationToken)
     {
-        if (_exifLoadedAssetId == asset.Id
+        if (cancellationToken.IsCancellationRequested || _assetId != asset.Id
+            || _exifLoadedAssetId == asset.Id
             || _exifLoadingAssetId == asset.Id)
         {
             return;
         }
 
+        var version = ++_exifLoadVersion;
         _exifLoadingAssetId = asset.Id;
         _exifRetry.IsVisible = false;
         _exif.Text =
@@ -1824,13 +1831,12 @@ internal sealed class ContextualAssetDetailPanel : UserControl
 
         try
         {
-            var metadata =
-                await _runtime.GetExifMetadataAsync(
-                    asset,
-                    cancellationToken);
+            var metadata = InspectorExifLookupForSmoke is { } lookup
+                ? await lookup(asset, cancellationToken)
+                : await _runtime.GetExifMetadataAsync(asset, cancellationToken);
 
             cancellationToken.ThrowIfCancellationRequested();
-            if (_assetId != asset.Id)
+            if (_assetId != asset.Id || version != _exifLoadVersion)
             {
                 return;
             }
@@ -1846,7 +1852,8 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         }
         catch (Exception exception)
         {
-            if (_assetId != asset.Id)
+            if (cancellationToken.IsCancellationRequested || _assetId != asset.Id
+                || version != _exifLoadVersion)
             {
                 return;
             }
@@ -1859,7 +1866,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         }
         finally
         {
-            if (_exifLoadingAssetId == asset.Id)
+            if (version == _exifLoadVersion && _exifLoadingAssetId == asset.Id)
             {
                 _exifLoadingAssetId = 0;
             }
@@ -2005,6 +2012,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         _exifRetry.IsVisible = false;
         _exifLoadedAssetId = 0;
         _exifLoadingAssetId = 0;
+        _exifLoadVersion++;
         _works.Text = "—";
         _groups.Text = "—";
         _relations.Text = "—";
@@ -2124,6 +2132,8 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         _loadCancellation?.Cancel();
         _loadCancellation?.Dispose();
         _loadCancellation = null;
+        _exifLoadVersion++;
+        _exifLoadingAssetId = 0;
         ReplacePreviewLease(null);
         KeyDown -= OnKeyDown;
         AttachedToVisualTree -= OnAttachedToVisualTree;
@@ -2334,6 +2344,8 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         long assetId,
         CancellationToken cancellationToken)
     {
+        if (cancellationToken.IsCancellationRequested || _assetId != assetId)
+            return;
         ShowCreativeMessage("制作情報を読み込み中…");
         _works.Text = "読み込み中…";
         _groups.Text = "読み込み中…";
@@ -2437,7 +2449,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         }
         catch (Exception exception)
         {
-            if (_assetId != assetId)
+            if (cancellationToken.IsCancellationRequested || _assetId != assetId)
             {
                 return;
             }
