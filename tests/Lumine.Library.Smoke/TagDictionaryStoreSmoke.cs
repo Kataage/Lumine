@@ -230,6 +230,94 @@ internal static class TagDictionaryStoreSmoke
             detail.JapaneseLabel == "見本", "alias presentation bounded without altering source count");
         Require((await cappedAliasesStore.LookupAsync("alias11", TagDictionaryMatch.Exact)).Hits.Single().CanonicalKey == "item",
             "undisplayed aliases remain searchable");
+
+        // Recreate the actual private v2 schema from 57f3048a, not a v3
+        // database with its version flag changed. A v3 upgrade must leave
+        // legacy bytes and search behavior intact until explicit replacement.
+        string legacyRoot = Path.Combine(parent, "legacy-841");
+        Directory.CreateDirectory(legacyRoot);
+        string legacyId = Guid.NewGuid().ToString("N");
+        string legacyPath = Path.Combine(legacyRoot, "snapshot-" + legacyId + ".db");
+        const string legacyCsv = "white shirt,0,10,blouse,白いシャツ\n";
+        string legacyHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(legacyCsv))).ToLowerInvariant();
+        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection(
+            new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {
+                DataSource = legacyPath,
+                Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadWriteCreate,
+                Pooling = false
+            }.ToString()))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                PRAGMA journal_mode=DELETE;
+                PRAGMA synchronous=FULL;
+                PRAGMA foreign_keys=ON;
+                PRAGMA user_version=2;
+                CREATE TABLE snapshot(id TEXT NOT NULL, source TEXT NOT NULL, revision TEXT NOT NULL,
+                    notice TEXT NOT NULL, sha TEXT NOT NULL, tags INTEGER NOT NULL,
+                    terms INTEGER NOT NULL, conflicts INTEGER NOT NULL);
+                CREATE TABLE tag(id INTEGER PRIMARY KEY, raw TEXT NOT NULL,
+                    key TEXT NOT NULL UNIQUE, category INTEGER NOT NULL, post_count INTEGER NOT NULL);
+                CREATE TABLE term(id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, key TEXT NOT NULL,
+                    tag_id INTEGER NOT NULL REFERENCES tag(id), raw TEXT NOT NULL,
+                    UNIQUE(kind,key,tag_id,raw));
+                CREATE VIRTUAL TABLE term_fts USING fts5(key,content='',
+                    tokenize='trigram case_sensitive 1',detail='none');
+                INSERT INTO snapshot VALUES($id,'test','legacy-v2','fixture only',$hash,1,3,0);
+                INSERT INTO tag VALUES(1,'white shirt','white_shirt',0,10);
+                INSERT INTO term VALUES(1,0,'white_shirt',1,'white shirt'),
+                    (2,1,'blouse',1,'blouse'),(3,2,'白いシャツ',1,'白いシャツ');
+                INSERT INTO term_fts(rowid,key) SELECT id,key FROM term;
+                """;
+            command.Parameters.AddWithValue("$id", legacyId);
+            command.Parameters.AddWithValue("$hash", legacyHash);
+            command.ExecuteNonQuery();
+        }
+        File.WriteAllText(Path.Combine(legacyRoot, "active.txt"), legacyId, new UTF8Encoding(false));
+        byte[] legacyBytes = File.ReadAllBytes(legacyPath);
+        var legacyStore = new TagDictionaryStore(legacyRoot);
+        var legacyState = await legacyStore.GetStateAsync();
+        Require(legacyState.Active is { FormatVersion: 2, DuplicateRowCount: 0, TagCount: 1, TermCount: 3 } &&
+            legacyState.Active.Id == legacyId && legacyState.Active.Sha256 == legacyHash &&
+            legacyState.Pending is null && legacyState.Previous is null, "legacy v2 snapshot state");
+        foreach (var (query, match) in new[]
+        {
+            ("white_shirt", TagDictionaryMatch.Exact), ("blouse", TagDictionaryMatch.Exact),
+            ("白い", TagDictionaryMatch.Prefix), ("シャツ", TagDictionaryMatch.Contains)
+        })
+        {
+            var oldResult = await legacyStore.LookupAsync(query, match);
+            var oldHit = oldResult.Hits.Single();
+            Require(oldResult.Snapshot?.FormatVersion == 2 && oldHit.CanonicalKey == "white_shirt" &&
+                oldHit.JapaneseLabel is null && oldHit.ReportedAliases is null &&
+                oldHit.ReportedAliasCount == 0, "legacy lookup without invented detail " + query);
+        }
+        File.WriteAllText(input, legacyCsv, new UTF8Encoding(false));
+        var upgrade = await legacyStore.PrepareNewCsvAsync(input, source with { Revision = "v3-upgrade" }, legacyState);
+        var reopenedLegacy = new TagDictionaryStore(legacyRoot);
+        var pendingUpgrade = await reopenedLegacy.GetStateAsync();
+        Require(pendingUpgrade.Active == legacyState.Active && pendingUpgrade.Pending == upgrade &&
+            upgrade.BaseId == legacyId && upgrade.Snapshot.FormatVersion == 3,
+            "legacy active and v3 preview survive restart");
+        Require(File.ReadAllBytes(legacyPath).SequenceEqual(legacyBytes), "preparation preserves legacy bytes");
+        var upgraded = await reopenedLegacy.ActivateAsync(upgrade);
+        var upgradedState = await new TagDictionaryStore(legacyRoot).GetStateAsync();
+        Require(upgradedState.Active == upgraded && upgradedState.Previous == legacyState.Active &&
+            upgradedState.Pending is null, "explicit v3 activation retains v2 rollback");
+        var newHit = (await reopenedLegacy.LookupAsync("white_shirt", TagDictionaryMatch.Exact)).Hits.Single();
+        Require(newHit.JapaneseLabel == "白いシャツ" && newHit.ReportedAliasCount == 1 &&
+            newHit.ReportedAliases!.SequenceEqual(new[] { "blouse" }), "upgraded details");
+        Require(await reopenedLegacy.RollbackReviewedAsync(upgradedState) == legacyState.Active,
+            "reviewed rollback to legacy");
+        var rolledBack = await new TagDictionaryStore(legacyRoot).LookupAsync("シャツ", TagDictionaryMatch.Contains);
+        Require(rolledBack.Snapshot == legacyState.Active && rolledBack.Hits.Single().CanonicalKey == "white_shirt" &&
+            File.ReadAllBytes(legacyPath).SequenceEqual(legacyBytes), "legacy rollback and byte preservation");
+        Require(await reopenedLegacy.RollbackAsync() == upgraded, "rollback swap back to v3");
+        Require(Directory.GetFiles(legacyRoot, "snapshot-*.db").Length == 2 &&
+            Directory.GetFiles(legacyRoot, "*.tmp").Length == 0, "bounded legacy upgrade snapshots");
+        Console.WriteLine("[tag-841-legacy-v2] PASS actual v2 schema, exact/prefix/contains, v3 preview/reopen/activate/rollback and byte preservation");
         Console.WriteLine("[tag-841-details] PASS English label/aliases, duplicate accounting and conflict rejection");
         Console.WriteLine("[tag-841-contains] PASS literal substring parity, quoted grams, short Unicode, supplementary scalars and cap");
         Console.WriteLine("[tag-841-preview] PASS persisted review, explicit activation/discard, stale/superseded, mid-import/activation cancellation and lease");
