@@ -43,6 +43,9 @@ internal static class TagDictionaryStoreSmoke
         var hit = await store.LookupAsync("white_shirt", TagDictionaryMatch.Exact);
         Require(hit.Hits.Count == 1 && hit.Hits[0].CanonicalName == "white shirt" &&
             hit.Hits[0].Kind == TagDictionaryTermKind.Canonical, "literal canonical");
+        Require(hit.Hits[0].JapaneseLabel == "白いシャツ" &&
+            hit.Hits[0].ReportedAliases!.SequenceEqual(new[] { "shirt white", "blouse" }) &&
+            hit.Hits[0].ReportedAliasCount == 2, "English exact lookup includes Japanese label and reported aliases");
         var alias = await store.LookupAsync("cap", TagDictionaryMatch.Exact);
         Require(alias.Hits.Count == 2 && alias.Hits.Any(x => x.Kind == TagDictionaryTermKind.Alias) &&
             alias.Hits.Select(x => x.CanonicalKey).Distinct().Count() == 2, "alias conflict not auto-resolved");
@@ -72,6 +75,18 @@ internal static class TagDictionaryStoreSmoke
             (await store.LookupAsync("not present", TagDictionaryMatch.Contains)).Hits.Count == 0,
             "short punctuation and no-hit");
         Require(File.ReadAllBytes(input).SequenceEqual(bytes), "source unchanged");
+        var duplicateStore = new TagDictionaryStore(Path.Combine(parent, "duplicates-841"));
+        string duplicateInput = Path.Combine(parent, "duplicate.csv");
+        File.WriteAllText(duplicateInput, csv + "white shirt,0,10,\"shirt white,blouse\",白いシャツ\r\n", new UTF8Encoding(false));
+        var duplicate = await duplicateStore.PrepareCsvAsync(duplicateInput, source);
+        Require(duplicate.Snapshot.TagCount == 5 && duplicate.Snapshot.TermCount == 14 &&
+            duplicate.Snapshot.DuplicateRowCount == 1, "identical decoded source record deduplicated and counted");
+        await duplicateStore.ActivateAsync(duplicate);
+        Require((await duplicateStore.GetStateAsync()).Active?.DuplicateRowCount == 1, "duplicate count persists");
+        File.WriteAllText(duplicateInput, csv + "white shirt,0,11,\"shirt white,blouse\",白いシャツ\r\n", new UTF8Encoding(false));
+        try { await duplicateStore.PrepareCsvAsync(duplicateInput, source); throw new Exception("Expected conflicting duplicate rejection."); }
+        catch (InvalidDataException) { }
+        Require((await duplicateStore.GetStateAsync()).Active?.Id == duplicate.Snapshot.Id, "conflict preserves active");
         // Malformed input, duplicate canonical key, invalid UTF8 and cancel:
         // never replace the previous active snapshot.
         foreach (byte[] bad in new[]
@@ -207,6 +222,15 @@ internal static class TagDictionaryStoreSmoke
         var dense = await store.LookupAsync("通", TagDictionaryMatch.Contains);
         Require(dense.Hits.Count == TagDictionaryStore.MaxHits && dense.Truncated,
             "short contains preserves cap/truncation");
+        var cappedAliasesStore = new TagDictionaryStore(Path.Combine(parent, "aliases-841"));
+        File.WriteAllText(input, "item,0,1,\"" + string.Join(",", Enumerable.Range(0, 12).Select(i => "alias" + i)) + "\",見本\n", new UTF8Encoding(false));
+        await cappedAliasesStore.ActivateAsync(await cappedAliasesStore.PrepareCsvAsync(input, source));
+        var detail = (await cappedAliasesStore.LookupAsync("item", TagDictionaryMatch.Exact)).Hits.Single();
+        Require(detail.ReportedAliasCount == 12 && detail.ReportedAliases?.Count == TagDictionaryStore.MaxDisplayedAliases &&
+            detail.JapaneseLabel == "見本", "alias presentation bounded without altering source count");
+        Require((await cappedAliasesStore.LookupAsync("alias11", TagDictionaryMatch.Exact)).Hits.Single().CanonicalKey == "item",
+            "undisplayed aliases remain searchable");
+        Console.WriteLine("[tag-841-details] PASS English label/aliases, duplicate accounting and conflict rejection");
         Console.WriteLine("[tag-841-contains] PASS literal substring parity, quoted grams, short Unicode, supplementary scalars and cap");
         Console.WriteLine("[tag-841-preview] PASS persisted review, explicit activation/discard, stale/superseded, mid-import/activation cancellation and lease");
         Console.WriteLine("[tag-841-store] PASS strict CSV, hash, reported aliases, literal exact/prefix, homonyms, failure/rollback/reopen and cap");

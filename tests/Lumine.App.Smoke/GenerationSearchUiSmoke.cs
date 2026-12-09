@@ -560,6 +560,14 @@ internal static class GenerationSearchUiSmoke
             Require(candidates.Items.Count == 2, "dictionary homonyms remain separate candidates");
             Require(Named<TextBox>(tagDialog, "付与タグ検索値").Text == "白いシャツ" &&
                 !FindButton(tagDialog, "選択した正式タグを条件に使用").IsEnabled, "lookup does not auto-resolve or change draft");
+            // English match must still show the unmatched Japanese label.
+            Named<TextBox>(tagDialog, "辞書検索語").Text = "white_shirt";
+            Click(FindButton(tagDialog, "辞書を検索"));
+            clock.Restart();
+            while (candidates.Items.Count != 1 && clock.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(20);
+            Require(candidates.Items.Count == 1 && candidates.Items[0]?.ToString()?.Contains("日本語: 白いシャツ", StringComparison.Ordinal) == true &&
+                candidates.Items[0]?.ToString()?.Contains("申告別名: shirt", StringComparison.Ordinal) == true,
+                "English lookup shows unmatched Japanese label and reported alias");
             candidates.SelectedIndex = Enumerable.Range(0, candidates.Items.Count).Single(i =>
                 candidates.Items[i]?.ToString()?.StartsWith("white_shirt /", StringComparison.Ordinal) == true);
             Click(FindButton(tagDialog, "選択した正式タグを条件に使用"));

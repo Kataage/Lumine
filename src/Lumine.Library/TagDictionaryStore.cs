@@ -12,14 +12,16 @@ public enum TagDictionaryMatch { Exact, Prefix, Contains }
 // Source/Revision/Notice are supplied by the importer, not verified claims.
 public sealed record TagDictionarySource(string Name, string Revision, string Notice);
 public sealed record TagDictionarySnapshot(string Id, TagDictionarySource Source,
-    string Sha256, int TagCount, int TermCount, int ReportedAliasConflictCount);
+    string Sha256, int TagCount, int TermCount, int ReportedAliasConflictCount,
+    int DuplicateRowCount = 0, int FormatVersion = 3);
 // A prepared snapshot is not the active dictionary. Activation is an
 // explicit compare-and-publish operation against the reviewed snapshot.
 public sealed record TagDictionaryPreview(TagDictionarySnapshot Snapshot, string? BaseId);
 public sealed record TagDictionaryState(TagDictionarySnapshot? Active, TagDictionarySnapshot? Previous,
     TagDictionaryPreview? Pending);
 public sealed record TagDictionaryHit(string CanonicalName, string CanonicalKey, int Category,
-    long PostCount, TagDictionaryTermKind Kind, string RawTerm);
+    long PostCount, TagDictionaryTermKind Kind, string RawTerm,
+    string? JapaneseLabel = null, IReadOnlyList<string>? ReportedAliases = null, int ReportedAliasCount = 0);
 public sealed record TagDictionaryLookup(TagDictionarySnapshot? Snapshot,
     IReadOnlyList<TagDictionaryHit> Hits, bool Truncated);
 
@@ -31,7 +33,8 @@ public sealed class TagDictionaryStore
 {
     public const long MaxInputBytes = 64L * 1024 * 1024;
     public const int MaxTags = 500000, MaxTerms = 2000000, MaxAliasesPerTag = 128, MaxHits = 64;
-    private const int SnapshotVersion = 2;
+    private const int SnapshotVersion = 3;
+    public const int MaxDisplayedAliases = 8;
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly string _root;
     private string Pointer => Path.Combine(_root, "active.txt");
@@ -204,7 +207,7 @@ public sealed class TagDictionaryStore
         bool published = false;
         try
         {
-            int tags = 0, terms = 0, conflicts;
+            int rows = 0, tags = 0, terms = 0, conflicts, duplicates = 0;
             using (var c = Open(path, SqliteOpenMode.ReadWriteCreate))
             {
                 using (var schema = c.CreateCommand())
@@ -213,12 +216,13 @@ public sealed class TagDictionaryStore
                         PRAGMA journal_mode=DELETE;
                         PRAGMA synchronous=FULL;
                         PRAGMA foreign_keys=ON;
-                        PRAGMA user_version=2;
+                        PRAGMA user_version=3;
                         CREATE TABLE snapshot(id TEXT NOT NULL, source TEXT NOT NULL, revision TEXT NOT NULL,
                             notice TEXT NOT NULL, sha TEXT NOT NULL, tags INTEGER NOT NULL,
-                            terms INTEGER NOT NULL, conflicts INTEGER NOT NULL);
+                            terms INTEGER NOT NULL, conflicts INTEGER NOT NULL, duplicates INTEGER NOT NULL);
                         CREATE TABLE tag(id INTEGER PRIMARY KEY, raw TEXT NOT NULL,
-                            key TEXT NOT NULL UNIQUE, category INTEGER NOT NULL, post_count INTEGER NOT NULL);
+                            key TEXT NOT NULL UNIQUE, category INTEGER NOT NULL, post_count INTEGER NOT NULL,
+                            source_numbers TEXT NOT NULL, aliases TEXT NOT NULL, label TEXT NOT NULL);
                         CREATE TABLE term(id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, key TEXT NOT NULL,
                             tag_id INTEGER NOT NULL REFERENCES tag(id), raw TEXT NOT NULL,
                             UNIQUE(kind,key,tag_id,raw));
@@ -230,10 +234,17 @@ public sealed class TagDictionaryStore
                 using var tx = c.BeginTransaction();
                 using var tag = c.CreateCommand();
                 tag.Transaction = tx;
-                tag.CommandText = "INSERT INTO tag VALUES($id,$raw,$key,$category,$count)";
-                foreach (string parameter in new[] { "$id", "$raw", "$key", "$category", "$count" })
+                tag.CommandText = "INSERT INTO tag VALUES($id,$raw,$key,$category,$count,$numbers,$aliases,$label) ON CONFLICT(key) DO NOTHING";
+                foreach (string parameter in new[] { "$id", "$raw", "$key", "$category", "$count", "$numbers", "$aliases", "$label" })
                     tag.Parameters.AddWithValue(parameter, 0);
                 tag.Prepare();
+                using var same = c.CreateCommand();
+                same.Transaction = tx;
+                // Compare all five decoded source fields, never merge conflicting evidence.
+                same.CommandText = "SELECT 1 FROM tag WHERE key=$key AND raw=$raw AND source_numbers=$numbers AND aliases=$aliases AND label=$label";
+                foreach (string parameter in new[] { "$key", "$raw", "$numbers", "$aliases", "$label" })
+                    same.Parameters.AddWithValue(parameter, "");
+                same.Prepare();
                 using var term = c.CreateCommand();
                 term.Transaction = tx;
                 term.CommandText = "INSERT INTO term(kind,key,tag_id,raw) VALUES($kind,$key,$id,$raw)";
@@ -252,17 +263,29 @@ public sealed class TagDictionaryStore
                 while (TagDictionaryCsv.ReadRow(reader, token) is { } fields)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (++tags > MaxTags) throw new InvalidDataException("Dictionary tag budget.");
+                    if (++rows > MaxTags) throw new InvalidDataException("Dictionary row budget.");
                     if (!int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out int category) ||
                         category is not (0 or 1 or 3 or 4 or 5) ||
                         !long.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out long count))
                         throw new InvalidDataException("Invalid category/count.");
-                    tag.Parameters["$id"].Value = tags;
+                    tag.Parameters["$id"].Value = tags + 1;
                     tag.Parameters["$raw"].Value = fields[0];
                     tag.Parameters["$key"].Value = Key(fields[0], TagDictionaryTermKind.Canonical);
                     tag.Parameters["$category"].Value = category;
                     tag.Parameters["$count"].Value = count;
-                    tag.ExecuteNonQuery(); // Duplicate canonical lookup key rejects entire import.
+                    tag.Parameters["$numbers"].Value = fields[1] + ":" + fields[2];
+                    tag.Parameters["$aliases"].Value = fields[3];
+                    tag.Parameters["$label"].Value = fields[4];
+                    if (tag.ExecuteNonQuery() == 0)
+                    {
+                        foreach (string parameter in new[] { "$key", "$raw", "$numbers", "$aliases", "$label" })
+                            same.Parameters[parameter].Value = tag.Parameters[parameter].Value;
+                        if (same.ExecuteScalar() is null)
+                            throw new InvalidDataException("Conflicting canonical dictionary record.");
+                        duplicates++;
+                        continue;
+                    }
+                    tags++;
                     AddTerm(fields[0], TagDictionaryTermKind.Canonical);
                     if (fields[3].Length != 0)
                     {
@@ -308,7 +331,7 @@ public sealed class TagDictionaryStore
                 token.ThrowIfCancellationRequested();
                 using var meta = c.CreateCommand();
                 meta.Transaction = tx;
-                meta.CommandText = "INSERT INTO snapshot VALUES($id,$source,$revision,$notice,$sha,$tags,$terms,$conflicts)";
+                meta.CommandText = "INSERT INTO snapshot VALUES($id,$source,$revision,$notice,$sha,$tags,$terms,$conflicts,$duplicates)";
                 meta.Parameters.AddWithValue("$id", id);
                 meta.Parameters.AddWithValue("$source", source.Name);
                 meta.Parameters.AddWithValue("$revision", source.Revision);
@@ -317,11 +340,12 @@ public sealed class TagDictionaryStore
                 meta.Parameters.AddWithValue("$tags", tags);
                 meta.Parameters.AddWithValue("$terms", terms);
                 meta.Parameters.AddWithValue("$conflicts", conflicts);
+                meta.Parameters.AddWithValue("$duplicates", duplicates);
                 meta.ExecuteNonQuery();
                 token.ThrowIfCancellationRequested();
                 tx.Commit();
             }
-            var snapshot = new TagDictionarySnapshot(id, source, sha, tags, terms, conflicts);
+            var snapshot = new TagDictionarySnapshot(id, source, sha, tags, terms, conflicts, duplicates, SnapshotVersion);
             // Build and commit a complete candidate, but never activate it
             // here. One durable pending slot allows review after restart.
             PublishPointer(PendingPointer, id, old.Current, token);
@@ -347,16 +371,21 @@ public sealed class TagDictionaryStore
     {
         using var cmd = c.CreateCommand();
         cmd.CommandText = "PRAGMA user_version";
-        if (Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) != SnapshotVersion)
+        int version = Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+        if (version is not (2 or SnapshotVersion))
             throw new InvalidDataException("Unsupported dictionary snapshot.");
-        cmd.CommandText = "SELECT id,source,revision,notice,sha,tags,terms,conflicts FROM snapshot LIMIT 2";
+        // v2 remains searchable/reviewable; details arrive on explicit reimport.
+        cmd.CommandText = version == 2 ?
+            "SELECT id,source,revision,notice,sha,tags,terms,conflicts,0 FROM snapshot LIMIT 2" :
+            "SELECT id,source,revision,notice,sha,tags,terms,conflicts,duplicates FROM snapshot LIMIT 2";
         using var r = cmd.ExecuteReader();
         if (!r.Read() || r.GetString(0) != id) throw new InvalidDataException("Invalid dictionary identity.");
         var snapshot = new TagDictionarySnapshot(id, new(r.GetString(1), r.GetString(2), r.GetString(3)),
-            r.GetString(4), r.GetInt32(5), r.GetInt32(6), r.GetInt32(7));
+            r.GetString(4), r.GetInt32(5), r.GetInt32(6), r.GetInt32(7), r.GetInt32(8), version);
         if (r.Read() || snapshot.TagCount is < 1 or > MaxTags ||
             snapshot.TermCount < snapshot.TagCount || snapshot.TermCount > MaxTerms ||
-            snapshot.ReportedAliasConflictCount < 0)
+            snapshot.ReportedAliasConflictCount < 0 || snapshot.DuplicateRowCount < 0 ||
+            snapshot.DuplicateRowCount > MaxTags - snapshot.TagCount)
             throw new InvalidDataException("Invalid dictionary metadata.");
         return snapshot;
     }
@@ -565,6 +594,33 @@ public sealed class TagDictionaryStore
                     token.ThrowIfCancellationRequested();
                     hits.Add(new(r.GetString(0), r.GetString(1), r.GetInt32(2), r.GetInt64(3),
                         (TagDictionaryTermKind)r.GetInt32(4), r.GetString(5)));
+                }
+            }
+            // Only enrich retained hits, once per canonical tag, using the
+            // unique key index. Do not load alias payloads during sorting.
+            if (snapshot.FormatVersion >= 3)
+            {
+                using var detail = c.CreateCommand();
+                detail.CommandText = "SELECT label,aliases FROM tag WHERE key=$key";
+                detail.Parameters.AddWithValue("$key", "");
+                detail.Prepare();
+                var cache = new Dictionary<string, (string? Label, IReadOnlyList<string> Aliases, int Count)>(StringComparer.Ordinal);
+                for (int i = 0; i < Math.Min(hits.Count, MaxHits); i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var hit = hits[i];
+                    if (!cache.TryGetValue(hit.CanonicalKey, out var info))
+                    {
+                        detail.Parameters["$key"].Value = hit.CanonicalKey;
+                        using var reader = detail.ExecuteReader();
+                        if (!reader.Read()) throw new InvalidDataException("Dictionary candidate disappeared.");
+                        string label = reader.GetString(0), rawAliases = reader.GetString(1);
+                        string[] aliases = rawAliases.Length == 0 ? [] : rawAliases.Split(',');
+                        info = (label.Length == 0 ? null : label,
+                            Array.AsReadOnly(aliases.Take(MaxDisplayedAliases).ToArray()), aliases.Length);
+                        cache.Add(hit.CanonicalKey, info);
+                    }
+                    hits[i] = hit with { JapaneseLabel = info.Label, ReportedAliases = info.Aliases, ReportedAliasCount = info.Count };
                 }
             }
         }

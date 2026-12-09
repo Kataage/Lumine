@@ -127,7 +127,14 @@ internal sealed class TagDictionaryLookupPanel : StackPanel
                 {
                     var first = g.First();
                     var terms = g.Select(h => $"{Kind(h.Kind)}: {h.RawTerm}").Distinct(StringComparer.Ordinal);
-                    string display = $"{first.CanonicalKey} / {Category(first.Category)} / {string.Join("、", terms)}";
+                    string japanese = first.JapaneseLabel ?? (snapshot.FormatVersion == 2 ?
+                        g.FirstOrDefault(h => h.Kind == TagDictionaryTermKind.JapaneseLabel)?.RawTerm ?? "旧形式（再取り込みで表示）" : "未収録");
+                    string aliases = first.ReportedAliases is { Count: > 0 } list ? string.Join("、", list) :
+                        snapshot.FormatVersion == 2 ? "旧形式（再取り込みで表示）" : "なし";
+                    if (first.ReportedAliases is { } shown && first.ReportedAliasCount > shown.Count)
+                        aliases += $"（ほか {first.ReportedAliasCount - shown.Count} 件）";
+                    string display = $"{first.CanonicalKey} / {Category(first.Category)} / 日本語: {japanese}" +
+                        $" / 申告別名: {aliases} / 投稿数: {first.PostCount:N0} / 一致: {string.Join("、", terms)}";
                     if (first.CanonicalKey.Length > 128) display += "（付与タグ検索の文字数上限を超過）";
                     return new Candidate(first.CanonicalKey, display);
                 }).ToArray();

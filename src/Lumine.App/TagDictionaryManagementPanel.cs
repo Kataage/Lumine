@@ -142,7 +142,8 @@ internal sealed class TagDictionaryManagementPanel : StackPanel
     private static string Describe(TagDictionarySnapshot? snapshot) => snapshot is null ? "なし" :
         $"{snapshot.Source.Name} / {snapshot.Source.Revision}\n" +
         $"申告された利用条件・注記: {snapshot.Source.Notice}\n" +
-        $"SHA-256: {snapshot.Sha256}\nタグ {snapshot.TagCount:N0} / 検索語 {snapshot.TermCount:N0} / 競合する別名キー {snapshot.ReportedAliasConflictCount:N0}";
+        $"SHA-256: {snapshot.Sha256}\nタグ {snapshot.TagCount:N0} / 検索語 {snapshot.TermCount:N0} / 競合する別名キー {snapshot.ReportedAliasConflictCount:N0}" +
+        $" / 同一重複行の除外 {snapshot.DuplicateRowCount:N0} / 形式 v{snapshot.FormatVersion}";
 
     private void ShowState(TagDictionaryState? state)
     {
