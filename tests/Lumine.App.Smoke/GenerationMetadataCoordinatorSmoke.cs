@@ -63,6 +63,58 @@ internal static class GenerationMetadataCoordinatorSmoke
                 reuse.Payload.Text.Contains("18446744073709551615", StringComparison.Ordinal),
                 "real PNG Forge parameters reuse retains decoded original text");
             Console.WriteLine("[reuse-839-real] guarded cache Forge parameters exact text passed");
+            var selectedAsset = (await repository.GetAssetAsync(library.Id, "recognized.png"))!;
+            var reuseRequest = new GenerationReuseRequest(library.Id, selectedAsset.Id,
+                selectedAsset.SourceRevision, selectedAsset.FileSize, selectedAsset.ModifiedAtUtc.UtcDateTime.Ticks,
+                selectedAsset.RelativePath, selectedAsset.SourceIdentity);
+            var reuseService = new GenerationReuseService(repository, service);
+            var prepared = await reuseService.ReadAsync(reuseRequest, GenerationReuseKind.ForgeParameters);
+            Require(prepared.Status == GenerationReuseActionStatus.Ready && prepared.Payload == reuse.Payload,
+                "explicit guarded read matches raw payload");
+            string output = Path.Combine(root, "再利用 パラメーター.txt");
+            var exported = await reuseService.ExportAsync(reuseRequest, prepared.Payload!, output);
+            Require(exported.Status == GenerationReuseActionStatus.Ready &&
+                File.ReadAllBytes(output).SequenceEqual(System.Text.Encoding.UTF8.GetBytes(prepared.Payload!.Text)),
+                "UTF8 exact text no BOM Japanese path");
+            File.WriteAllText(output, "keep existing");
+            Require((await reuseService.ExportAsync(reuseRequest, prepared.Payload!, output)).Status
+                == GenerationReuseActionStatus.DestinationExists && File.ReadAllText(output) == "keep existing",
+                "existing destination preserved");
+            Require((await reuseService.ExportAsync(reuseRequest, prepared.Payload!, Path.Combine(root, "wrong.json"))).Status
+                == GenerationReuseActionStatus.DestinationInvalid, "wrong extension rejected");
+            Require((await reuseService.ExportAsync(reuseRequest, prepared.Payload! with { Text = "tampered" },
+                Path.Combine(root, "tampered.txt"))).Status == GenerationReuseActionStatus.Stale &&
+                !File.Exists(Path.Combine(root, "tampered.txt")), "changed expected text rejected");
+            int copies = 0;
+            Require((await reuseService.CopyAsync(reuseRequest, prepared.Payload!, (p, t) =>
+            {
+                t.ThrowIfCancellationRequested();
+                Require(p == prepared.Payload, "copy preserves selected payload");
+                copies++;
+                return Task.FromResult(true);
+            })).Status == GenerationReuseActionStatus.Ready && copies == 1, "guarded copy callback");
+            Require((await reuseService.CopyAsync(reuseRequest with { AssetId = selectedAsset.Id + 1 },
+                prepared.Payload!, (_, _) => { copies++; return Task.FromResult(true); })).Status
+                == GenerationReuseActionStatus.Stale && copies == 1, "foreign selection does not copy");
+            Require((await reuseService.CopyAsync(reuseRequest, prepared.Payload!,
+                (_, _) => Task.FromResult(false))).Status == GenerationReuseActionStatus.Stale,
+                "UI rejected publication");
+            using (var cancelled = new CancellationTokenSource())
+            {
+                cancelled.Cancel();
+                try
+                {
+                    await reuseService.ExportAsync(reuseRequest, prepared.Payload!, Path.Combine(root, "cancelled.txt"), cancelled.Token);
+                    throw new InvalidOperationException("Cancelled export accepted");
+                }
+                catch (OperationCanceledException) { }
+            }
+            Require(!File.Exists(Path.Combine(root, "cancelled.txt")) &&
+                !Directory.EnumerateFiles(root, ".lumine-reuse-*.tmp").Any() &&
+                File.ReadAllBytes(Path.Combine(root, "recognized.png")).SequenceEqual(png),
+                "cancellation, no temporary remnants, unchanged original");
+            File.Delete(output);
+            Console.WriteLine("[reuse-839-publication] exact UTF8, no overwrite, stale/foreign, copy guard and cancellation passed");
             var refreshed = await service.RefreshAsync(library.Id, "recognized.png");
             Require(refreshed.Status == GenerationMetadataLoadStatus.Refreshed && refreshed.MetadataBytesRead > 0 &&
                 refreshed.Document?.Stages.Single().SeedDecimal == "18446744073709551615", "explicit refresh re-extracts");
@@ -83,6 +135,10 @@ internal static class GenerationMetadataCoordinatorSmoke
             string source = Path.Combine(root, "recognized.png");
             // Change the real file without refreshing the catalog. No stale cache may be returned.
             File.AppendAllText(source, "changed");
+            string staleOutput = Path.Combine(root, "stale.txt");
+            Require((await reuseService.ExportAsync(reuseRequest, prepared.Payload!, staleOutput)).Status
+                == GenerationReuseActionStatus.Stale && !File.Exists(staleOutput),
+                "physical source change after preview blocks publication");
             var changed = await service.LoadAsync(library.Id, "recognized.png");
             Require(changed.Status == GenerationMetadataLoadStatus.SourceChanged && changed.Document is null, "changed physical source invalidates cache");
             Require((await service.RefreshAsync(library.Id, "recognized.png")).Status == GenerationMetadataLoadStatus.SourceChanged, "refresh rejects changed physical source");
