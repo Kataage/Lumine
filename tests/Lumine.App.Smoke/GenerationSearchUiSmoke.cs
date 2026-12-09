@@ -4,6 +4,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
+using Avalonia.Headless;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -102,8 +103,21 @@ internal static class GenerationSearchUiSmoke
         Require(commands.Length > 0, "reuse evidence commands");
         var presenter = commands[0].GetVisualAncestors().OfType<ScrollContentPresenter>().FirstOrDefault()
             ?? throw new InvalidOperationException("Reuse scroll presenter missing.");
+        var scroll = presenter.GetVisualAncestors().OfType<ScrollViewer>().FirstOrDefault()
+            ?? throw new InvalidOperationException("Reuse scroll owner missing.");
         commands[^1].BringIntoView();
-        Dispatcher.UIThread.RunJobs();
+        // BringIntoView can schedule deferred layout, and status text may
+        // change the content extent after a command completes. Flush real
+        // layout/render, then explicitly align the whole command group.
+        void SettleLayout()
+        {
+            for (int pass = 0; pass < 3; pass++)
+            {
+                Dispatcher.UIThread.RunJobs();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            }
+        }
+        SettleLayout();
         bool Contained(Control command)
         {
             var point = command.TranslatePoint(new Point(0, 0), presenter);
@@ -114,12 +128,28 @@ internal static class GenerationSearchUiSmoke
                 pos.X + command.Bounds.Width <= presenter.Bounds.Width + 1 &&
                 pos.Y + command.Bounds.Height <= presenter.Bounds.Height + 1;
         }
-        // Some scroll presenters first align the trailing edge. If that
-        // clips the first command, align the leading edge and re-check all.
-        if (!Contained(commands[0]))
+        // Align the union, not one child. On the prior run the trailing
+        // handoff button remained 19 DIP below the 484 DIP viewport.
+        // Derive the target from actual geometry; never enlarge the
+        // window or relax containment to make evidence pass.
+        for (int attempt = 0; attempt < 3 && !commands.All(Contained); attempt++)
         {
-            commands[0].BringIntoView();
-            Dispatcher.UIThread.RunJobs();
+            var positions = commands.Select(command =>
+                command.TranslatePoint(new Point(0, 0), presenter)
+                ?? throw new InvalidOperationException("Reuse command detached.")).ToArray();
+            double top = positions.Min(pos => pos.Y);
+            double bottom = commands.Select((command, index) =>
+                positions[index].Y + command.Bounds.Height).Max();
+            double height = presenter.Bounds.Height;
+            Require(bottom - top <= height + 1,
+                $"reuse command group exceeds viewport: {name}, group={bottom-top}, viewport={height}");
+            double delta = bottom > height ? bottom - height + 2 :
+                top < 0 ? top - 2 : 0;
+            if (top - delta < -1) delta = top;
+            double maxOffset = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
+            scroll.Offset = new Vector(scroll.Offset.X,
+                Math.Clamp(scroll.Offset.Y + delta, 0, maxOffset));
+            SettleLayout();
         }
         foreach (var command in commands)
         {
