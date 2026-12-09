@@ -4829,12 +4829,20 @@ try
         shellImagePath,
         width: 1200,
         height: 900);
-    WriteBmp24(
-        Path.Combine(
-            shellLibraryRoot,
-            "viewer-shell-second.bmp"),
-        width: 640,
-        height: 480);
+    // Keep BMP coverage for the shell, but use a native PNG for the
+    // selected asset's EXIF success path. The libvips EXIF probe does
+    // not share the Viewer BMP fallback, and magickload is optional.
+    var shellExifImagePath =
+        Path.Combine(shellLibraryRoot, "viewer-shell-second.png");
+    using (var blank = NetVips.Image.Black(640, 480, bands: 3))
+    using (var values = blank.NewFromImage([12, 34, 56]))
+    using (var rgb = values.Copy(interpretation: Enums.Interpretation.Srgb))
+    {
+        rgb.Pngsave(shellExifImagePath);
+    }
+    var shellFixtureTime = DateTime.UtcNow.AddMinutes(-1);
+    File.SetLastWriteTimeUtc(shellImagePath, shellFixtureTime.AddSeconds(-10));
+    File.SetLastWriteTimeUtc(shellExifImagePath, shellFixtureTime);
 
     var shellOpenProgress =
         new List<CoreViewerOpenProgress>();
@@ -4950,6 +4958,9 @@ try
 
             var firstContextAsset =
                 await shellRuntime.ViewerSession.GetAssetAsync(0);
+            Require(
+                firstContextAsset.RelativePath == "viewer-shell-second.png",
+                "EXIF race fixture must be the explicitly newest native PNG.");
             await shellRuntime.LibraryService.SetUserMetadataAsync(
                 shellRuntime.Library.Id,
                 firstContextAsset.Id,
@@ -6014,6 +6025,8 @@ try
             var releaseNewExif = new TaskCompletionSource<bool>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
             var exifLookups = 0;
+            string? currentExifProviderFailure = null;
+            AssetExifMetadata? currentExifResult = null;
             shell.ContextDetail.InspectorExifLookupForSmoke = async (asset, token) =>
             {
                 var call = ++exifLookups;
@@ -6032,7 +6045,19 @@ try
                     await releaseNewExif.Task;
                 }
 
-                return await shellRuntime.GetExifMetadataAsync(asset, token);
+                try
+                {
+                    var result = await shellRuntime.GetExifMetadataAsync(asset, token);
+                    if (call == 2)
+                        currentExifResult = result;
+                    return result;
+                }
+                catch (Exception exception)
+                {
+                    if (call == 2)
+                        currentExifProviderFailure = exception.GetType().Name;
+                    throw;
+                }
             };
             Task? oldExifOpen = null;
             Task? newExifOpen = null;
@@ -6058,11 +6083,18 @@ try
                 releaseNewExif.TrySetResult(true);
                 await newExifOpen;
                 Require(
-                    !shell.ContextDetail.ExifRetryVisibleForSmoke
-                    && shell.ContextDetail.ExifTextForSmoke != "EXIF情報を読み込んでいます…"
+                    currentExifResult is { HasValues: false }
+                    && currentExifResult.AssetId == firstContextAsset.Id
+                    && !shell.ContextDetail.ExifRetryVisibleForSmoke
+                    && shell.ContextDetail.ExifTextForSmoke == "EXIF情報はありません。"
                     && shell.ContextDetail.AssetId == firstContextAsset.Id
                     && shell.ContextDetail.HasPreview,
-                    "Current real EXIF request did not complete after obsolete failure.");
+                    $"Current real PNG EXIF request did not complete after obsolete failure; "
+                    + $"providerFailure={currentExifProviderFailure ?? "none"}, "
+                    + $"result={(currentExifResult is null ? "missing" : "present")}, "
+                    + $"retry={shell.ContextDetail.ExifRetryVisibleForSmoke}, "
+                    + $"text={shell.ContextDetail.ExifTextForSmoke}, "
+                    + $"preview={shell.ContextDetail.HasPreview}, calls={exifLookups}.");
                 Console.WriteLine("[inspector-837-exif-ownership] obsolete same-asset failure ignored; no duplicate lookup; current real EXIF completed");
             }
             finally
