@@ -176,6 +176,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
     private bool CanRunGenerationIngestion()
     {
         if (Volatile.Read(ref _disposeStarted) != 0 || _queryGate.CurrentCount == 0 ||
+            _generationReuseGate.CurrentCount == 0 ||
             Environment.TickCount64 - Interlocked.Read(ref _generationLastInput) < 750)
             return false;
         var queue = _thumbnailPipeline.QueueSnapshot;
