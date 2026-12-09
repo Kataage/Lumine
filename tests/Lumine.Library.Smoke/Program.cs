@@ -146,7 +146,8 @@ static async Task CreateFutureSchemaDatabaseAsync(string path)
             (12, 'generation-metadata-storage-encoding', 12),
             (13, 'generation-search-compact-projection', 13),
             (14, 'library-saved-searches', 14),
-            (15, 'future-schema', 15);
+            (15, 'saved-search-catalog-identity', 15),
+            (16, 'future-schema', 16);
         """;
     await command.ExecuteNonQueryAsync();
 }
@@ -197,7 +198,7 @@ try
 {
     var database = new LibraryDatabase(databasePath);
     await database.InitializeAsync();
-    Require(LibraryDatabase.SupportedSchemaVersion == 14, "Unexpected Library schema version.");
+    Require(LibraryDatabase.SupportedSchemaVersion == 15, "Unexpected Library schema version.");
 
     await GenerationMetadataPersistenceSmoke.RunAsync(tempRoot);
     await GenerationMetadataDiscoverySmoke.RunAsync(tempRoot);
@@ -2881,7 +2882,7 @@ try
         await legacyConnection.OpenAsync();
         await using var migration = legacyConnection.CreateCommand();
         migration.CommandText = "SELECT MAX(version) FROM schema_migrations;";
-        Require(Convert.ToInt32(await migration.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 14, "v1 database did not migrate to v14.");
+        Require(Convert.ToInt32(await migration.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 15, "v1 database did not migrate to v15.");
 
         await using var asset = legacyConnection.CreateCommand();
         asset.CommandText = "SELECT id, source_revision, width, height, observed_generation FROM assets WHERE relative_path = 'legacy.jpg';";
@@ -2977,6 +2978,7 @@ try
             v8Connection.CreateCommand();
         downgrade.CommandText =
             """
+            DROP TABLE saved_search_catalog_identity;
             DROP TABLE saved_search_override;
             DROP TABLE saved_search;
             DROP TABLE generation_search_value;

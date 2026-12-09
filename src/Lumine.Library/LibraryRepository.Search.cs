@@ -501,6 +501,9 @@ public sealed partial class LibraryRepository
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
         ArgumentNullException.ThrowIfNull(query);
         ValidateQuery(query);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (query.SavedSearch is { } catalogScope && !IsSavedSearchScopeFromDatabase(catalogScope))
+            return 0;
 
         await using var connection = await _database.OpenConnectionAsync(
             cancellationToken).ConfigureAwait(false);
@@ -563,6 +566,9 @@ public sealed partial class LibraryRepository
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
         ArgumentNullException.ThrowIfNull(query);
         ValidateQuery(query);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (query.SavedSearch is { } catalogScope && !IsSavedSearchScopeFromDatabase(catalogScope))
+            return Array.Empty<long>();
 
         await using var connection =
             await _database.OpenConnectionAsync(
@@ -642,6 +648,9 @@ public sealed partial class LibraryRepository
         ArgumentNullException.ThrowIfNull(query);
         ArgumentNullException.ThrowIfNull(assetIds);
         ValidateQuery(query);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (query.SavedSearch is { } catalogScope && !IsSavedSearchScopeFromDatabase(catalogScope))
+            return new Dictionary<long,long>();
 
         var trackedIds =
             assetIds
@@ -862,6 +871,9 @@ public sealed partial class LibraryRepository
         }
 
         ValidateQuery(query);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (query.SavedSearch is { } catalogScope && !IsSavedSearchScopeFromDatabase(catalogScope))
+            return new AssetQueryPage(Array.Empty<AssetInfo>(),null);
 
         if (cursor is not null
             && cursor.SortOrder != query.SortOrder)

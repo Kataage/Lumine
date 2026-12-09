@@ -37,8 +37,12 @@ public sealed partial class LibraryRepository
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(undo);
-        return SetSavedSearchOverridesAsync(undo.LibraryId, undo.SavedSearchId, undo.Revision,
-            undo.Previous, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if(!string.Equals(_database.DatabasePath,undo.DatabasePath,StringComparison.Ordinal))
+            return Task.FromResult(new SavedSearchOverrideResult(SavedSearchWriteStatus.Conflict));
+        ValidateSavedSearchIdentity(undo.LibraryId,undo.SavedSearchId,undo.Revision);
+        return ApplySavedSearchOverridesAsync(undo.LibraryId,undo.SavedSearchId,undo.Revision,
+            undo.Previous.ToArray(),cancellationToken,undo.CatalogIdentity);
     }
 
     // Read a bounded set of current states for selected assets. Missing or
@@ -112,10 +116,14 @@ public sealed partial class LibraryRepository
     }
 
     private async Task<SavedSearchOverrideResult> ApplySavedSearchOverridesAsync(long libraryId, long id,
-        long expectedRevision, SavedSearchOverrideChange[] changes, CancellationToken token)
+        long expectedRevision, SavedSearchOverrideChange[] changes, CancellationToken token,
+        string? expectedCatalogIdentity=null)
     {
         await using var connection = await _database.OpenConnectionAsync(token).ConfigureAwait(false);
         using var transaction = connection.BeginTransaction();
+        string catalogIdentity=await ReadSavedSearchCatalogIdentityAsync(connection,transaction,token).ConfigureAwait(false);
+        if(expectedCatalogIdentity is not null&&!string.Equals(expectedCatalogIdentity,catalogIdentity,StringComparison.Ordinal))
+            return new(SavedSearchWriteStatus.Conflict);
         if (await SavedSearchRevisionAsync(connection, transaction, libraryId, id, false, token)
             .ConfigureAwait(false) != expectedRevision)
             return new(SavedSearchWriteStatus.Conflict);
@@ -204,7 +212,7 @@ public sealed partial class LibraryRepository
         // Allocate the immutable receipt before committing; the caller owns
         // at most one bounded undo token for its last successful action.
         long revision = expectedRevision + 1;
-        var receipt = new SavedSearchOverrideUndo(libraryId, id, revision, previous.AsReadOnly());
+        var receipt = new SavedSearchOverrideUndo(_database.DatabasePath,catalogIdentity,libraryId, id, revision, previous.AsReadOnly());
         token.ThrowIfCancellationRequested();
         transaction.Commit();
         return new(SavedSearchWriteStatus.Applied, revision, receipt);

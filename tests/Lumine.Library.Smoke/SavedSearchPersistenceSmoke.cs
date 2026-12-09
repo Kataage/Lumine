@@ -43,9 +43,10 @@ internal static class SavedSearchPersistenceSmoke
         // Recreate actual v13 shape and inject late DDL conflict. Existing
         // source/user data and migration history must be unchanged on failure.
         await Execute(db, """
+            DROP TABLE saved_search_catalog_identity;
             DROP TABLE saved_search_override;
             DROP TABLE saved_search;
-            DELETE FROM schema_migrations WHERE version=14;
+            DELETE FROM schema_migrations WHERE version>=14;
             CREATE TABLE saved_search_override(conflict INTEGER);
             """);
         try { await db.InitializeAsync(); throw new InvalidOperationException("expected migration failure"); }
@@ -54,7 +55,7 @@ internal static class SavedSearchPersistenceSmoke
         Require(await Scalar(db, "SELECT count(*) FROM sqlite_master WHERE name='saved_search'") == "0", "rollback DDL");
         await Execute(db, "DROP TABLE saved_search_override;");
         await db.InitializeAsync(); await db.InitializeAsync();
-        Require(await Scalar(db, "SELECT max(version) FROM schema_migrations") == "14", "v14 migration");
+        Require(await Scalar(db, "SELECT max(version) FROM schema_migrations") == "15", "v14-v15 migration");
         Require(await Scalar(db, "SELECT count(*) FROM saved_search") == "0" &&
             await Scalar(db, "SELECT count(*) FROM saved_search_override") == "0", "no backfill");
         Require(await repo.GetUserMetadataAsync(library.Id, asset.Id) is {Rating:4, Favorite:true, Notes:"keep"}, "user data preserved");
@@ -146,6 +147,7 @@ internal static class SavedSearchPersistenceSmoke
             await Scalar(db,"SELECT count(*) FROM saved_search") == "1", "library cascade isolation");
         Require(await Scalar(db,"SELECT count(*) FROM pragma_foreign_key_check") == "0", "foreign key check");
         await VerifyDefinitionUndoAsync(root,query);
+        await SavedSearchCatalogIdentitySmoke.RunAsync(root);
         Console.WriteLine("[smart-835-persistence] v13-v14 rollback/reopen, immutable CRUD, conflicts, corruption, bounded delete Undo, cancellation and scoped cascade passed"); 
     }
 

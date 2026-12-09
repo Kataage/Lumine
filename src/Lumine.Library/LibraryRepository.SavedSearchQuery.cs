@@ -34,6 +34,7 @@ public sealed partial class LibraryRepository
 
         command.Parameters.AddWithValue("$saved_scope_id", scope.Summary.Id);
         command.Parameters.AddWithValue("$saved_scope_revision", scope.Summary.Revision);
+        command.Parameters.AddWithValue("$saved_scope_catalog",scope.CatalogIdentity);
         string candidates = "";
         if (savedSearchAnchors is { Count: > 0 })
         {
@@ -60,7 +61,8 @@ public sealed partial class LibraryRepository
             return candidates + """
                 EXISTS(SELECT 1 FROM saved_search ss
                     WHERE ss.id=$saved_scope_id AND ss.library_id=$library_id
-                      AND ss.revision=$saved_scope_revision AND ss.deleted=0)
+                      AND ss.revision=$saved_scope_revision AND ss.deleted=0
+                      AND EXISTS(SELECT 1 FROM saved_search_catalog_identity WHERE singleton=1 AND identity=$saved_scope_catalog))
                 AND NOT EXISTS(SELECT 1 FROM saved_search_override o
                     WHERE o.saved_search_id=$saved_scope_id AND o.asset_id=a.id
                       AND o.source_revision=a.source_revision AND o.disposition=2)
@@ -76,7 +78,8 @@ public sealed partial class LibraryRepository
         return candidates + """
             EXISTS(SELECT 1 FROM saved_search ss
                 WHERE ss.id=$saved_scope_id AND ss.library_id=$library_id
-                  AND ss.revision=$saved_scope_revision AND ss.deleted=0)
+                  AND ss.revision=$saved_scope_revision AND ss.deleted=0
+                      AND EXISTS(SELECT 1 FROM saved_search_catalog_identity WHERE singleton=1 AND identity=$saved_scope_catalog))
             AND CASE COALESCE((
                 SELECT o.disposition FROM saved_search_override o
                 WHERE o.saved_search_id=$saved_scope_id AND o.asset_id=a.id

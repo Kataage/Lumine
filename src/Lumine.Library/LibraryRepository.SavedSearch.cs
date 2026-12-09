@@ -108,6 +108,33 @@ public sealed partial class LibraryRepository
     public async Task<SavedSearchDefinition?> GetSavedSearchAsync(long libraryId, long id,
         CancellationToken cancellationToken = default)
     {
+        var scope=await OpenSavedSearchScopeAsync(libraryId,id,cancellationToken).ConfigureAwait(false);
+        return scope is null?null:new SavedSearchDefinition(scope.Summary,scope.Query);
+    }
+
+    private static async Task<string> ReadSavedSearchCatalogIdentityAsync(SqliteConnection connection,
+        SqliteTransaction? transaction,CancellationToken token)
+    {
+        await using var command=connection.CreateCommand();
+        command.Transaction=transaction;
+        command.CommandText="SELECT identity FROM saved_search_catalog_identity WHERE singleton=1;";
+        return ValidateSavedSearchCatalogIdentity(await command.ExecuteScalarAsync(token).ConfigureAwait(false));
+    }
+
+    private static string ValidateSavedSearchCatalogIdentity(object? value)
+    {
+        if(value is not string identity||identity.Length!=32||
+            identity.Any(c=>c is not (>= '0' and <= '9' or >= 'A' and <= 'F')))
+            throw new InvalidDataException("Missing or invalid saved search catalog identity.");
+        return identity;
+    }
+
+    private bool IsSavedSearchScopeFromDatabase(SavedSearchScope scope) =>
+        string.Equals(scope.DatabasePath,_database.DatabasePath,StringComparison.Ordinal);
+
+    public async Task<SavedSearchScope?> OpenSavedSearchScopeAsync(long libraryId, long id,
+        CancellationToken cancellationToken = default)
+    {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id);
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -115,7 +142,8 @@ public sealed partial class LibraryRepository
         command.CommandText = """
             SELECT id,library_id,name,revision,created_at_utc_ticks,updated_at_utc_ticks,
                 CASE WHEN typeof(query_payload)='blob' AND length(query_payload) BETWEEN 4 AND 262144
-                    THEN query_payload END
+                    THEN query_payload END,
+                (SELECT identity FROM saved_search_catalog_identity WHERE singleton=1)
             FROM saved_search WHERE library_id=$library AND id=$id AND deleted=0;
             """;
         command.Parameters.AddWithValue("$library", libraryId);
@@ -125,7 +153,9 @@ public sealed partial class LibraryRepository
         if (reader.IsDBNull(6)) throw new InvalidDataException("Invalid saved search payload size or type.");
         var summary = ReadSavedSearchSummary(reader);
         var query = SavedSearchCodec.Decode((byte[])reader.GetValue(6));
-        return new SavedSearchDefinition(summary, query);
+        // Definition and catalog identity come from the same statement.
+        return new SavedSearchScope(new SavedSearchDefinition(summary,query),_database.DatabasePath,
+            ValidateSavedSearchCatalogIdentity(reader.GetValue(7)));
     }
 
     // Cheap diagnostic for an empty scoped result. This is a separate
@@ -134,23 +164,19 @@ public sealed partial class LibraryRepository
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        if (scope.Summary.LibraryId != libraryId) return false;
+        cancellationToken.ThrowIfCancellationRequested();
+        if (scope.Summary.LibraryId != libraryId || !IsSavedSearchScopeFromDatabase(scope)) return false;
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT EXISTS(SELECT 1 FROM saved_search
-                WHERE library_id=$library AND id=$id AND revision=$expected AND deleted=0);
+                WHERE library_id=$library AND id=$id AND revision=$expected AND deleted=0
+                  AND EXISTS(SELECT 1 FROM saved_search_catalog_identity WHERE singleton=1 AND identity=$catalog));
             """;
         BindSavedSearchIdentity(command, libraryId, scope.Summary.Id, scope.Summary.Revision);
+        command.Parameters.AddWithValue("$catalog",scope.CatalogIdentity);
         return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
             CultureInfo.InvariantCulture) != 0;
-    }
-
-    public async Task<SavedSearchScope?> OpenSavedSearchScopeAsync(long libraryId, long id,
-        CancellationToken cancellationToken = default)
-    {
-        var definition = await GetSavedSearchAsync(libraryId, id, cancellationToken).ConfigureAwait(false);
-        return definition is null ? null : new SavedSearchScope(definition);
     }
 
     private static async Task<long> SavedSearchScalarAsync(SqliteConnection connection,
@@ -257,6 +283,7 @@ public sealed partial class LibraryRepository
         SqliteConnection connection,SqliteTransaction transaction,long libraryId,long id,
         long expectedRevision,bool readPayload,CancellationToken token)
     {
+        string catalogIdentity=await ReadSavedSearchCatalogIdentityAsync(connection,transaction,token).ConfigureAwait(false);
         await using var command=connection.CreateCommand();
         command.Transaction=transaction;
         command.CommandText=readPayload
@@ -277,7 +304,9 @@ public sealed partial class LibraryRepository
         // Capture raw bytes even for a structurally bounded unknown version:
         // explicit repair can be undone without silently decoding a different
         // definition. Reopening an unknown version still fails closed.
-        return new SavedSearchDefinitionUndo(_database.DatabasePath,libraryId,id,expectedRevision+1,
+        // The writer transaction fixes the catalog identity along with
+        // the prior bytes. Read it before opening the row reader.
+        return new SavedSearchDefinitionUndo(_database.DatabasePath,catalogIdentity,libraryId,id,expectedRevision+1,
             reader.GetString(0),reader.GetString(1),readPayload?(byte[])reader.GetValue(2):null);
     }
 
@@ -295,6 +324,9 @@ public sealed partial class LibraryRepository
         ValidateSavedSearchIdentity(libraryId,id,revision);
         await using var connection=await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         using var transaction=connection.BeginTransaction();
+        if(!string.Equals(await ReadSavedSearchCatalogIdentityAsync(connection,transaction,cancellationToken).ConfigureAwait(false),
+            undo.CatalogIdentity,StringComparison.Ordinal))
+            return new(SavedSearchWriteStatus.Conflict);
         if(await SavedSearchRevisionAsync(connection,transaction,libraryId,id,false,cancellationToken)
             .ConfigureAwait(false)!=revision)
             return new(SavedSearchWriteStatus.Conflict);

@@ -713,6 +713,20 @@ public sealed class LibraryDatabase
                       AND a.id=NEW.asset_id AND a.source_revision=NEW.source_revision
                 )
                 BEGIN SELECT RAISE(ABORT, 'invalid saved search override scope or revision'); END;
+            """),
+        new(
+            15,
+            "saved-search-catalog-identity",
+            """
+            -- One random identity for this catalog, including v14 upgrades.
+            -- No per-image backfill. A new catalog at the same path must
+            -- never inherit an old in-memory scope or Undo capability.
+            CREATE TABLE saved_search_catalog_identity (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                identity TEXT NOT NULL CHECK(length(identity)=32 AND identity NOT GLOB '*[^0-9A-F]*')
+            );
+            INSERT INTO saved_search_catalog_identity(singleton,identity)
+            VALUES(1,hex(randomblob(16)));
             """)
     ];
 

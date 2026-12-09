@@ -28,10 +28,11 @@ public sealed record SavedSearchWriteResult(SavedSearchWriteStatus Status, long?
 // It is not a public draft and cannot be synthesized by a product caller.
 public sealed class SavedSearchDefinitionUndo
 {
-    internal SavedSearchDefinitionUndo(string databasePath,long libraryId,long id,long revision,
+    internal SavedSearchDefinitionUndo(string databasePath,string catalogIdentity,long libraryId,long id,long revision,
         string previousName,string previousKey,byte[]? previousPayload)
     {
         DatabasePath=databasePath;
+        CatalogIdentity=catalogIdentity;
         LibraryId=libraryId;
         SavedSearchId=id;
         Revision=revision;
@@ -45,6 +46,7 @@ public sealed class SavedSearchDefinitionUndo
     public long Revision { get; }
     public string PreviousName { get; }
     internal string DatabasePath { get; }
+    internal string CatalogIdentity { get; }
     internal string PreviousKey { get; }
     internal byte[]? PreviousPayload { get; }
 }
@@ -65,9 +67,11 @@ public sealed record SavedSearchOverrideState(long AssetId, long SourceRevision,
 
 public sealed class SavedSearchOverrideUndo
 {
-    internal SavedSearchOverrideUndo(long libraryId, long savedSearchId, long revision,
+    internal SavedSearchOverrideUndo(string databasePath,string catalogIdentity,long libraryId, long savedSearchId, long revision,
         IReadOnlyList<SavedSearchOverrideChange> previous)
     {
+        DatabasePath=databasePath;
+        CatalogIdentity=catalogIdentity;
         LibraryId = libraryId;
         SavedSearchId = savedSearchId;
         Revision = revision;
@@ -77,6 +81,8 @@ public sealed class SavedSearchOverrideUndo
     public long LibraryId { get; }
     public long SavedSearchId { get; }
     public long Revision { get; }
+    internal string DatabasePath { get; }
+    internal string CatalogIdentity { get; }
     internal IReadOnlyList<SavedSearchOverrideChange> Previous { get; }
 }
 
@@ -87,12 +93,16 @@ public sealed record SavedSearchOverrideResult(SavedSearchWriteStatus Status,
 // that the definition still has this exact library/id/revision.
 public sealed class SavedSearchScope
 {
-    internal SavedSearchScope(SavedSearchDefinition definition)
+    internal SavedSearchScope(SavedSearchDefinition definition,string databasePath,string catalogIdentity)
     {
+        DatabasePath=databasePath;
+        CatalogIdentity=catalogIdentity;
         Summary = definition.Summary;
         Query = LibraryRepository.SnapshotSavedSearchQuery(definition.Query);
     }
 
     public SavedSearchSummary Summary { get; }
     public AssetQuery Query { get; }
+    internal string DatabasePath { get; }
+    internal string CatalogIdentity { get; }
 }
