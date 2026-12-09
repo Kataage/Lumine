@@ -384,6 +384,23 @@ internal static class GenerationSearchUiSmoke
                 "restore exact definition");
             Require(browse.State.SavedSearch is null,"restore unrelated does not navigate");
 
+            // Persist an explicit inclusion of a real PNG with no metadata.
+            // This must survive both a runtime switch and a fresh window.
+            int missingIndex=-1;
+            for(int i=0;i<runtime.AssetCount;i++)
+                if((await runtime.ViewerSession.GetAssetAsync(i)).RelativePath=="missing.png")missingIndex=i;
+            Require(missingIndex>=0,"missing image selection");
+            shell.SelectSavedSearchAssetForSmoke(missingIndex);
+            var includeSmart=window.EditSavedSearchOverridesForSmokeAsync();
+            overrideDialog=await WaitSmartDialog("スマートフォルダーの手動指定");
+            Named<ListBox>(overrideDialog,"手動指定の対象スマートフォルダー").SelectedIndex=0;
+            Click(FindButton(overrideDialog,"手動追加（条件に一致しなくても含める）"));
+            preview=await WaitSmartDialog("手動指定の確認");
+            Click(FindButton(preview,"手動指定を保存"));
+            await FinishSmart(includeSmart);
+            await Names(files.Keys.ToArray());
+            Require(browse.State.SavedSearch is null,"manual inclusion in another scope does not navigate");
+            long persistedRevision=(await repository.GetSavedSearchAsync(runtime.Library.Id,smartId))!.Summary.Revision;
             // Leave original #833 fixture in its previous state.
             await Apply(seed7,"flat.png","pending.png");
             Console.WriteLine("[smart-835-mounted] real PNG saved typed basis, direct editor/narrow focus/cancel, definition Undo, manual exclusion/preview/Undo, stale recovery, delete/restore passed");
@@ -455,6 +472,7 @@ internal static class GenerationSearchUiSmoke
             await closingQuery.WaitAsync(TimeSpan.FromSeconds(10));
             await closed.Task.WaitAsync(TimeSpan.FromSeconds(20));
             Console.WriteLine("[metadata-833-mounted] PNG reader/projection -> actual dialog/Browse/Viewer; exact membership, AND/OR/NOT, scope, pending/Missing, refresh, ordinary filter, clear/cancel, narrow footer, supersede, switch and close passed");
+            await VerifySmartRestartAsync(paths,libraryRoot,otherRoot,smartId,persistedRevision,files);
         }
         finally
         {
@@ -464,6 +482,180 @@ internal static class GenerationSearchUiSmoke
             if (window.IsVisible) window.Close();
             try { await closed.Task.WaitAsync(TimeSpan.FromSeconds(20)); }
             finally { Environment.SetEnvironmentVariable("LUMINE_GENERATION_INGESTION", previousSetting); }
+        }
+    }
+
+    // A genuinely new MainWindow and CoreViewerRuntime using the same on-disk
+    // catalog after the first window has closed and joined its work.
+    // The test host remains the same process, not a process-relaunch claim.
+    private static async Task VerifySmartRestartAsync(AppDataPaths paths,string libraryRoot,string otherRoot,
+        long smartId,long revision,IReadOnlyDictionary<string,byte[]> files)
+    {
+        LibraryDatabase.ClearPools();
+        var window=new MainWindow(paths,CoreResourcePolicy.Default){Width=1024,Height=720};
+        var closed=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        window.Closed+=(_,_)=>closed.TrySetResult();
+        var repository=new LibraryRepository(new LibraryDatabase(paths.DatabasePath));
+        async Task<Window> WaitDialog(string title)
+        {
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            while(clock.Elapsed<TimeSpan.FromSeconds(15))
+            {
+                if(window.SavedSearchDialogForSmoke is {IsVisible:true} modal&&modal.Title==title)
+                    return modal;
+                await Task.Delay(20);
+            }
+            throw new InvalidOperationException("Smart lifecycle dialog not shown: "+title);
+        }
+        async Task Finish(Task task)
+        {
+            await task.WaitAsync(TimeSpan.FromSeconds(20));
+            Require(window.SavedSearchDialogForSmoke is null,"lifecycle modal released");
+        }
+        async Task Names(params string[] expected)
+        {
+            var runtime=window.CurrentRuntime??throw new InvalidOperationException("restart runtime missing");
+            Require(runtime.AssetCount==expected.Length,"restart exact count");
+            var names=new List<string>();
+            for(int i=0;i<runtime.AssetCount;i++)
+                names.Add((await runtime.ViewerSession.GetAssetAsync(i)).RelativePath);
+            Require(names.Order(StringComparer.Ordinal).SequenceEqual(expected.Order(StringComparer.Ordinal)),
+                "restart exact Viewer membership");
+        }
+        Button SidebarButton(string label)
+        {
+            var nav=window.NavigationContentForSmoke??throw new InvalidOperationException("folder navigation missing");
+            return nav.GetVisualDescendants().OfType<Button>().Single(x=>x.Content as string==label);
+        }
+        try
+        {
+            window.Show();
+            await window.OpenLibraryAsync(libraryRoot).WaitAsync(TimeSpan.FromSeconds(30));
+            long libraryId=window.CurrentRuntime!.Library.Id;
+            await Names(files.Keys.ToArray());
+            Require(window.BrowseControlsForSmoke!.State.SavedSearch is null,"no automatic restore of transient scope");
+
+            // Lazy sidebar: no list before explicit request; use actual
+            // controls and real Click events, selection alone is inert.
+            window.NavigateForSmoke("フォルダー");
+            Dispatcher.UIThread.RunJobs();
+            var load=SidebarButton("保存済み一覧を表示");
+            Click(load);
+            await Finish(window.SavedSearchOperationForSmoke);
+            Dispatcher.UIThread.RunJobs();
+            var nav=window.NavigationContentForSmoke!;
+            var list=nav.GetVisualDescendants().OfType<ListBox>().Single(x=>
+                AutomationProperties.GetName(x)=="サイドバーのスマートフォルダー一覧");
+            Require(list.Items.Count==1,"one persisted sidebar item");
+            list.SelectedIndex=0;
+            await Names(files.Keys.ToArray());
+            Click(SidebarButton("選択したスマートフォルダーを開く"));
+            await Finish(window.SavedSearchOperationForSmoke);
+            await Names("flat.png","pending.png","missing.png");
+            Require(window.BrowseControlsForSmoke!.State.SavedSearch?.Summary is { } summary&&
+                summary.Id==smartId&&summary.Revision==revision,"saved revision and scope survived close");
+            var persisted=(await repository.GetSavedSearchAsync(libraryId,smartId))!;
+            Require(persisted.Query.Generation is not null&&persisted.Summary.Name=="externally renamed",
+                "saved typed definition after fresh window");
+
+            // Old in-memory Undo receipts must not appear on restart.
+            var openManager=window.OpenSavedSearchManagerForSmokeAsync();
+            var manager=await WaitDialog("スマートフォルダー");
+            Require(!manager.GetVisualDescendants().OfType<Button>().Any(b=>
+                b.Content as string is "手動指定を取り消す" or "名前・条件変更を取り消す"),
+                "no stale receipt after close");
+            Click(FindButton(manager,"閉じる"));
+            await Finish(openManager);
+
+            async Task<int> MissingIndex()
+            {
+                var runtime=window.CurrentRuntime!;
+                for(int i=0;i<runtime.AssetCount;i++)
+                    if((await runtime.ViewerSession.GetAssetAsync(i)).RelativePath=="missing.png")return i;
+                throw new InvalidOperationException("missing included asset not found");
+            }
+            window.CurrentShell!.SelectSavedSearchAssetForSmoke(await MissingIndex());
+            var automatic=window.EditSavedSearchOverridesForSmokeAsync();
+            var modal=await WaitDialog("スマートフォルダーの手動指定");
+            Click(FindButton(modal,"自動分類に戻す（手動指定を解除）"));
+            var confirmation=await WaitDialog("手動指定の確認");
+            var rows=Named<ListBox>(confirmation,"画像ごとの現在の手動指定と変更後");
+            Require(rows.Items.Count==1&&rows.Items[0]?.ToString()?.Contains("手動追加 → 自動分類",StringComparison.Ordinal)==true,
+                "persisted manual state shown before clear");
+            Click(FindButton(confirmation,"キャンセル"));
+            await Finish(automatic);
+            await Names("flat.png","pending.png","missing.png");
+            Require((await repository.GetSavedSearchAsync(libraryId,smartId))!.Summary.Revision==revision,
+                "cancel preview preserves revision");
+
+            window.CurrentShell!.SelectSavedSearchAssetForSmoke(await MissingIndex());
+            automatic=window.EditSavedSearchOverridesForSmokeAsync();
+            modal=await WaitDialog("スマートフォルダーの手動指定");
+            Click(FindButton(modal,"自動分類に戻す（手動指定を解除）"));
+            confirmation=await WaitDialog("手動指定の確認");
+            Click(FindButton(confirmation,"手動指定を保存"));
+            await Finish(automatic);
+            await Names("flat.png","pending.png");
+            openManager=window.OpenSavedSearchManagerForSmokeAsync();
+            manager=await WaitDialog("スマートフォルダー");
+            Click(FindButton(manager,"手動指定を取り消す"));
+            await Finish(openManager);
+            await Names("flat.png","pending.png","missing.png");
+
+            // A live manager with an unsaved rename must be closed before
+            // retiring its runtime; the name must not leak into either DB.
+            long beforeSwitch=(await repository.GetSavedSearchAsync(libraryId,smartId))!.Summary.Revision;
+            openManager=window.OpenSavedSearchManagerForSmokeAsync();
+            manager=await WaitDialog("スマートフォルダー");
+            Named<TextBox>(manager,"変更後のスマートフォルダー名").Text="unsaved switch";
+            var switching=window.OpenLibraryAsync(otherRoot);
+            await Task.WhenAll(openManager,switching).WaitAsync(TimeSpan.FromSeconds(30));
+            Require(!manager.IsVisible&&window.SavedSearchDialogForSmoke is null,"switch closes manager");
+            Require(window.CurrentRuntime!.LibraryRoot==otherRoot&&
+                window.BrowseControlsForSmoke!.State.SavedSearch is null,"foreign runtime has no scope");
+            await Names("other.png");
+            Require((await repository.ListSavedSearchesAsync(window.CurrentRuntime.Library.Id)).Count==0,
+                "foreign library has no saved definitions");
+            var foreignManager=window.OpenSavedSearchManagerForSmokeAsync();
+            manager=await WaitDialog("スマートフォルダー");
+            Require(Named<ListBox>(manager,"保存済みスマートフォルダー").Items.Count==0&&
+                !manager.GetVisualDescendants().OfType<Button>().Any(b=>
+                    b.Content as string is "手動指定を取り消す" or "名前・条件変更を取り消す"),
+                "foreign list and receipt isolation");
+            Click(FindButton(manager,"閉じる"));
+            await Finish(foreignManager);
+
+            await window.OpenLibraryAsync(libraryRoot).WaitAsync(TimeSpan.FromSeconds(30));
+            Require((await repository.GetSavedSearchAsync(libraryId,smartId)) is { } current&&
+                current.Summary.Revision==beforeSwitch&&current.Summary.Name=="externally renamed",
+                "switch canceled unsaved rename");
+            openManager=window.OpenSavedSearchManagerForSmokeAsync();
+            manager=await WaitDialog("スマートフォルダー");
+            Named<ListBox>(manager,"保存済みスマートフォルダー").SelectedIndex=0;
+            Click(FindButton(manager,"選択したフォルダーを開く"));
+            await Finish(openManager);
+            await Names("flat.png","pending.png","missing.png");
+
+            // Shutdown with a draft open: no implicit Save and no abandoned
+            // modal owner. A fresh repository sees exactly the last commit.
+            openManager=window.OpenSavedSearchManagerForSmokeAsync();
+            manager=await WaitDialog("スマートフォルダー");
+            Click(FindButton(manager,"保存条件を編集…"));
+            var editor=await WaitDialog("保存条件を編集");
+            Named<TextBox>(editor,"検索語").Text="unsaved close";
+            window.Close();
+            await Task.WhenAll(openManager,closed.Task).WaitAsync(TimeSpan.FromSeconds(30));
+            Require(!editor.IsVisible&&window.SavedSearchDialogForSmoke is null,"close drains editor");
+            var final=(await repository.GetSavedSearchAsync(libraryId,smartId))!;
+            Require(final.Summary.Revision==beforeSwitch&&string.IsNullOrEmpty(final.Query.SearchText),"close canceled draft");
+            foreach(var item in files)
+                Require(File.ReadAllBytes(Path.Combine(libraryRoot,item.Key)).SequenceEqual(item.Value),"restart source unchanged");
+            Console.WriteLine("[smart-835-lifecycle] fresh window, lazy sidebar, persisted typed query and inclusion, cancel/automatic/Undo, runtime switch, foreign isolation and close with draft passed");
+        }
+        finally
+        {
+            if(window.IsVisible)window.Close();
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(30));
         }
     }
 }
