@@ -1311,7 +1311,7 @@ internal sealed class CoreViewerShell : UserControl
         }
     }
 
-    private Task LoadContextDetailAsync(long index)
+    private Task LoadContextDetailAsync(long index, bool forceReload = false)
     {
         if (_detached || !_contextSurface.IsVisible
             || _grid.SelectedAssetIndex != index)
@@ -1326,7 +1326,7 @@ internal sealed class CoreViewerShell : UserControl
         var session = _runtime.ViewerSession;
         // An explicit open and SelectionChanged for the same current asset
         // must await the same work, not cancel each other's preview.
-        if (_contextDetailLoadTask is { IsCompleted: false } pending
+        if (!forceReload && _contextDetailLoadTask is { IsCompleted: false } pending
             && ReferenceEquals(session, _contextDetailLoadSession)
             && _contextDetailLoadIndex == index)
             return pending;
@@ -1362,7 +1362,7 @@ internal sealed class CoreViewerShell : UserControl
             if (IsCurrent())
                 await _contextDetail.ShowAssetAsync(asset, token);
         }
-        catch (OperationCanceledException) when (!IsCurrent())
+        catch (OperationCanceledException)
         {
         }
         catch (ObjectDisposedException) when (!IsCurrent())
@@ -2289,7 +2289,7 @@ internal sealed class CoreViewerShell : UserControl
             && _grid.SelectedAssetIndex >= 0)
         {
             await LoadContextDetailAsync(
-                _grid.SelectedAssetIndex);
+                _grid.SelectedAssetIndex, forceReload: true);
         }
     }
 
@@ -3288,8 +3288,10 @@ internal sealed class CoreViewerShell : UserControl
             return;
         }
 
+        // This is a committed metadata mutation, not a duplicate open.
+        // Do not join a pending read which may contain the older values.
         await LoadContextDetailAsync(
-            _grid.SelectedAssetIndex);
+            _grid.SelectedAssetIndex, forceReload: true);
     }
 
     private async Task ShowCreateWorkDialogAsync()
