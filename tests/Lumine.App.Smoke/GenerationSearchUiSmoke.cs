@@ -492,6 +492,13 @@ internal static class GenerationSearchUiSmoke
             var tagAsset = await tagRepo.GetAssetAsync(runtime.Library.Id, "flat.png")
                 ?? throw new InvalidOperationException("tag fixture missing");
             await tagRepo.SetAssetTagsAsync(runtime.Library.Id, tagAsset.Id, ["白いシャツ", "white_shirt"]);
+            // Explicit import fixture, not a startup action. Two Japanese
+            // homonyms remain separate until the user chooses one.
+            string dictionaryCsv = Path.Combine(root, "辞書候補.csv");
+            File.WriteAllText(dictionaryCsv, "white_shirt,0,10,shirt,白いシャツ\nblouse,0,5,,白いシャツ\n", Encoding.UTF8);
+            var dictionary = new TagDictionaryStore(Path.Combine(Path.GetDirectoryName(paths.DatabasePath)!, "tag-dictionary"));
+            await dictionary.ActivateAsync(await dictionary.PrepareCsvAsync(dictionaryCsv,
+                new TagDictionarySource("fixture", "v1", "test only")));
             var tagEdit = browse.EditAssignedTagsForSmokeAsync();
             Dispatcher.UIThread.RunJobs();
             var tagDialog = browse.AssignedTagDialogForSmoke!;
@@ -501,6 +508,19 @@ internal static class GenerationSearchUiSmoke
             Named<TextBox>(tagDialog, "付与タグ検索値").Text = "白いシャツ";
             Require(!Named<TextBlock>(tagDialog, "タグ検索条件の入力エラー").IsVisible,
                 "editing clears tag validation");
+            Click(FindButton(tagDialog, "辞書でタグを調べる…"));
+            Dispatcher.UIThread.RunJobs();
+            Click(FindButton(tagDialog, "辞書を検索"));
+            var candidates = Named<ListBox>(tagDialog, "辞書の正式タグ候補");
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (candidates.Items.Count != 2 && clock.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(20);
+            Require(candidates.Items.Count == 2, "dictionary homonyms remain separate candidates");
+            Require(Named<TextBox>(tagDialog, "付与タグ検索値").Text == "白いシャツ" &&
+                !FindButton(tagDialog, "選択した正式タグを条件に使用").IsEnabled, "lookup does not auto-resolve or change draft");
+            candidates.SelectedIndex = Enumerable.Range(0, candidates.Items.Count).Single(i =>
+                candidates.Items[i]?.ToString()?.StartsWith("white_shirt /", StringComparison.Ordinal) == true);
+            Click(FindButton(tagDialog, "選択した正式タグを条件に使用"));
+            Require(Named<TextBox>(tagDialog, "付与タグ検索値").Text == "white_shirt", "explicit canonical selection");
             Click(FindButton(tagDialog, "タグ検索を適用"));
             await tagEdit.WaitAsync(TimeSpan.FromSeconds(10));
             await Names("flat.png");
@@ -520,7 +540,7 @@ internal static class GenerationSearchUiSmoke
             Require(runtime.CurrentQuery?.AssignedTags is null && runtime.CurrentQuery?.Generation is not null,
                 "clear only assigned conditions");
             await tagRepo.SetAssetTagsAsync(runtime.Library.Id, tagAsset.Id, []);
-            Console.WriteLine("[tag-841-mounted-editor] PASS actual Browse validation, apply, generation intersection, cancel and clear");
+            Console.WriteLine("[tag-841-mounted-editor] PASS actual Browse validation, explicit dictionary homonym selection, apply, generation intersection, cancel and clear");
 
             // #835 mounted product acceptance: reuse actual parsed PNGs,
             // actual MainWindow modal owner, shared Browse and Viewer.

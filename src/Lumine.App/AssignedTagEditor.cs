@@ -43,7 +43,7 @@ internal static class AssignedTagEditor
     internal static string Summary(AssignedTagQuery? query) => query is null ? "指定なし" :
         $"{query.Alternatives.Sum(g => g.Count)}条件 / {query.Alternatives.Count}グループ";
 
-    internal static Window Create(Window owner, AssignedTagQuery? applied)
+    internal static Window Create(Window owner, AssignedTagQuery? applied, TagDictionaryStore? dictionary = null)
     {
         var dialog = CreativeArchiveDialogs.CreateDialog(owner, "タグ複合検索", 620, 680);
         var root = new Grid { RowDefinitions = new RowDefinitions("*,Auto"), Margin = new Thickness(12) };
@@ -69,6 +69,20 @@ internal static class AssignedTagEditor
         error.Foreground = LumineDesign.Warning;
         error.IsVisible = false;
         AutomationProperties.SetName(error, "タグ検索条件の入力エラー");
+
+        TagDictionaryLookupPanel? activeLookup = null;
+        StackPanel? lookupOwner = null;
+        void CloseLookup()
+        {
+            if (activeLookup is { } current)
+            {
+                current.Stop();
+                lookupOwner?.Children.Remove(current);
+            }
+            activeLookup = null;
+            lookupOwner = null;
+        }
+        dialog.Closing += (_, _) => CloseLookup();
 
         int Total() => groups.Sum(g => g.Terms.Count);
         void Changed()
@@ -104,6 +118,30 @@ internal static class AssignedTagEditor
             actions.Children.Add(match); actions.Children.Add(exclude); actions.Children.Add(remove);
             panel.Children.Add(Text("AND 条件"));
             panel.Children.Add(value); panel.Children.Add(actions);
+            if (dictionary is not null)
+            {
+                var lookup = Button("辞書でタグを調べる…");
+                actions.Children.Add(lookup);
+                lookup.Click += (_, _) =>
+                {
+                    bool same = ReferenceEquals(lookupOwner, panel);
+                    CloseLookup();
+                    if (same) return;
+                    var picker = new TagDictionaryLookupPanel(dictionary, value.Text ?? "", canonical =>
+                    {
+                        // Explicit choice edits the draft only. Do not assign tags,
+                        // rewrite source evidence, or expand the saved literal later.
+                        value.Text = canonical;
+                        match.SelectedIndex = 0;
+                        CloseLookup();
+                        value.Focus();
+                    });
+                    activeLookup = picker;
+                    lookupOwner = panel;
+                    panel.Children.Add(picker);
+                    picker.FocusQuery();
+                };
+            }
             var row = new Row(panel, value, match, exclude);
             group.Terms.Add(row); group.Rows.Children.Add(panel);
             // TextChanged is deferred until rendering. Clear stale validation at the actual edit.
@@ -112,6 +150,7 @@ internal static class AssignedTagEditor
             exclude.PropertyChanged += (_, e) => { if (e.Property == CheckBox.IsCheckedProperty) Changed(); };
             remove.Click += (_, _) =>
             {
+                if (ReferenceEquals(lookupOwner, panel)) CloseLookup();
                 group.Terms.Remove(row);
                 group.Rows.Children.Remove(panel);
                 if (group.Terms.Count == 0)

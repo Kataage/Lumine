@@ -3897,6 +3897,10 @@ public sealed class MainWindow : Window
         if (Current()) UpdateScopeDisplay();
     }
 
+    // App-private, shared by libraries. Constructing the store does no I/O.
+    private TagDictionaryStore CreateTagDictionary() => new(Path.Combine(
+        Path.GetDirectoryName(_defaultDataPaths.DatabasePath)!, "tag-dictionary"));
+
     private void EnsureBrowseControls()
     {
         _browseControls?.DisposeTransientWork();
@@ -3910,7 +3914,8 @@ public sealed class MainWindow : Window
                 OnBrowseFiltersChangedAsync,
                 OnBrowsePreferencesChangedAsync,
                 OpenSavedSearchManagerAsync,
-                RefreshActiveSavedSearchAsync);
+                RefreshActiveSavedSearchAsync,
+                CreateTagDictionary());
         _browseControls.UpdateWorkspaceContext(
             _runtime?.Library.Name ?? "ライブラリ",
             _browseFilterState.FolderPath);
@@ -4199,7 +4204,7 @@ public sealed class MainWindow : Window
                         _status.Text = "フォルダーが変更されています。管理画面を開き直してください。";
                         return;
                     }
-                    var editor = SavedSearchConditionEditor.Create(this, definition);
+                    var editor = SavedSearchConditionEditor.Create(this, definition, CreateTagDictionary());
                     _savedSearchDialog = editor;
                     AssetQuery? edited;
                     try

@@ -220,6 +220,7 @@ internal sealed class BrowseWorkspaceControls : UserControl
     private bool _transientDisposed;
     private Window? _generationDialog;
     private Window? _assignedTagDialog;
+    private readonly TagDictionaryStore? _tagDictionary;
     private int _chipFocusGeneration;
 
     public BrowseWorkspaceControls(
@@ -230,8 +231,10 @@ internal sealed class BrowseWorkspaceControls : UserControl
         Func<BrowseFilterState, Task> filtersChanged,
         Func<BrowsePreferences, Task> preferencesChanged,
         Func<Task>? openSavedSearches = null,
-        Func<Task>? refreshSavedSearch = null)
+        Func<Task>? refreshSavedSearch = null,
+        TagDictionaryStore? tagDictionary = null)
     {
+        _tagDictionary = tagDictionary;
         State = state
             ?? throw new ArgumentNullException(nameof(state));
         Preferences = preferences
@@ -1566,7 +1569,7 @@ internal sealed class BrowseWorkspaceControls : UserControl
             || TopLevel.GetTopLevel(this) is not Window owner) return;
         _filterFlyout.Hide();
         _filterButton.Focus();
-        var dialog = AssignedTagEditor.Create(owner, State.AssignedTags);
+        var dialog = AssignedTagEditor.Create(owner, State.AssignedTags, _tagDictionary);
         _assignedTagDialog = dialog;
         AssignedTagSelection? selection;
         try

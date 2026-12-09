@@ -16,7 +16,7 @@ internal static class SavedSearchConditionEditor
         public override string ToString()=>Label;
     }
 
-    internal static Window Create(Window owner,SavedSearchDefinition definition)
+    internal static Window Create(Window owner,SavedSearchDefinition definition,TagDictionaryStore? dictionary=null)
     {
         var original=definition.Query;
         var dialog=CreativeArchiveDialogs.CreateDialog(owner,"保存条件を編集",620,720);
@@ -109,7 +109,7 @@ internal static class SavedSearchConditionEditor
         var editAssigned=LumineDesign.ConfigureSecondaryButton(new Button {Content="タグ複合条件を編集…"});
         editAssigned.Click+=async(_,_)=>{
             if(closing||child is not null)return;
-            var nested=AssignedTagEditor.Create(dialog,assigned);
+            var nested=AssignedTagEditor.Create(dialog,assigned,dictionary);
             child=nested;
             try
             {
