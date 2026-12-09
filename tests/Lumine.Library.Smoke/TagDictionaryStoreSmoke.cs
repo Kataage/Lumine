@@ -25,7 +25,12 @@ internal static class TagDictionaryStoreSmoke
         var bytes = Encoding.UTF8.GetBytes(csv);
         File.WriteAllBytes(input, bytes);
         var source = new TagDictionarySource("test", "v1", "fixture only");
-        var first = await store.ImportCsvAsync(input, source);
+        var pendingFirst = await store.PrepareCsvAsync(input, source);
+        Require((await store.LookupAsync("帽子", TagDictionaryMatch.Exact)).Snapshot is null,
+            "first preview does not activate");
+        Require(await new TagDictionaryStore(root).GetPendingPreviewAsync() == pendingFirst,
+            "preview survives restart");
+        var first = await store.ActivateAsync(pendingFirst);
         Require(first.TagCount == 5 && first.TermCount == 14 &&
             first.Sha256 == Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
             "snapshot counts/hash");
@@ -62,7 +67,7 @@ internal static class TagDictionaryStoreSmoke
         {
             File.WriteAllBytes(input, bad);
             bool failed = false;
-            try { await store.ImportCsvAsync(input, source); }
+            try { await store.PrepareCsvAsync(input, source); }
             catch (Exception ex) when (ex is InvalidDataException or DecoderFallbackException) { failed = true; }
             Require(failed, "malformed import rejected");
             Require((await new TagDictionaryStore(root).LookupAsync("帽子", TagDictionaryMatch.Exact)).Snapshot?.Id == first.Id,
@@ -72,12 +77,29 @@ internal static class TagDictionaryStoreSmoke
         using (var cancel = new CancellationTokenSource())
         {
             cancel.Cancel();
-            try { await store.ImportCsvAsync(input, source, cancel.Token); throw new InvalidOperationException("Expected cancellation."); }
+            try { await store.PrepareCsvAsync(input, source, cancel.Token); throw new InvalidOperationException("Expected cancellation."); }
             catch (OperationCanceledException) { }
         }
         Require((await store.LookupAsync("帽子", TagDictionaryMatch.Exact)).Snapshot?.Id == first.Id,
             "canceled import preserves active");
-        var second = await store.ImportCsvAsync(input, source with { Revision = "v2" });
+        var pendingSecond = await store.PrepareCsvAsync(input, source with { Revision = "v2" });
+        Require((await store.LookupAsync("帽子", TagDictionaryMatch.Exact)).Snapshot?.Id == first.Id,
+            "preview leaves previous active");
+        using (var cancel = new CancellationTokenSource())
+        {
+            store.BeforeActivationForSmoke = cancel.Cancel;
+            try
+            {
+                await store.ActivateAsync(pendingSecond, cancel.Token);
+                throw new InvalidOperationException("Expected activation cancellation.");
+            }
+            catch (OperationCanceledException) { }
+            finally { store.BeforeActivationForSmoke = null; }
+        }
+        Require(await store.GetPendingPreviewAsync() == pendingSecond &&
+            (await store.LookupAsync("帽子", TagDictionaryMatch.Exact)).Snapshot?.Id == first.Id,
+            "cancel before activation preserves active and staged");
+        var second = await store.ActivateAsync(pendingSecond);
         Require((await new TagDictionaryStore(root).LookupAsync("夕焼け", TagDictionaryMatch.Exact)).Snapshot?.Id == second.Id,
             "restart reads new snapshot");
         Require((await store.RollbackAsync())?.Id == first.Id &&
@@ -85,13 +107,59 @@ internal static class TagDictionaryStoreSmoke
             "rollback restores previous");
         Require((await store.RollbackAsync())?.Id == second.Id, "rollback swap");
         File.WriteAllLines(input, Enumerable.Range(0, 100).Select(i => $"item_{i:D3},0,1,,共通"), new UTF8Encoding(false));
-        var third = await store.ImportCsvAsync(input, source with { Revision = "v3" });
+        var staged = await store.PrepareCsvAsync(input, source with { Revision = "review-only" });
+        Require((await store.RollbackAsync())?.Id == first.Id, "active changes after preview");
+        bool stale = false;
+        try { await store.ActivateAsync(staged); }
+        catch (InvalidOperationException) { stale = true; }
+        Require(stale && (await store.LookupAsync("帽子", TagDictionaryMatch.Exact)).Snapshot?.Id == first.Id,
+            "stale review cannot activate");
+        await store.DiscardAsync(staged);
+        Require(await store.GetPendingPreviewAsync() is null, "discard pending");
+        Require((await store.RollbackAsync())?.Id == second.Id, "restore second");
+
+        var preserved = await store.PrepareCsvAsync(input, source with { Revision = "preserved" });
+        using (var cancel = new CancellationTokenSource())
+        {
+            bool observedBusy = false;
+            store.ImportProgressForSmoke = count =>
+            {
+                if (count != 20) return;
+                // The worker is holding the cross-instance lease and has
+                // inserted real rows into its candidate SQLite transaction.
+                try
+                {
+                    _ = new TagDictionaryStore(root).LookupAsync("共通", TagDictionaryMatch.Exact)
+                        .GetAwaiter().GetResult();
+                }
+                catch (IOException) { observedBusy = true; }
+                cancel.Cancel();
+            };
+            try
+            {
+                await store.PrepareCsvAsync(input, source with { Revision = "mid-cancel" }, cancel.Token);
+                throw new InvalidOperationException("Expected mid-import cancellation.");
+            }
+            catch (OperationCanceledException) { }
+            finally { store.ImportProgressForSmoke = null; }
+            Require(observedBusy, "concurrent lookup rejects while import owns lease");
+        }
+        Require(await store.GetPendingPreviewAsync() == preserved &&
+            (await store.LookupAsync("夕焼け", TagDictionaryMatch.Exact)).Snapshot?.Id == second.Id,
+            "mid-import cancel preserves pending and active");
+        var replacement = await store.PrepareCsvAsync(input, source with { Revision = "v3" });
+        stale = false;
+        try { await store.ActivateAsync(preserved); }
+        catch (InvalidOperationException) { stale = true; }
+        Require(stale, "superseded preview rejected");
+        var third = await store.ActivateAsync(replacement);
         var capped = await store.LookupAsync("共通", TagDictionaryMatch.Exact);
         Require(capped.Snapshot?.Id == third.Id && capped.Hits.Count == TagDictionaryStore.MaxHits &&
             capped.Truncated, "dense homonym cap with truncation");
         Require(Directory.GetFiles(root, "snapshot-*.db").Length == 2 &&
             Directory.GetFiles(root, "*.tmp").Length == 0 &&
             Directory.GetFiles(root, "*-journal").Length == 0, "bounded committed snapshots and no temp files");
+        Console.WriteLine("[tag-841-preview] PASS persisted review, explicit activation/discard, stale/superseded, mid-import/activation cancellation and lease");
         Console.WriteLine("[tag-841-store] PASS strict CSV, hash, reported aliases, literal exact/prefix, homonyms, failure/rollback/reopen and cap");
     }
 }

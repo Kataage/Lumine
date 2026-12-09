@@ -13,6 +13,9 @@ public enum TagDictionaryMatch { Exact, Prefix }
 public sealed record TagDictionarySource(string Name, string Revision, string Notice);
 public sealed record TagDictionarySnapshot(string Id, TagDictionarySource Source,
     string Sha256, int TagCount, int TermCount, int ReportedAliasConflictCount);
+// A prepared snapshot is not the active dictionary. Activation is an
+// explicit compare-and-publish operation against the reviewed snapshot.
+public sealed record TagDictionaryPreview(TagDictionarySnapshot Snapshot, string? BaseId);
 public sealed record TagDictionaryHit(string CanonicalName, string CanonicalKey, int Category,
     long PostCount, TagDictionaryTermKind Kind, string RawTerm);
 public sealed record TagDictionaryLookup(TagDictionarySnapshot? Snapshot,
@@ -30,6 +33,10 @@ public sealed class TagDictionaryStore
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly string _root;
     private string Pointer => Path.Combine(_root, "active.txt");
+    private string PendingPointer => Path.Combine(_root, "pending.txt");
+    // Internal deterministic cancellation/concurrency barrier, never used by UI.
+    internal Action<int>? ImportProgressForSmoke { get; set; }
+    internal Action? BeforeActivationForSmoke { get; set; }
     private string LockPath => Path.Combine(_root, "dictionary.lock");
 
     public TagDictionaryStore(string privateRoot)
@@ -38,8 +45,14 @@ public sealed class TagDictionaryStore
         _root = Path.GetFullPath(privateRoot);
     }
 
-    public Task<TagDictionarySnapshot> ImportCsvAsync(string csvPath, TagDictionarySource source,
-        CancellationToken token = default) => Task.Run(() => Import(csvPath, source, token), token);
+    public Task<TagDictionaryPreview> PrepareCsvAsync(string csvPath, TagDictionarySource source,
+        CancellationToken token = default) => Task.Run(() => Prepare(csvPath, source, token), token);
+    public Task<TagDictionaryPreview?> GetPendingPreviewAsync(CancellationToken token = default) =>
+        Task.Run(() => GetPendingPreview(token), token);
+    public Task<TagDictionarySnapshot> ActivateAsync(TagDictionaryPreview preview, CancellationToken token = default) =>
+        Task.Run(() => Activate(preview, token), token);
+    public Task DiscardAsync(TagDictionaryPreview preview, CancellationToken token = default) =>
+        Task.Run(() => Discard(preview, token), token);
     public Task<TagDictionaryLookup> LookupAsync(string input, TagDictionaryMatch match,
         CancellationToken token = default) => Task.Run(() => Lookup(input, match, token), token);
     public Task<TagDictionarySnapshot?> RollbackAsync(CancellationToken token = default) =>
@@ -52,10 +65,10 @@ public sealed class TagDictionaryStore
     private string Db(string id) => Path.Combine(_root, "snapshot-" + id + ".db");
     private static bool ValidId(string id) => id.Length == 32 &&
         Guid.TryParseExact(id, "N", out _) && id == id.ToLowerInvariant();
-    private (string? Current, string? Previous) ReadPointer()
+    private (string? Current, string? Previous) ReadPointer(string pointer)
     {
-        if (!File.Exists(Pointer)) return (null, null);
-        using var stream = new FileStream(Pointer, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (!File.Exists(pointer)) return (null, null);
+        using var stream = new FileStream(pointer, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (stream.Length is < 32 or > 65) throw new InvalidDataException("Invalid dictionary pointer.");
         using var reader = new StreamReader(stream, Utf8, false);
         string[] ids = reader.ReadToEnd().Split('\n');
@@ -65,7 +78,7 @@ public sealed class TagDictionaryStore
         return (ids[0], ids.Length == 2 ? ids[1] : null);
     }
 
-    private void PublishPointer(string current, string? previous, CancellationToken token)
+    private void PublishPointer(string pointer, string current, string? previous, CancellationToken token)
     {
         string temp = Path.Combine(_root, "pointer-" + Guid.NewGuid().ToString("N") + ".tmp");
         try
@@ -77,8 +90,8 @@ public sealed class TagDictionaryStore
                 stream.Flush(flushToDisk: true);
             }
             token.ThrowIfCancellationRequested();
-            if (File.Exists(Pointer)) File.Replace(temp, Pointer, null);
-            else File.Move(temp, Pointer, overwrite: false);
+            if (File.Exists(pointer)) File.Replace(temp, pointer, null);
+            else File.Move(temp, pointer, overwrite: false);
             // Once publication commits, do not report cancellation/failure.
         }
         finally { TryDelete(temp); }
@@ -91,7 +104,7 @@ public sealed class TagDictionaryStore
         catch (UnauthorizedAccessException) { }
     }
 
-    private void CollectObsolete(string current, string? previous)
+    private void CollectObsolete(string? current, string? previous, string? pending = null)
     {
         // Only our private snapshot naming convention, under the exclusive lock.
         // Crash leftovers are harmless and removed at the next successful publish.
@@ -101,7 +114,7 @@ public sealed class TagDictionaryStore
             {
                 string name = Path.GetFileNameWithoutExtension(path);
                 string id = name["snapshot-".Length..];
-                if (ValidId(id) && id != current && id != previous)
+                if (ValidId(id) && id != current && id != previous && id != pending)
                     TryDelete(path);
             }
         }
@@ -141,10 +154,13 @@ public sealed class TagDictionaryStore
         TagDictionaryKey.TryCreate(value, kind, out var key) ? key :
             throw new InvalidDataException("Invalid dictionary term.");
 
-    private TagDictionarySnapshot Import(string csvPath, TagDictionarySource source, CancellationToken token)
+    private TagDictionaryPreview Prepare(string csvPath, TagDictionarySource source, CancellationToken token)
     {
         ValidateSource(source);
         token.ThrowIfCancellationRequested();
+        Directory.CreateDirectory(_root);
+        using var lease = Acquire();
+        var old = ReadPointer(Pointer);
         using var input = new FileStream(csvPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (input.Length is < 1 or > MaxInputBytes) throw new InvalidDataException("Dictionary file budget.");
         // Hash exactly the bytes from the same held read-only file handle.
@@ -164,9 +180,6 @@ public sealed class TagDictionaryStore
         int b1 = input.ReadByte(), b2 = input.ReadByte(), b3 = input.ReadByte();
         input.Position = b1 == 0xef && b2 == 0xbb && b3 == 0xbf ? 3 : 0;
         using var reader = new StreamReader(input, Utf8, detectEncodingFromByteOrderMarks: false);
-        Directory.CreateDirectory(_root);
-        using var lease = Acquire();
-        var old = ReadPointer();
         string id = Guid.NewGuid().ToString("N"), path = Db(id);
         bool published = false;
         try
@@ -236,6 +249,8 @@ public sealed class TagDictionaryStore
                         foreach (var alias in aliases) AddTerm(alias, TagDictionaryTermKind.Alias);
                     }
                     if (fields[4].Length != 0) AddTerm(fields[4], TagDictionaryTermKind.JapaneseLabel);
+                    ImportProgressForSmoke?.Invoke(tags);
+                    token.ThrowIfCancellationRequested();
                 }
                 if (tags == 0) throw new InvalidDataException("Empty dictionary.");
                 // CSV has no per-edge status/provenance. Every alias is reported,
@@ -274,10 +289,12 @@ public sealed class TagDictionaryStore
                 tx.Commit();
             }
             var snapshot = new TagDictionarySnapshot(id, source, sha, tags, terms, conflicts);
-            PublishPointer(id, old.Current, token);
+            // Build and commit a complete candidate, but never activate it
+            // here. One durable pending slot allows review after restart.
+            PublishPointer(PendingPointer, id, old.Current, token);
             published = true;
-            CollectObsolete(id, old.Current);
-            return snapshot;
+            CollectObsolete(old.Current, old.Previous, id);
+            return new(snapshot, old.Current);
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
         {
@@ -311,17 +328,81 @@ public sealed class TagDictionaryStore
         return snapshot;
     }
 
+    private TagDictionaryPreview? ReadPending()
+    {
+        var pending = ReadPointer(PendingPointer);
+        if (pending.Current is not { } id) return null;
+        var active = ReadPointer(Pointer);
+        // An interrupted post-activation cleanup may leave a pending marker
+        // for an already active/previous snapshot. Never expose it as a new
+        // review or delete a committed snapshot on discard.
+        if (id == active.Current || id == active.Previous) return null;
+        using var c = Open(Db(id), SqliteOpenMode.ReadOnly);
+        return new(ReadSnapshot(c, id), pending.Previous);
+    }
+
+    private TagDictionaryPreview? GetPendingPreview(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!Directory.Exists(_root)) return null;
+        using var lease = Acquire();
+        var preview = ReadPending();
+        token.ThrowIfCancellationRequested();
+        return preview;
+    }
+
+    private TagDictionaryPreview RequirePending(TagDictionaryPreview expected)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        var actual = ReadPending();
+        if (actual is null || actual != expected)
+            throw new InvalidOperationException("Dictionary preview is no longer current.");
+        return actual;
+    }
+
+    private TagDictionarySnapshot Activate(TagDictionaryPreview expected, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        token.ThrowIfCancellationRequested();
+        if (!Directory.Exists(_root)) throw new InvalidOperationException("Dictionary preview missing.");
+        using var lease = Acquire();
+        var preview = RequirePending(expected);
+        var old = ReadPointer(Pointer);
+        if (old.Current != preview.BaseId)
+            throw new InvalidOperationException("Active dictionary changed after preview.");
+        BeforeActivationForSmoke?.Invoke();
+        // Cancellation must still leave the staged snapshot available to
+        // review/retry; after pointer publication the operation has committed.
+        PublishPointer(Pointer, preview.Snapshot.Id, old.Current, token);
+        TryDelete(PendingPointer);
+        CollectObsolete(preview.Snapshot.Id, old.Current);
+        return preview.Snapshot;
+    }
+
+    private void Discard(TagDictionaryPreview expected, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        token.ThrowIfCancellationRequested();
+        if (!Directory.Exists(_root)) throw new InvalidOperationException("Dictionary preview missing.");
+        using var lease = Acquire();
+        _ = RequirePending(expected);
+        var active = ReadPointer(Pointer);
+        token.ThrowIfCancellationRequested();
+        File.Delete(PendingPointer);
+        CollectObsolete(active.Current, active.Previous);
+    }
+
     private TagDictionarySnapshot? Rollback(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!Directory.Exists(_root)) return null;
         using var lease = Acquire();
-        var old = ReadPointer();
+        var old = ReadPointer(Pointer);
         if (old.Previous is not { } previous) return null;
         TagDictionarySnapshot snapshot;
         using (var c = Open(Db(previous), SqliteOpenMode.ReadOnly))
             snapshot = ReadSnapshot(c, previous);
-        PublishPointer(previous, old.Current, token);
+        PublishPointer(Pointer, previous, old.Current, token);
         return snapshot;
     }
 
@@ -350,7 +431,7 @@ public sealed class TagDictionaryStore
             throw new ArgumentException("Invalid dictionary lookup.", nameof(input));
         if (!Directory.Exists(_root)) return new(null, [], false);
         using var lease = Acquire();
-        var pointer = ReadPointer();
+        var pointer = ReadPointer(Pointer);
         if (pointer.Current is not { } id) return new(null, [], false);
         using var c = Open(Db(id), SqliteOpenMode.ReadOnly);
         var snapshot = ReadSnapshot(c, id);
