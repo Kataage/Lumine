@@ -12,6 +12,7 @@ internal static class GenerationMetadataCoordinatorSmoke
 
     internal static async Task RunAsync()
     {
+        GenerationReuseSelectionSmoke.Run();
         GenerationSearchDraftSmoke.Run();
         await LatestBrowseQueryQueueSmoke.RunAsync();
         Require(GenerationIngestionActivation.ShouldStartOnAttach(null, null, null), "default generation activation");
@@ -54,6 +55,14 @@ internal static class GenerationMetadataCoordinatorSmoke
             var cached = await service.LoadAsync(library.Id, "recognized.png");
             Require(cached.Status == GenerationMetadataLoadStatus.Cached && cached.MetadataBytesRead == 0 &&
                 cached.Document?.RawText.Single().Text.Contains("日本語", StringComparison.Ordinal) == true, "cached without extraction");
+            var reuse = GenerationReuseSelection.Select(cached.Document!, cached.Document!.Source,
+                GenerationReuseKind.ForgeParameters);
+            Require(reuse.Status == GenerationReuseStatus.Ready &&
+                reuse.Payload?.Text == cached.Document.RawText.Single().Text &&
+                reuse.Payload.Text.Contains("日本語", StringComparison.Ordinal) &&
+                reuse.Payload.Text.Contains("18446744073709551615", StringComparison.Ordinal),
+                "real PNG Forge parameters reuse retains decoded original text");
+            Console.WriteLine("[reuse-839-real] guarded cache Forge parameters exact text passed");
             var refreshed = await service.RefreshAsync(library.Id, "recognized.png");
             Require(refreshed.Status == GenerationMetadataLoadStatus.Refreshed && refreshed.MetadataBytesRead > 0 &&
                 refreshed.Document?.Stages.Single().SeedDecimal == "18446744073709551615", "explicit refresh re-extracts");
