@@ -197,33 +197,45 @@ internal sealed class TagDictionaryManagementPanel : StackPanel
         }
     }
 
+    // The store returns only after its publication point. A cancellation or
+    // another instance acquiring the lease during the follow-up read must
+    // not turn a committed operation into an apparent failure.
+    private async Task RefreshAfterCommitAsync(string message)
+    {
+        if (_stopped) return;
+        try { await ReadStateAsync(CancellationToken.None, message); }
+        catch (Exception)
+        {
+            if (!_stopped) { ShowState(null); _status.Text = message + " 現在の状態は再確認してください。"; }
+        }
+    }
+
     private async Task PrepareAsync(CancellationToken token)
     {
         if (_state is not { Pending: null } expected || _path is null) return;
         var source = new TagDictionarySource(_name.Text ?? "", _revision.Text ?? "", _notice.Text ?? "");
         await _store.PrepareNewCsvAsync(_path, source, expected, token);
-        if (_stopped) return;
-        await ReadStateAsync(token, "検証完了。まだ有効化していません。プレビューを確認してください。");
+        await RefreshAfterCommitAsync("検証完了。まだ有効化していません。プレビューを確認してください。");
     }
 
     private async Task ActivateAsync(CancellationToken token)
     {
         if (_state?.Pending is not { } preview || _acknowledge.IsChecked != true || preview.BaseId != _state.Active?.Id) return;
         await _store.ActivateAsync(preview, token);
-        if (!_stopped) await ReadStateAsync(token, "確認した辞書を有効化しました。");
+        await RefreshAfterCommitAsync("確認した辞書を有効化しました。");
     }
 
     private async Task DiscardAsync(CancellationToken token)
     {
         if (_state?.Pending is not { } preview) return;
         await _store.DiscardAsync(preview, token);
-        if (!_stopped) await ReadStateAsync(token, "未適用の辞書を破棄しました。有効な辞書は変更していません。");
+        await RefreshAfterCommitAsync("未適用の辞書を破棄しました。有効な辞書は変更していません。");
     }
 
     private async Task RollbackAsync(CancellationToken token)
     {
         if (_state is not { Previous: not null, Pending: null } expected || _confirmRollback.IsChecked != true) return;
         await _store.RollbackReviewedAsync(expected, token);
-        if (!_stopped) await ReadStateAsync(token, "以前の辞書に戻しました。");
+        await RefreshAfterCommitAsync("以前の辞書に戻しました。");
     }
 }
