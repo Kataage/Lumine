@@ -1685,6 +1685,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(asset);
+        cancellationToken.ThrowIfCancellationRequested();
 
         _loadCancellation?.Cancel();
         _loadCancellation?.Dispose();
@@ -1768,6 +1769,9 @@ internal sealed class ContextualAssetDetailPanel : UserControl
             await _tagPicker.RefreshAsync(
                 metadata.Tags,
                 token);
+            token.ThrowIfCancellationRequested();
+            if (_assetId != asset.Id)
+                return;
             SetEditorEnabled(true);
             _retry.IsVisible = false;
             _saveStatus.Foreground =
@@ -1791,7 +1795,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         }
         catch (Exception)
         {
-            if (_assetId != asset.Id)
+            if (token.IsCancellationRequested || _assetId != asset.Id)
             {
                 return;
             }
@@ -2202,7 +2206,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
             System.Diagnostics.Trace.TraceError(
                 $"Inspector preview load failed for asset {asset.Id}: {exception}");
 
-            if (_assetId == asset.Id)
+            if (!cancellationToken.IsCancellationRequested && _assetId == asset.Id)
             {
                 ReplacePreviewLease(null);
                 _previewStatus.Text =
