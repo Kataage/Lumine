@@ -143,7 +143,8 @@ public sealed partial class LibraryRepository
             SELECT id,library_id,name,revision,created_at_utc_ticks,updated_at_utc_ticks,
                 CASE WHEN typeof(query_payload)='blob' AND length(query_payload) BETWEEN 4 AND 262144
                     THEN query_payload END,
-                (SELECT identity FROM saved_search_catalog_identity WHERE singleton=1)
+                (SELECT identity FROM saved_search_catalog_identity WHERE singleton=1),
+                EXISTS(SELECT 1 FROM saved_search_override o WHERE o.saved_search_id=saved_search.id)
             FROM saved_search WHERE library_id=$library AND id=$id AND deleted=0;
             """;
         command.Parameters.AddWithValue("$library", libraryId);
@@ -155,7 +156,7 @@ public sealed partial class LibraryRepository
         var query = SavedSearchCodec.Decode((byte[])reader.GetValue(6));
         // Definition and catalog identity come from the same statement.
         return new SavedSearchScope(new SavedSearchDefinition(summary,query),_database.DatabasePath,
-            ValidateSavedSearchCatalogIdentity(reader.GetValue(7)));
+            ValidateSavedSearchCatalogIdentity(reader.GetValue(7)),reader.GetInt64(8)!=0);
     }
 
     // Cheap diagnostic for an empty scoped result. This is a separate

@@ -93,16 +93,20 @@ public sealed record SavedSearchOverrideResult(SavedSearchWriteStatus Status,
 // that the definition still has this exact library/id/revision.
 public sealed class SavedSearchScope
 {
-    internal SavedSearchScope(SavedSearchDefinition definition,string databasePath,string catalogIdentity)
+    internal SavedSearchScope(SavedSearchDefinition definition,string databasePath,string catalogIdentity,bool hasPhysicalOverrides)
     {
         DatabasePath=databasePath;
         CatalogIdentity=catalogIdentity;
+        HasPhysicalOverrides=hasPhysicalOverrides;
         Summary = definition.Summary;
         Query = LibraryRepository.SnapshotSavedSearchQuery(definition.Query);
     }
 
     public SavedSearchSummary Summary { get; }
     public AssetQuery Query { get; }
+    // Snapshot of physical rows, including obsolete source revisions.
+    // The query statement rechecks revision, identity and absence.
+    internal bool HasPhysicalOverrides { get; }
     internal string DatabasePath { get; }
     internal string CatalogIdentity { get; }
 }

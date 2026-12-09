@@ -57,6 +57,13 @@ internal static class SavedSearchQuerySmoke
         long id=(await repo.CreateSavedSearchAsync(lib.Id,"saved",basis)).Id!.Value;
         var scope=(await repo.OpenSavedSearchScopeAsync(lib.Id,id))!;
         var saved=new AssetQuery {SavedSearch=scope};
+        Require(!scope.HasPhysicalOverrides,"empty physical override snapshot");
+        Require(await repo.CountAssetsAsync(lib.Id,saved)==baseline.Count,"empty override direct count");
+        var initialPage=await repo.GetAssetPageAsync(lib.Id,saved,1);
+        Require(initialPage.Items.Count==1&&initialPage.Items[0].Id==baseline[0],"empty override page");
+        var initialRanks=await repo.GetAssetIndicesAsync(lib.Id,saved,assets.Select(x=>x.Id).ToArray());
+        Require(initialRanks.Count==baseline.Count&&baseline.Select((asset,index)=>initialRanks[asset]==index).All(x=>x),
+            "empty override rank");
         await using(var connection=await db.OpenConnectionAsync(CancellationToken.None))
         {
             var anchors=await LibraryRepository.ChooseSavedSearchExecutionAnchorsAsync(connection,lib.Id,scope,CancellationToken.None);
@@ -73,6 +80,7 @@ internal static class SavedSearchQuerySmoke
         Require(!await repo.IsSavedSearchScopeCurrentAsync(lib.Id,scope),"stale diagnostic");
         scope=(await repo.OpenSavedSearchScopeAsync(lib.Id,id))!;
         saved=saved with {SavedSearch=scope};
+        Require(scope.HasPhysicalOverrides,"physical override snapshot");
         Require(await repo.IsSavedSearchScopeCurrentAsync(lib.Id,scope) &&
             !await repo.IsSavedSearchScopeCurrentAsync(foreign.Id,scope),"scope current and foreign diagnostic");
         var expected=new HashSet<long>{assets[0].Id,assets[2].Id,assets[4].Id};
@@ -136,6 +144,23 @@ internal static class SavedSearchQuerySmoke
         Require(await repo.CountAssetsAsync(lib.Id,saved)==0,"old scope not revived");
         var reopened=(await repo.OpenSavedSearchScopeAsync(lib.Id,id))!;
         Require(await repo.CountAssetsAsync(lib.Id,saved with {SavedSearch=reopened})==expected.Count,"fresh scope restored");
+        // Removing the final physical rows changes revision and enables
+        // direct-basis again. Stale source rows are still physical rows
+        // until explicitly cleared, so they cannot enable this shortcut.
+        var currentManual=(await repo.GetAssetAsync(lib.Id,paths[2]))!;
+        var cleared=await repo.SetSavedSearchOverridesAsync(lib.Id,id,4,[
+            new(assets[1].Id,assets[1].SourceRevision,SavedSearchDisposition.Automatic),
+            new(currentManual.Id,currentManual.SourceRevision,SavedSearchDisposition.Automatic),
+            new(assets[4].Id,assets[4].SourceRevision,SavedSearchDisposition.Automatic)]);
+        Require(cleared.Revision==5,"clear last physical overrides");
+        Require(await repo.CountAssetsAsync(lib.Id,saved with {SavedSearch=reopened})==0,"old override scope stale");
+        var directAgain=(await repo.OpenSavedSearchScopeAsync(lib.Id,id))!;
+        Require(!directAgain.HasPhysicalOverrides,"direct route after last override cleared");
+        var directQuery=saved with {SavedSearch=directAgain};
+        Require((await repo.GetOrderedAssetIdsAsync(lib.Id,directQuery)).SequenceEqual(await repo.GetOrderedAssetIdsAsync(lib.Id,basis)),
+            "cleared override direct parity");
+        Require(await repo.CountAssetsAsync(lib.Id,directQuery)==await repo.CountAssetsAsync(lib.Id,basis),"cleared override count");
         Console.WriteLine("[smart-835-query] current typed/ordinary membership, manual pending, outer filters, all sorts/count/page/rank, stale/foreign/delete, cancel passed");
+        Console.WriteLine("[smart-835-direct-basis] empty snapshot, stale revision, final override clear, exact page/count/rank passed");
     }
 }

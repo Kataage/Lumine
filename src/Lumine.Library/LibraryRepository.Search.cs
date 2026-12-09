@@ -1431,12 +1431,13 @@ public sealed partial class LibraryRepository
         AssetQueryCursor? cursor,
         IReadOnlyList<GenerationSearchTerm>? generationAnchors = null,
         bool separateSavedSearchOverrides = false,
-        IReadOnlyList<GenerationSearchTerm>? savedSearchAnchors = null)
+        IReadOnlyList<GenerationSearchTerm>? savedSearchAnchors = null,
+        bool forceSavedSearchCase = false)
     {
         var ordinary = BuildOrdinaryQueryPredicate(command, libraryId, query, cursor, generationAnchors);
         if (query.SavedSearch is not { } scope) return ordinary;
         return "(" + ordinary + ") AND (" + BuildSavedSearchMembershipPredicate(command, libraryId, scope,
-            separateSavedSearchOverrides, savedSearchAnchors) + ")";
+            separateSavedSearchOverrides, savedSearchAnchors, forceSavedSearchCase) + ")";
     }
 
     private static string BuildOrdinaryQueryPredicate(
