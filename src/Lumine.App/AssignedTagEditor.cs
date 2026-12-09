@@ -106,9 +106,10 @@ internal static class AssignedTagEditor
             panel.Children.Add(value); panel.Children.Add(actions);
             var row = new Row(panel, value, match, exclude);
             group.Terms.Add(row); group.Rows.Children.Add(panel);
-            value.TextChanged += (_, _) => Changed();
+            // TextChanged is deferred until rendering. Clear stale validation at the actual edit.
+            value.TextChanging += (_, _) => Changed();
             match.SelectionChanged += (_, _) => Changed();
-            exclude.PropertyChanged += (_, _) => Changed();
+            exclude.PropertyChanged += (_, e) => { if (e.Property == CheckBox.IsCheckedProperty) Changed(); };
             remove.Click += (_, _) =>
             {
                 group.Terms.Remove(row);
