@@ -3,6 +3,7 @@ using System.Text;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -92,6 +93,43 @@ internal static class GenerationSearchUiSmoke
     private static void Click(Button button) =>
         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
+    // An IsVisible flag or a routed Click alone does not establish that a
+    // command can actually be reached inside the clipped Inspector viewport.
+    // Scroll the mounted real control, then test the common presenter bounds.
+    private static void CaptureReuseCommands(Window window, Action<Window, string> capture,
+        string name, params Control[] commands)
+    {
+        Require(commands.Length > 0, "reuse evidence commands");
+        var presenter = commands[0].GetVisualAncestors().OfType<ScrollContentPresenter>().FirstOrDefault()
+            ?? throw new InvalidOperationException("Reuse scroll presenter missing.");
+        commands[^1].BringIntoView();
+        Dispatcher.UIThread.RunJobs();
+        bool Contained(Control command)
+        {
+            var point = command.TranslatePoint(new Point(0, 0), presenter);
+            return command.IsVisible && command.IsEnabled &&
+                command.Bounds.Width > 0 && command.Bounds.Height > 0 &&
+                command.GetVisualAncestors().Contains(presenter) &&
+                point is { } pos && pos.X >= -1 && pos.Y >= -1 &&
+                pos.X + command.Bounds.Width <= presenter.Bounds.Width + 1 &&
+                pos.Y + command.Bounds.Height <= presenter.Bounds.Height + 1;
+        }
+        // Some scroll presenters first align the trailing edge. If that
+        // clips the first command, align the leading edge and re-check all.
+        if (!Contained(commands[0]))
+        {
+            commands[0].BringIntoView();
+            Dispatcher.UIThread.RunJobs();
+        }
+        foreach (var command in commands)
+        {
+            var pos = command.TranslatePoint(new Point(0, 0), presenter);
+            Require(Contained(command),
+                $"reuse command clipped: {name}/{AutomationProperties.GetName(command)} pos={pos} bounds={command.Bounds} viewport={presenter.Bounds}");
+        }
+        capture(window, name);
+    }
+
     internal static async Task RunAsync(string parent, Action<Window, string> capture)
     {
         var root = Path.Combine(parent, "generation-ui-833");
@@ -180,8 +218,12 @@ internal static class GenerationSearchUiSmoke
             await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
             Require(File.ReadAllBytes(reuseOutput).SequenceEqual(Encoding.UTF8.GetBytes(flat)),
                 "actual output preserves raw text");
-            capture(window, "inspector-generation-reuse");
+            window.SetNavigationPaneVisibleForSmoke(false);
+            Dispatcher.UIThread.RunJobs();
             var reuseKind = Named<ComboBox>(window, "再利用するデータ形式");
+            CaptureReuseCommands(window, capture, "inspector-generation-reuse", reuseKind,
+                FindButton(window, "生成データを確認"), FindButton(window, "生成データをコピー"),
+                FindButton(window, "生成データを書き出す"));
             async Task CheckPrompt(int index, string expected)
             {
                 reuseKind.SelectedIndex = index;
@@ -223,6 +265,9 @@ internal static class GenerationSearchUiSmoke
             await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
             Require(folderCalls == 1 && reusePanel.StatusForSmoke.Contains("保存先を開きました。", StringComparison.Ordinal),
                 "mounted folder-only handoff");
+            CaptureReuseCommands(window, capture, "inspector-editing-copy-handoff",
+                FindButton(window, "CLIP STUDIO用に画像を複製"), FindButton(window, "複製の保存先を開く"));
+            Console.WriteLine("[reuse-839-visual-commands] both reuse command groups fully contained in the mounted scroll viewport");
             Console.WriteLine("[reuse-839-mounted-editing-copy] real image copy, explicit destination and original preserved passed");
             var pickerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var pickerRelease = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
