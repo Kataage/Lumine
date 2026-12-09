@@ -6002,6 +6002,80 @@ try
                     "ソース版:", StringComparison.Ordinal),
                 "Inspector information still uses dense technical prose, drops facts or clips the label/value grid at scaled text.");
 
+            // Two loads of the same asset must have distinct EXIF owners.
+            // Hold both real-asset requests, then fail the obsolete one
+            // after its successor has started. No time-based race required.
+            var oldExifStarted = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var newExifStarted = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseOldExif = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseNewExif = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var exifLookups = 0;
+            shell.ContextDetail.InspectorExifLookupForSmoke = async (asset, token) =>
+            {
+                var call = ++exifLookups;
+                if (call == 1)
+                {
+                    oldExifStarted.TrySetResult(true);
+                    await releaseOldExif.Task;
+                    // Simulate a provider returning a non-cancellation
+                    // exception after its request has been canceled.
+                    throw new InvalidOperationException("Obsolete EXIF provider failure");
+                }
+
+                if (call == 2)
+                {
+                    newExifStarted.TrySetResult(true);
+                    await releaseNewExif.Task;
+                }
+
+                return await shellRuntime.GetExifMetadataAsync(asset, token);
+            };
+            Task? oldExifOpen = null;
+            Task? newExifOpen = null;
+            try
+            {
+                oldExifOpen = shell.ContextDetail.ShowAssetAsync(firstContextAsset);
+                await oldExifStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                newExifOpen = shell.ContextDetail.ShowAssetAsync(firstContextAsset);
+                await newExifStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                releaseOldExif.TrySetResult(true);
+                await oldExifOpen;
+                Require(
+                    shell.ContextDetail.ExifTextForSmoke == "EXIF情報を読み込んでいます…"
+                    && !shell.ContextDetail.ExifRetryVisibleForSmoke,
+                    "Canceled same-asset EXIF failure overwrote the current request.");
+
+                shell.ContextDetail.SelectTabForSmoke(3);
+                Dispatcher.UIThread.RunJobs();
+                Require(exifLookups == 2,
+                    "Obsolete EXIF completion cleared the newer request's ownership.");
+
+                releaseNewExif.TrySetResult(true);
+                await newExifOpen;
+                Require(
+                    !shell.ContextDetail.ExifRetryVisibleForSmoke
+                    && shell.ContextDetail.ExifTextForSmoke != "EXIF情報を読み込んでいます…"
+                    && shell.ContextDetail.AssetId == firstContextAsset.Id
+                    && shell.ContextDetail.HasPreview,
+                    "Current real EXIF request did not complete after obsolete failure.");
+                Console.WriteLine("[inspector-837-exif-ownership] obsolete same-asset failure ignored; no duplicate lookup; current real EXIF completed");
+            }
+            finally
+            {
+                releaseOldExif.TrySetResult(true);
+                releaseNewExif.TrySetResult(true);
+                shell.ContextDetail.InspectorExifLookupForSmoke = null;
+                if (oldExifOpen is not null)
+                    await oldExifOpen;
+                if (newExifOpen is not null)
+                    await newExifOpen;
+            }
+
             shell.ContextDetail.SelectTabForSmoke(0);
             Dispatcher.UIThread.RunJobs();
 
