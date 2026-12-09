@@ -692,6 +692,127 @@ internal static class GenerationSearchUiSmoke
             Require(savedDefinition.Query.Generation is not null&&savedDefinition.Summary.Name=="Seed 7 fixture",
                 "actual persisted typed condition");
 
+            // #841 use the actual nested saved-condition editor, with the
+            // existing real saved scope and actual dictionary candidate UI.
+            await tagRepo.SetAssetTagsAsync(runtime.Library.Id,tagAsset.Id,["white_shirt"]);
+            async Task<Window> OpenSavedTagChild841(Window owner)
+            {
+                Click(FindButton(owner,"タグ複合条件を編集…"));
+                var clock841=System.Diagnostics.Stopwatch.StartNew();
+                while(clock841.Elapsed<TimeSpan.FromSeconds(10))
+                {
+                    if(owner.OwnedWindows.SingleOrDefault(x=>x.IsVisible&&x.Title=="タグ複合検索") is { } child)
+                        return child;
+                    await Task.Delay(20);
+                }
+                throw new InvalidOperationException("saved tag child not shown");
+            }
+            async Task JoinSavedTagChild841(Window owner)
+            {
+                var clock841=System.Diagnostics.Stopwatch.StartNew();
+                while(owner.OwnedWindows.Any(x=>x.IsVisible)&&clock841.Elapsed<TimeSpan.FromSeconds(10))
+                    await Task.Delay(20);
+                Dispatcher.UIThread.RunJobs();
+                Require(!owner.OwnedWindows.Any(x=>x.IsVisible),"saved tag child released");
+            }
+            void ConfirmSaved841(Window owner)
+            {
+                owner.GetVisualDescendants().OfType<CheckBox>().Single(x=>
+                    x.Content as string=="保存条件を変更する（手動例外は維持）").IsChecked=true;
+            }
+            var cancelParent841=window.OpenSavedSearchManagerForSmokeAsync();
+            manager=await WaitSmartDialog("スマートフォルダー");
+            Click(FindButton(manager,"保存条件を編集…"));
+            var savedParent841=await WaitSmartDialog("保存条件を編集");
+            var child841=await OpenSavedTagChild841(savedParent841);
+            Named<TextBox>(child841,"付与タグ検索値").Text="white_shirt";
+            Click(FindButton(child841,"タグ検索を適用"));
+            await JoinSavedTagChild841(savedParent841);
+            Click(FindButton(savedParent841,"キャンセル"));
+            await FinishSmart(cancelParent841);
+            var canceled841=(await repository.GetSavedSearchAsync(runtime.Library.Id,smartId))!;
+            Require(canceled841.Summary.Revision==savedDefinition.Summary.Revision&&
+                canceled841.Query.AssignedTags is null,"nested apply then parent cancel no persisted change");
+            await Names("flat.png","pending.png");
+
+            var saveParent841=window.OpenSavedSearchManagerForSmokeAsync();
+            manager=await WaitSmartDialog("スマートフォルダー");
+            Click(FindButton(manager,"保存条件を編集…"));
+            savedParent841=await WaitSmartDialog("保存条件を編集");
+            child841=await OpenSavedTagChild841(savedParent841);
+            Named<TextBox>(child841,"付与タグ検索値").Text="白いシャツ";
+            Click(FindButton(child841,"辞書でタグを調べる…"));
+            Dispatcher.UIThread.RunJobs();
+            Click(FindButton(child841,"辞書を検索"));
+            var savedCandidates841=Named<ListBox>(child841,"辞書の正式タグ候補");
+            var lookup841=System.Diagnostics.Stopwatch.StartNew();
+            while(savedCandidates841.Items.Count!=2&&lookup841.Elapsed<TimeSpan.FromSeconds(10)) await Task.Delay(20);
+            Require(savedCandidates841.Items.Count==2,"saved editor dictionary homonyms");
+            savedCandidates841.SelectedIndex=Enumerable.Range(0,savedCandidates841.Items.Count).Single(i=>
+                savedCandidates841.Items[i]?.ToString()?.StartsWith("white_shirt /",StringComparison.Ordinal)==true);
+            Click(FindButton(child841,"選択した正式タグを条件に使用"));
+            Require(Named<TextBox>(child841,"付与タグ検索値").Text=="white_shirt","saved canonical literal");
+            Click(FindButton(child841,"タグ検索を適用"));
+            await JoinSavedTagChild841(savedParent841);
+            ConfirmSaved841(savedParent841);
+            Click(FindButton(savedParent841,"保存条件を更新"));
+            await FinishSmart(saveParent841);
+            await Names("flat.png");
+            var persisted841=(await repository.GetSavedSearchAsync(runtime.Library.Id,smartId))!;
+            var expected841=new AssignedTagQuery([[new AssignedTagTerm("white_shirt")]]);
+            Require(persisted841.Summary.Revision!=savedDefinition.Summary.Revision&&
+                AssignedTagEditor.Equivalent(persisted841.Query.AssignedTags,expected841)&&
+                persisted841.Query.Generation is not null,"saved canonical exact and existing generation");
+
+            // Model a separately reviewed dictionary replacement that changes
+            // the label mapping and no longer contains the saved canonical.
+            // This is a fixture change only; previous mounted tests exercise
+            // the actual management commands.
+            string changedCsv841=Path.Combine(root,"changed-dictionary-841.csv");
+            File.WriteAllText(changedCsv841,"blouse,0,9,,白いシャツ\n",Encoding.UTF8);
+            var changedPreview841=await dictionary.PrepareNewCsvAsync(changedCsv841,
+                new TagDictionarySource("fixture","v3","test only"),await dictionary.GetStateAsync());
+            var changedActive841=await dictionary.ActivateAsync(changedPreview841);
+            Require(changedActive841.Source.Revision=="v3","replacement dictionary active");
+            Require((await dictionary.LookupAsync("white_shirt",Lumine.Core.Tags.TagDictionaryMatch.Exact)).Hits.Count==0,
+                "saved literal removed from new dictionary");
+            await window.RefreshActiveSavedSearchForSmokeAsync();
+            await Names("flat.png");
+            var unchanged841=(await repository.GetSavedSearchAsync(runtime.Library.Id,smartId))!;
+            Require(unchanged841.Summary.Revision==persisted841.Summary.Revision&&
+                AssignedTagEditor.Equivalent(unchanged841.Query.AssignedTags,expected841),
+                "dictionary update cannot rewrite saved query or revision");
+
+            var cancelChildParent841=window.OpenSavedSearchManagerForSmokeAsync();
+            manager=await WaitSmartDialog("スマートフォルダー");
+            Click(FindButton(manager,"保存条件を編集…"));
+            savedParent841=await WaitSmartDialog("保存条件を編集");
+            child841=await OpenSavedTagChild841(savedParent841);
+            Require(Named<TextBox>(child841,"付与タグ検索値").Text=="white_shirt",
+                "reopened saved editor retains canonical despite dictionary update");
+            Named<TextBox>(child841,"付与タグ検索値").Text="blouse";
+            Click(FindButton(child841,"キャンセル"));
+            await JoinSavedTagChild841(savedParent841);
+            child841=await OpenSavedTagChild841(savedParent841);
+            Require(Named<TextBox>(child841,"付与タグ検索値").Text=="white_shirt","child cancel preserves parent draft");
+            Click(FindButton(child841,"キャンセル"));
+            await JoinSavedTagChild841(savedParent841);
+            Click(FindButton(savedParent841,"キャンセル"));
+            await FinishSmart(cancelChildParent841);
+            Require((await repository.GetSavedSearchAsync(runtime.Library.Id,smartId))!.Summary.Revision==persisted841.Summary.Revision,
+                "nested cancel and reopen no write");
+            var undo841=window.OpenSavedSearchManagerForSmokeAsync();
+            manager=await WaitSmartDialog("スマートフォルダー");
+            Click(FindButton(manager,"名前・条件変更を取り消す"));
+            await FinishSmart(undo841);
+            await Names("flat.png","pending.png");
+            Require((await repository.GetSavedSearchAsync(runtime.Library.Id,smartId))!.Query.AssignedTags is null,
+                "undo restores original saved condition");
+            Require((await dictionary.RollbackReviewedAsync(await dictionary.GetStateAsync()))?.Id==initial841.Id,
+                "restore original fixture dictionary");
+            await tagRepo.SetAssetTagsAsync(runtime.Library.Id,tagAsset.Id,[]);
+            Console.WriteLine("[tag-841-saved-editor] PASS nested draft/cancel, canonical selection, generation intersection, dictionary revision independence, reopen and undo");
+
             var editSmart=window.OpenSavedSearchManagerForSmokeAsync();
             manager=await WaitSmartDialog("スマートフォルダー");
             Click(FindButton(manager,"保存条件を編集…"));
