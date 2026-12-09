@@ -3,10 +3,10 @@ using Lumine.Core.GenerationMetadata;
 
 namespace Lumine.Library;
 
-// Stable little-endian v1 binary payload. No reflection, arbitrary object
+// Stable little-endian v1 binary payload; v2 adds a bounded assigned-tag suffix. No reflection, arbitrary object
 // deserialization or SQL grammar. The reader bounds every allocation before
-// reading and consumes exactly one complete payload. A future codec version
-// must use a separate decoder; unknown versions never become empty queries.
+// reading and consumes exactly one complete payload. Unknown versions never
+// become empty queries; v1 has no suffix and is still encoded byte-for-byte.
 internal static class SavedSearchCodec
 {
     internal const int MaxPayloadBytes = 256 * 1024;
@@ -17,7 +17,7 @@ internal static class SavedSearchCodec
         var q = LibraryRepository.SnapshotSavedSearchQuery(query);
         using var buffer = new MemoryStream();
         using var w = new BinaryWriter(buffer, Utf8, leaveOpen: true);
-        w.Write(LibraryRepository.SavedSearchContractVersion);
+        w.Write(q.AssignedTags is null ? LibraryRepository.SavedSearchContractVersion : 2);
         Text(w, q.SearchText);
         if (q.RequiredTags is { } tags)
         {
@@ -54,6 +54,20 @@ internal static class SavedSearchCodec
                 }
             }
         }
+        if (q.AssignedTags is { } assigned)
+        {
+            w.Write(assigned.Alternatives.Count);
+            foreach (var group in assigned.Alternatives)
+            {
+                w.Write(group.Count);
+                foreach (var term in group)
+                {
+                    Text(w, term.Value);
+                    w.Write((int)term.Match);
+                    Flag(w, term.Exclude);
+                }
+            }
+        }
         w.Flush();
         if (buffer.Length > MaxPayloadBytes)
             throw new ArgumentException("Saved search payload budget.", nameof(query));
@@ -70,7 +84,7 @@ internal static class SavedSearchCodec
             using var buffer = new MemoryStream(payload, writable: false);
             using var r = new BinaryReader(buffer, Utf8, leaveOpen: true);
             int version = r.ReadInt32();
-            if (version != LibraryRepository.SavedSearchContractVersion)
+            if (version is not (LibraryRepository.SavedSearchContractVersion or 2))
                 throw new InvalidDataException("Unsupported saved search version.");
             string? search = Text(r, 256);
             int tagCount = Count(r, 128, allowNull: true);
@@ -122,12 +136,33 @@ internal static class SavedSearchCodec
                     family.HasValue ? (MetadataFamily)family.Value : null,
                     status.HasValue ? (MetadataStatus)status.Value : null);
             }
+            AssignedTagQuery? assigned = null;
+            if (version == 2)
+            {
+                int groups = Count(r, AssignedTagQuery.MaxGroups);
+                if (groups == 0) throw new InvalidDataException("Empty assigned-tag query.");
+                int total = 0;
+                var alternatives = new List<IReadOnlyList<AssignedTagTerm>>(groups);
+                for (int g = 0; g < groups; g++)
+                {
+                    int terms = Count(r, AssignedTagQuery.MaxTerms - total);
+                    if (terms == 0) throw new InvalidDataException("Empty assigned-tag group.");
+                    total += terms;
+                    var group = new List<AssignedTagTerm>(terms);
+                    for (int j = 0; j < terms; j++)
+                        group.Add(new(Text(r, 128) ?? throw new InvalidDataException("Null assigned-tag value."),
+                            (AssignedTagMatch)r.ReadInt32(), Flag(r)));
+                    alternatives.Add(group.AsReadOnly());
+                }
+                assigned = new(alternatives.AsReadOnly());
+            }
             if (buffer.Position != buffer.Length)
                 throw new InvalidDataException("Trailing saved search data.");
             return LibraryRepository.SnapshotSavedSearchQuery(new AssetQuery(search, tags, min, max,
                 favorite, statusLabel, color, sort, folder)
             {
                 Generation = generation,
+                AssignedTags = assigned,
                 GenerationCoverage = coverage.HasValue ? (GenerationSearchCoverage)coverage.Value : null
             });
         }

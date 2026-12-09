@@ -27,7 +27,7 @@ public sealed partial class LibraryRepository
         var bounded=await ChooseGenerationSearchAnchorsAsync(connection,generation,token).ConfigureAwait(false);
         if(bounded is not null)return bounded;
         if(query.GenerationCoverage is not null||!string.IsNullOrWhiteSpace(query.SearchText)||
-            query.RequiredTags is {Count:>0}||query.MinRating is not null||query.MaxRating is not null||
+            query.RequiredTags is {Count:>0}||query.AssignedTags is not null||query.MinRating is not null||query.MaxRating is not null||
             query.Favorite is not null||!string.IsNullOrWhiteSpace(query.StatusLabel)||
             !string.IsNullOrWhiteSpace(query.ColorLabel)||!string.IsNullOrWhiteSpace(query.FolderPathPrefix)||
             generation.Alternatives.Count==0||generation.Alternatives.Any(g=>g.Any(t=>t.Exclude)))

@@ -83,7 +83,8 @@ public sealed partial class LibraryRepository
             generation = supplied with { Alternatives = groups.AsReadOnly() };
         }
 
-        var snapshot = query with { RequiredTags = tags, Generation = generation };
+        var snapshot = query with { RequiredTags = tags, Generation = generation,
+            AssignedTags = query.AssignedTags is { } assigned ? SnapshotAssignedTags(assigned) : null };
         // One source of truth for ordinary and typed predicate validation.
         ValidateQuery(snapshot);
         return snapshot;

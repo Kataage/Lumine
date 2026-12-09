@@ -13,7 +13,7 @@ internal static class GenerationSearchReadInterrupt
     internal static CancellationTokenRegistration Register(
         SqliteConnection connection,AssetQuery query,CancellationToken token)
     {
-        if((query.Generation is null&&query.GenerationCoverage is null&&query.SavedSearch is null)||!token.CanBeCanceled)
+        if((query.Generation is null&&query.GenerationCoverage is null&&query.SavedSearch is null&&query.AssignedTags is null)||!token.CanBeCanceled)
             return default;
         token.ThrowIfCancellationRequested();
         var handle=connection.Handle??throw new InvalidOperationException("Search connection not open.");
