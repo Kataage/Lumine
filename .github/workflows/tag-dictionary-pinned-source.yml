@@ -35,8 +35,10 @@ jobs:
         shell: pwsh
         run: |
           $csv = Join-Path $env:RUNNER_TEMP 'lumine-841-pinned.csv'
-          dotnet run --project tests/Lumine.Library.Smoke/Lumine.Library.Smoke.csproj -c Release -- --dictionary-pinned-csv $csv
+          $log = Join-Path $env:RUNNER_TEMP 'lumine-841-pinned-probe.log'
+          dotnet run --project tests/Lumine.Library.Smoke/Lumine.Library.Smoke.csproj -c Release -- --dictionary-pinned-csv $csv 2>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) { throw 'Pinned source probe failed' }
+          if (-not (Select-String -Path $log -SimpleMatch '[tag-841-foreground-suite] PASS count=100000' -Quiet)) { throw 'Missing foreground overlap evidence' }
       - name: Delete downloaded source
         if: always()
         shell: pwsh
