@@ -16581,6 +16581,8 @@ try
                 "inspector-publication-collapsed-1100x720",
                 "inspector-publication-expanded-1100x720",
                 "inspector-information-1100x720",
+                "inspector-generation-reuse",
+                "inspector-editing-copy-handoff",
                 "inspector-tab-1-900x600",
                 "inspector-tab-2-900x600",
                 "inspector-tab-3-900x600",

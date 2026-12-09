@@ -68,6 +68,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
     private readonly Button _copyPath;
     private readonly StackPanel _technicalFacts;
     private readonly TextBlock _exif;
+    private readonly GenerationReusePanel _generationReuse;
     private readonly Button _exifRetry;
     private readonly TextBlock _works;
     private readonly TextBlock _groups;
@@ -1040,6 +1041,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         publicationBody.Children.Add(
             _publicationCards);
 
+        _generationReuse = new GenerationReusePanel(_runtime);
         var informationBody =
             new StackPanel
             {
@@ -1085,6 +1087,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
             CreateInspectorSectionCard(
                 "撮影情報 (EXIF)",
                 exifBody));
+        informationBody.Children.Add(CreateInspectorSectionCard("制作データの再利用", _generationReuse));
 
         _tabPages =
         [
@@ -1701,6 +1704,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
 
         _assetId = asset.Id;
         _currentAsset = asset;
+        _generationReuse.SetAsset(asset);
         _retry.IsVisible = false;
         _saveStatus.Foreground =
             LumineDesign.MutedForeground;
@@ -1993,6 +1997,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         _loadCancellation = null;
         _assetId = 0;
         _currentAsset = null;
+        _generationReuse.SetAsset(null);
         _loadedMetadata = null;
         _retry.IsVisible = false;
         _saveStatus.Foreground =
@@ -2127,8 +2132,13 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         }
     }
 
+    internal GenerationReusePanel GenerationReuseForSmoke => _generationReuse;
+    internal void InvalidateGenerationReuse() => _generationReuse.SetAsset(null);
+    internal void RestoreGenerationReuseForPreservedDraft() => _generationReuse.SetAsset(_currentAsset);
+
     public void PrepareForDetach()
     {
+        InvalidateGenerationReuse();
         _loadCancellation?.Cancel();
         _loadCancellation?.Dispose();
         _loadCancellation = null;

@@ -977,6 +977,9 @@ internal sealed class CoreViewerShell : UserControl
                 false;
         }
 
+        if (preserveInspectorDraft)
+            _contextDetail.RestoreGenerationReuseForPreservedDraft();
+
         if (state.InspectorVisible
             && primaryIndex < 0)
         {
@@ -1293,6 +1296,7 @@ internal sealed class CoreViewerShell : UserControl
 
     private void InvalidateContextDetailLoad()
     {
+        _contextDetail.InvalidateGenerationReuse();
         _contextDetailLoadVersion++;
         var cancellation = _contextDetailLoadCancellation;
         var pending = _contextDetailLoadTask;

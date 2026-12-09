@@ -1,4 +1,5 @@
 using Lumine.Core;
+using Lumine.Core.GenerationMetadata;
 using Lumine.Image;
 using Lumine.Library;
 using Lumine.Viewer;
@@ -46,6 +47,11 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
     private readonly object _generationGate = new();
     private readonly string _databasePath;
     private GenerationMetadataIngestionWorker? _generationWorker;
+    private readonly LibraryRepository _generationRepository;
+    private readonly GenerationMetadataCoordinator _generationCoordinator;
+    private readonly GenerationReuseService _generationReuse;
+    private readonly SemaphoreSlim _generationReuseGate = new(1, 1);
+    private readonly CancellationTokenSource _generationReuseShutdown = new();
     private long _generationLastInput = Environment.TickCount64;
 
     private CoreViewerRuntime(
@@ -63,6 +69,11 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
     {
         LibraryRoot = libraryRoot;
         _databasePath = databasePath;
+        // These are lightweight owners; no DB open, parser or source I/O
+        // until the background worker or an explicit reuse command starts.
+        _generationRepository = new LibraryRepository(new LibraryDatabase(databasePath));
+        _generationCoordinator = new GenerationMetadataCoordinator(_generationRepository);
+        _generationReuse = new GenerationReuseService(_generationRepository, _generationCoordinator);
         Library = library;
         AssetCount = assetCount;
         LibraryService = libraryService;
@@ -83,8 +94,8 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
         {
             if (Volatile.Read(ref _disposeStarted) != 0 || _generationWorker is not null)
                 return false;
-            var repository = new LibraryRepository(new LibraryDatabase(_databasePath));
-            var coordinator = new GenerationMetadataCoordinator(repository);
+            var repository = _generationRepository;
+            var coordinator = _generationCoordinator;
             // #827 product integration candidate: retain #825's eight-attempt
             // cap, avoid foreign classification, only use the no-index window
             // after sustained empty wide pages, and recheck foreground before
@@ -100,6 +111,64 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
         }
     }
 
+    internal Task<GenerationReuseActionResult> ReadGenerationReuseAsync(
+        ViewerAsset asset, GenerationReuseKind kind, CancellationToken token = default) =>
+        RunGenerationReuseAsync(t => _generationReuse.ReadAsync(
+            GenerationReuseRequest.From(Library.Id, asset), kind, t), token);
+
+    internal Task<GenerationReuseActionResult> ExportGenerationReuseAsync(
+        ViewerAsset asset, GenerationReusePayload expected, string destination, CancellationToken token = default) =>
+        RunGenerationReuseAsync(t => _generationReuse.ExportAsync(
+            GenerationReuseRequest.From(Library.Id, asset), expected, destination, t), token);
+
+    internal Task<GenerationReuseActionResult> CopyEditingImageAsync(
+        ViewerAsset asset, string destination, CancellationToken token = default) =>
+        RunGenerationReuseAsync(t => _generationReuse.CopyEditingImageAsync(
+            GenerationReuseRequest.From(Library.Id, asset), destination, t), token);
+
+    // Caller owns the current UI selection check and dispatcher invocation.
+    // The callback returns false without performing the side effect if stale.
+    internal Task<GenerationReuseActionResult> CopyGenerationReuseAsync(
+        ViewerAsset asset, GenerationReusePayload expected,
+        Func<GenerationReusePayload, CancellationToken, Task<bool>> copy,
+        CancellationToken token = default) =>
+        RunGenerationReuseAsync(t => _generationReuse.CopyAsync(
+            GenerationReuseRequest.From(Library.Id, asset), expected, copy, t), token);
+
+    private async Task<GenerationReuseActionResult> RunGenerationReuseAsync(
+        Func<CancellationToken, Task<GenerationReuseActionResult>> operation, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref _disposeStarted) != 0)
+            return new(GenerationReuseActionStatus.Unavailable);
+        if (!await _generationReuseGate.WaitAsync(0, token).ConfigureAwait(false))
+            return new(GenerationReuseActionStatus.Busy);
+        try
+        {
+            if (Volatile.Read(ref _disposeStarted) != 0)
+                return new(GenerationReuseActionStatus.Unavailable);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                token, _generationReuseShutdown.Token);
+            MarkGenerationForegroundActivity();
+            return await operation(linked.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            MarkGenerationForegroundActivity();
+            _generationReuseGate.Release();
+        }
+    }
+
+    private async Task StopGenerationReuseAsync()
+    {
+        // No new command can enter after _disposeStarted is set. Join the
+        // accepted operation before retiring the DB or releasing the worker.
+        _generationReuseShutdown.Cancel();
+        await _generationReuseGate.WaitAsync().ConfigureAwait(false);
+        _generationReuseShutdown.Dispose();
+        _generationReuseGate.Release();
+    }
+
     internal GenerationIngestionDiagnostics? SnapshotGenerationIngestion()
     {
         lock (_generationGate)
@@ -112,6 +181,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
     private bool CanRunGenerationIngestion()
     {
         if (Volatile.Read(ref _disposeStarted) != 0 || _queryGate.CurrentCount == 0 ||
+            _generationReuseGate.CurrentCount == 0 ||
             Environment.TickCount64 - Interlocked.Read(ref _generationLastInput) < 750)
             return false;
         var queue = _thumbnailPipeline.QueueSnapshot;
@@ -709,6 +779,16 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
 
         try
         {
+            // Cancel and join explicit reuse before retiring shared storage.
+            try
+            {
+                await StopGenerationReuseAsync().ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+
             // Join generation writer before disposing the sync session, checkpoint
             // or clearing shared SQLite pools.
             try
@@ -717,7 +797,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
             }
             catch (Exception exception)
             {
-                failure = exception;
+                failure ??= exception;
             }
 
             try

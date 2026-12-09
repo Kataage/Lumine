@@ -3,6 +3,8 @@ using System.Text;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
+using Avalonia.Headless;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -41,7 +43,7 @@ internal static class GenerationSearchUiSmoke
         ,"s2":{"class_type":"KSamplerAdvanced","inputs":{"model":["ck",0],"positive":["p2",0],"negative":["n",0],"latent_image":["s",0],"noise_seed":42,"add_noise":"disable","steps":30,"cfg":5,"sampler_name":"euler","scheduler":"normal","start_at_step":10,"end_at_step":30,"return_with_leftover_noise":"disable"}}
         """;
 
-    private static byte[] Png(string? keyword = null, string? value = null)
+    private static byte[] Png(string? keyword = null, string? value = null, string? workflow = null)
     {
         byte[] source = Convert.FromBase64String(BasePng);
         using var output = new MemoryStream();
@@ -51,11 +53,13 @@ internal static class GenerationSearchUiSmoke
         {
             int length = checked((int)BinaryPrimitives.ReadUInt32BigEndian(source.AsSpan(offset, 4)));
             string kind = Encoding.ASCII.GetString(source, offset + 4, 4);
-            if (kind == "IDAT" && keyword is not null)
+            if (kind == "IDAT" && (keyword is not null || workflow is not null))
             {
+                void AddText(string key, string? text)
+                {
                 // Uncompressed UTF-8 iTXt: keyword, flag, method, empty
                 // language and translated keyword, then actual text.
-                var data = Encoding.UTF8.GetBytes(keyword + "\0\0\0\0\0" + value);
+                var data = Encoding.UTF8.GetBytes(key + "\0\0\0\0\0" + text);
                 var chunk = new byte[12 + data.Length];
                 BinaryPrimitives.WriteUInt32BigEndian(chunk, (uint)data.Length);
                 Encoding.ASCII.GetBytes("iTXt").CopyTo(chunk, 4);
@@ -69,7 +73,11 @@ internal static class GenerationSearchUiSmoke
                 }
                 BinaryPrimitives.WriteUInt32BigEndian(chunk.AsSpan(8 + data.Length), ~crc);
                 output.Write(chunk);
+                }
+                if (keyword is not null) AddText(keyword, value);
+                if (workflow is not null) AddText("workflow", workflow);
                 keyword = null;
+                workflow = null;
             }
             if (kind != "iTXt") output.Write(source, offset, length + 12);
             offset += length + 12;
@@ -86,6 +94,72 @@ internal static class GenerationSearchUiSmoke
     private static void Click(Button button) =>
         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
+    // An IsVisible flag or a routed Click alone does not establish that a
+    // command can actually be reached inside the clipped Inspector viewport.
+    // Scroll the mounted real control, then test the common presenter bounds.
+    private static void CaptureReuseCommands(Window window, Action<Window, string> capture,
+        string name, params Control[] commands)
+    {
+        Require(commands.Length > 0, "reuse evidence commands");
+        var presenter = commands[0].GetVisualAncestors().OfType<ScrollContentPresenter>().FirstOrDefault()
+            ?? throw new InvalidOperationException("Reuse scroll presenter missing.");
+        var scroll = presenter.GetVisualAncestors().OfType<ScrollViewer>().FirstOrDefault()
+            ?? throw new InvalidOperationException("Reuse scroll owner missing.");
+        commands[^1].BringIntoView();
+        // BringIntoView can schedule deferred layout, and status text may
+        // change the content extent after a command completes. Flush real
+        // layout/render, then explicitly align the whole command group.
+        void SettleLayout()
+        {
+            for (int pass = 0; pass < 3; pass++)
+            {
+                Dispatcher.UIThread.RunJobs();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            }
+        }
+        SettleLayout();
+        bool Contained(Control command)
+        {
+            var point = command.TranslatePoint(new Point(0, 0), presenter);
+            return command.IsVisible && command.IsEnabled &&
+                command.Bounds.Width > 0 && command.Bounds.Height > 0 &&
+                command.GetVisualAncestors().Contains(presenter) &&
+                point is { } pos && pos.X >= -1 && pos.Y >= -1 &&
+                pos.X + command.Bounds.Width <= presenter.Bounds.Width + 1 &&
+                pos.Y + command.Bounds.Height <= presenter.Bounds.Height + 1;
+        }
+        // Align the union, not one child. On the prior run the trailing
+        // handoff button remained 19 DIP below the 484 DIP viewport.
+        // Derive the target from actual geometry; never enlarge the
+        // window or relax containment to make evidence pass.
+        for (int attempt = 0; attempt < 3 && !commands.All(Contained); attempt++)
+        {
+            var positions = commands.Select(command =>
+                command.TranslatePoint(new Point(0, 0), presenter)
+                ?? throw new InvalidOperationException("Reuse command detached.")).ToArray();
+            double top = positions.Min(pos => pos.Y);
+            double bottom = commands.Select((command, index) =>
+                positions[index].Y + command.Bounds.Height).Max();
+            double height = presenter.Bounds.Height;
+            Require(bottom - top <= height + 1,
+                $"reuse command group exceeds viewport: {name}, group={bottom-top}, viewport={height}");
+            double delta = bottom > height ? bottom - height + 2 :
+                top < 0 ? top - 2 : 0;
+            if (top - delta < -1) delta = top;
+            double maxOffset = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
+            scroll.Offset = new Vector(scroll.Offset.X,
+                Math.Clamp(scroll.Offset.Y + delta, 0, maxOffset));
+            SettleLayout();
+        }
+        foreach (var command in commands)
+        {
+            var pos = command.TranslatePoint(new Point(0, 0), presenter);
+            Require(Contained(command),
+                $"reuse command clipped: {name}/{AutomationProperties.GetName(command)} pos={pos} bounds={command.Bounds} viewport={presenter.Bounds}");
+        }
+        capture(window, name);
+    }
+
     internal static async Task RunAsync(string parent, Action<Window, string> capture)
     {
         var root = Path.Combine(parent, "generation-ui-833");
@@ -96,9 +170,14 @@ internal static class GenerationSearchUiSmoke
         var paths = AppDataPaths.FromRoot(Path.Combine(root, "data"));
         var multi = Graph.TrimEnd()[..^1].Replace("\"samples\":[\"s\",0]", "\"samples\":[\"s2\",0]", StringComparison.Ordinal) + Advanced + "}";
         string flat = "flat portrait, <lora:folder/style:0.6>\nNegative prompt: blur\nSteps: 25, Sampler: Euler, CFG scale: 7, Seed: 7, Size: 8x8, Model: folder/flat.safetensors, Model hash: abc123";
+        // Real PNG carries the UI and API artifacts independently. The
+        // small UI graph is declared metadata, not proof it generated pixels.
+        const string workflow = """
+            {"last_node_id":1,"last_link_id":0,"nodes":[{"id":1,"type":"CLIPTextEncode","pos":[0,0],"size":[320,140],"flags":{},"order":0,"mode":0,"inputs":[],"outputs":[],"properties":{},"widgets_values":["日本語"]}],"links":[],"groups":[],"config":{},"extra":{},"version":0.4}
+            """;
         var files = new Dictionary<string, byte[]>
         {
-            ["multi.png"] = Png("prompt", multi),
+            ["multi.png"] = Png("prompt", multi, workflow),
             ["flat.png"] = Png("parameters", flat),
             ["missing.png"] = Png(),
             ["pending.png"] = Png("parameters", flat),
@@ -132,6 +211,152 @@ internal static class GenerationSearchUiSmoke
                     "real PNG projection: " + name);
             }
             foreach (var name in files.Keys.Where(name => name != "pending.png")) await Publish(name);
+
+            // Mounted Inspector, real PNG/cache, actual command routing.
+            // Replace only clipboard/file picker, not metadata or file I/O.
+            long reuseIndex = -1;
+            for (long i = 0; i < runtime.AssetCount; i++)
+                if ((await runtime.ViewerSession.GetAssetAsync(i)).RelativePath == "flat.png") reuseIndex = i;
+            Require(reuseIndex >= 0, "reuse fixture index");
+            shell.GridViewer.SelectAsset(reuseIndex);
+            await shell.ShowContextDetailAsync();
+            shell.ContextDetail.SelectTabForSmoke(3);
+            Dispatcher.UIThread.RunJobs();
+            var reusePanel = shell.ContextDetail.GenerationReuseForSmoke;
+            Require(!reusePanel.CopyEnabledForSmoke && !reusePanel.SaveEnabledForSmoke,
+                "no implicit reuse acquisition");
+            Named<ComboBox>(window, "再利用するデータ形式").SelectedIndex = 2;
+            Click(FindButton(window, "生成データを確認"));
+            await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(reusePanel.CopyEnabledForSmoke && reusePanel.SaveEnabledForSmoke,
+                "actual real Forge raw data ready");
+            string? copied = null;
+            reusePanel.ClipboardForSmoke = (payload, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                Require(Dispatcher.UIThread.CheckAccess(), "clipboard dispatcher ownership");
+                copied = payload.Text;
+                return Task.FromResult(true);
+            };
+            Click(FindButton(window, "生成データをコピー"));
+            await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(copied == flat && reusePanel.StatusForSmoke == "原文をコピーしました。",
+                "exact original clipboard payload");
+            string reuseOutput = Path.Combine(root, "制作再利用.txt");
+            reusePanel.DestinationForSmoke = _ => Task.FromResult<string?>(reuseOutput);
+            Click(FindButton(window, "生成データを書き出す"));
+            await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(File.ReadAllBytes(reuseOutput).SequenceEqual(Encoding.UTF8.GetBytes(flat)),
+                "actual output preserves raw text");
+            window.SetNavigationPaneVisibleForSmoke(false);
+            Dispatcher.UIThread.RunJobs();
+            var reuseKind = Named<ComboBox>(window, "再利用するデータ形式");
+            CaptureReuseCommands(window, capture, "inspector-generation-reuse", reuseKind,
+                FindButton(window, "生成データを確認"), FindButton(window, "生成データをコピー"),
+                FindButton(window, "生成データを書き出す"));
+            async Task CheckPrompt(int index, string expected)
+            {
+                reuseKind.SelectedIndex = index;
+                Click(FindButton(window, "生成データを確認"));
+                await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+                Require(reusePanel.CopyEnabledForSmoke && reusePanel.StatusForSmoke.Contains("抽出プロンプト", StringComparison.Ordinal),
+                    "real extracted prompt ready");
+                Click(FindButton(window, "生成データをコピー"));
+                await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+                Require(copied == expected && reusePanel.StatusForSmoke == "抽出プロンプトをコピーしました。",
+                    "real extracted prompt copy");
+            }
+            await CheckPrompt(3, "flat portrait, <lora:folder/style:0.6>");
+            await CheckPrompt(4, "blur");
+            string promptOutput = Path.Combine(root, "負のプロンプト.txt");
+            reusePanel.DestinationForSmoke = _ => Task.FromResult<string?>(promptOutput);
+            Click(FindButton(window, "生成データを書き出す"));
+            await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(File.ReadAllBytes(promptOutput).SequenceEqual(Encoding.UTF8.GetBytes("blur")),
+                "prompt text export");
+            Console.WriteLine("[reuse-839-mounted-prompts] real Forge positive and negative copy/export passed");
+            string editingPath = Path.Combine(root, "編集用画像.png");
+            reusePanel.EditingDestinationForSmoke = _ => Task.FromResult<string?>(editingPath);
+            Click(FindButton(window, "CLIP STUDIO用に画像を複製"));
+            await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(File.ReadAllBytes(editingPath).SequenceEqual(files["flat.png"]) &&
+                reusePanel.StatusForSmoke.Contains("複製を保存しました。", StringComparison.Ordinal),
+                "mounted editing copy byte-for-byte");
+            reusePanel.EditingDestinationForSmoke = null;
+            Require(reusePanel.EditingFolderEnabledForSmoke, "folder handoff only after actual copy");
+            int folderCalls = 0;
+            reusePanel.EditingFolderForSmoke = directory =>
+            {
+                Require(directory.FullName == Path.GetFullPath(root), "only actual copy directory handed off");
+                folderCalls++;
+                return Task.FromResult(true);
+            };
+            Click(FindButton(window, "複製の保存先を開く"));
+            await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(folderCalls == 1 && reusePanel.StatusForSmoke.Contains("保存先を開きました。", StringComparison.Ordinal),
+                "mounted folder-only handoff");
+            CaptureReuseCommands(window, capture, "inspector-editing-copy-handoff",
+                FindButton(window, "CLIP STUDIO用に画像を複製"), FindButton(window, "複製の保存先を開く"));
+            Console.WriteLine("[reuse-839-visual-commands] both reuse command groups fully contained in the mounted scroll viewport");
+            Console.WriteLine("[reuse-839-mounted-editing-copy] real image copy, explicit destination and original preserved passed");
+            var pickerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pickerRelease = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            reusePanel.DestinationForSmoke = _ => { pickerEntered.TrySetResult(); return pickerRelease.Task; };
+            Click(FindButton(window, "生成データを書き出す"));
+            var oldReuse = reusePanel.LastOperationForSmoke!;
+            await pickerEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            shell.HideContextDetail();
+            string cancelledOutput = Path.Combine(root, "stale-reuse.txt");
+            pickerRelease.TrySetResult(cancelledOutput);
+            await oldReuse.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(!File.Exists(cancelledOutput) && !reusePanel.CopyEnabledForSmoke &&
+                !reusePanel.EditingFolderEnabledForSmoke,
+                "hidden Inspector cannot publish stale picker result or open previous folder");
+            reusePanel.EditingFolderForSmoke = null;
+
+            long graphIndex = -1;
+            for (long i = 0; i < runtime.AssetCount; i++)
+                if ((await runtime.ViewerSession.GetAssetAsync(i)).RelativePath == "multi.png") graphIndex = i;
+            Require(graphIndex >= 0, "graph fixture index");
+            shell.GridViewer.SelectAsset(graphIndex);
+            await shell.ShowContextDetailAsync();
+            shell.ContextDetail.SelectTabForSmoke(3);
+            Dispatcher.UIThread.RunJobs();
+            var graphKind = Named<ComboBox>(window, "再利用するデータ形式");
+            async Task CheckGraph(int index, string expected, string name)
+            {
+                graphKind.SelectedIndex = index;
+                Click(FindButton(window, "生成データを確認"));
+                await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+                Require(reusePanel.CopyEnabledForSmoke && reusePanel.SaveEnabledForSmoke, "graph available: " + name);
+                Click(FindButton(window, "生成データをコピー"));
+                await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+                Require(copied == expected, "exact independent graph copy: " + name);
+                string output = Path.Combine(root, name);
+                reusePanel.DestinationForSmoke = _ => Task.FromResult<string?>(output);
+                Click(FindButton(window, "生成データを書き出す"));
+                await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+                Require(File.ReadAllBytes(output).SequenceEqual(Encoding.UTF8.GetBytes(expected)),
+                    "exact independent graph file: " + name);
+            }
+            await CheckGraph(0, workflow, "編集ワークフロー.json");
+            await CheckGraph(1, multi, "APIグラフ.json");
+            graphKind.SelectedIndex = 3;
+            Click(FindButton(window, "生成データを確認"));
+            await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(!reusePanel.CopyEnabledForSmoke && reusePanel.StatusForSmoke.Contains("複数", StringComparison.Ordinal),
+                "multiple graph stages never silently choose a prompt");
+            Require(File.ReadAllBytes(Path.Combine(libraryRoot, "multi.png")).SequenceEqual(files["multi.png"]),
+                "graph source unchanged");
+            shell.HideContextDetail();
+            Console.WriteLine("[reuse-839-mounted-comfy] real PNG independent UI/API exact copy/export and ambiguous prompt refusal passed");
+            reusePanel.ClipboardForSmoke = null;
+            reusePanel.DestinationForSmoke = null;
+            shell.GridViewer.ClearSelection();
+            Require(File.ReadAllBytes(Path.Combine(libraryRoot, "flat.png")).SequenceEqual(files["flat.png"]),
+                "source unchanged by mounted reuse");
+            Console.WriteLine("[reuse-839-mounted] demand read, exact clipboard callback/export, hide during picker and original preserved passed");
+
 
             GenerationSearchSelection Select(GenerationSearchQuery? query = null, GenerationSearchCoverage? coverage = null)
             {
