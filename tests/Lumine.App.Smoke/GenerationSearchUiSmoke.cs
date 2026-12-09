@@ -192,6 +192,15 @@ internal static class GenerationSearchUiSmoke
             Require(File.ReadAllBytes(promptOutput).SequenceEqual(Encoding.UTF8.GetBytes("blur")),
                 "prompt text export");
             Console.WriteLine("[reuse-839-mounted-prompts] real Forge positive and negative copy/export passed");
+            string editingPath = Path.Combine(root, "編集用画像.png");
+            reusePanel.EditingDestinationForSmoke = _ => Task.FromResult<string?>(editingPath);
+            Click(FindButton(window, "CLIP STUDIO用に画像を複製"));
+            await reusePanel.LastOperationForSmoke!.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(File.ReadAllBytes(editingPath).SequenceEqual(files["flat.png"]) &&
+                reusePanel.StatusForSmoke.Contains("複製を保存しました。", StringComparison.Ordinal),
+                "mounted editing copy byte-for-byte");
+            reusePanel.EditingDestinationForSmoke = null;
+            Console.WriteLine("[reuse-839-mounted-editing-copy] real image copy, explicit destination and original preserved passed");
             var pickerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var pickerRelease = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
             reusePanel.DestinationForSmoke = _ => { pickerEntered.TrySetResult(); return pickerRelease.Task; };

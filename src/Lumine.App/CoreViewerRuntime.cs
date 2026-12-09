@@ -121,6 +121,11 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
         RunGenerationReuseAsync(t => _generationReuse.ExportAsync(
             GenerationReuseRequest.From(Library.Id, asset), expected, destination, t), token);
 
+    internal Task<GenerationReuseActionResult> CopyEditingImageAsync(
+        ViewerAsset asset, string destination, CancellationToken token = default) =>
+        RunGenerationReuseAsync(t => _generationReuse.CopyEditingImageAsync(
+            GenerationReuseRequest.From(Library.Id, asset), destination, t), token);
+
     // Caller owns the current UI selection check and dispatcher invocation.
     // The callback returns false without performing the side effect if stale.
     internal Task<GenerationReuseActionResult> CopyGenerationReuseAsync(

@@ -43,6 +43,91 @@ internal sealed class GenerationReuseService(LibraryRepository repository, Gener
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
+    // Explicit publication barrier for deterministic cancellation/no-clobber tests.
+    internal Func<CancellationToken, Task>? BeforePublicationForSmoke { get; set; }
+
+    internal static bool SupportsEditingCopy(string relativePath) =>
+        Path.GetExtension(relativePath).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp";
+
+    internal Task<GenerationReuseActionResult> CopyEditingImageAsync(GenerationReuseRequest request,
+        string destination, CancellationToken token = default) =>
+        Task.Run(() => CopyEditingImageCoreAsync(request, destination, token), token);
+
+    private async Task<GenerationReuseActionResult> CopyEditingImageCoreAsync(
+        GenerationReuseRequest request, string destination, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        token.ThrowIfCancellationRequested();
+        if (request.LibraryId <= 0 || request.AssetId <= 0 || request.Revision <= 0 ||
+            request.Size < 0 || string.IsNullOrWhiteSpace(request.RelativePath))
+            return Result(GenerationReuseActionStatus.Invalid);
+        if (!SupportsEditingCopy(request.RelativePath))
+            return Result(GenerationReuseActionStatus.Unsupported);
+
+        var library = await repository.GetLibraryAsync(request.LibraryId, token).ConfigureAwait(false);
+        var asset = await repository.GetAssetAsync(request.LibraryId, request.RelativePath, token).ConfigureAwait(false);
+        if (library is null || asset is null || !request.Matches(asset))
+            return Result(GenerationReuseActionStatus.Stale);
+
+        // Reuse the same guarded identity establishment as metadata reuse.
+        // Missing generation data is fine: no prompt/workflow is required.
+        var loaded = await coordinator.LoadAsync(request.LibraryId, request.RelativePath, token).ConfigureAwait(false);
+        if (loaded.Document is not { } document)
+            return Result(loaded.Status switch
+            {
+                GenerationMetadataLoadStatus.Busy or GenerationMetadataLoadStatus.ForegroundPaused => GenerationReuseActionStatus.Busy,
+                GenerationMetadataLoadStatus.SourceChanged => GenerationReuseActionStatus.Stale,
+                GenerationMetadataLoadStatus.IoFailure => GenerationReuseActionStatus.SourceIoFailure,
+                _ => GenerationReuseActionStatus.Unavailable
+            });
+        if (!request.Matches(document.Source))
+            return Result(GenerationReuseActionStatus.Stale);
+
+        FileStream guard;
+        try
+        {
+            if (!TryResolveLocalSource(library.RootPath, request.RelativePath, out var source))
+                return Result(GenerationReuseActionStatus.Unavailable);
+            guard = GenerationMetadataReader.OpenReadGuard(source);
+        }
+        catch (FileNotFoundException) { return Result(GenerationReuseActionStatus.Stale); }
+        catch (DirectoryNotFoundException) { return Result(GenerationReuseActionStatus.Stale); }
+        catch (IOException) { return Result(GenerationReuseActionStatus.SourceIoFailure); }
+        catch (UnauthorizedAccessException) { return Result(GenerationReuseActionStatus.SourceIoFailure); }
+
+        using (guard)
+        {
+            async Task<bool> ValidateAsync(CancellationToken t)
+            {
+                t.ThrowIfCancellationRequested();
+                if (GenerationMetadataReader.ValidateGuard(guard, document.Source, t) is not null)
+                    return false;
+                var currentLibrary = await repository.GetLibraryAsync(request.LibraryId, t).ConfigureAwait(false);
+                if (currentLibrary is null || !string.Equals(library.RootPath, currentLibrary.RootPath, StringComparison.Ordinal))
+                    return false;
+                // Same current enabled-library/path/version check as text reuse.
+                return await repository.GetDiscoveredGenerationMetadataEntryAsync(
+                    document.Source, request.RelativePath, t).ConfigureAwait(false) is not null &&
+                    GenerationMetadataReader.ValidateGuard(guard, document.Source, t) is null;
+            }
+
+            if (!await ValidateAsync(token).ConfigureAwait(false))
+                return Result(GenerationReuseActionStatus.Stale);
+
+            // Stream the original bytes with a bounded buffer, no decode,
+            // re-encode or EXIF stripping; the destination is user-selected.
+            // Copy only, never launch an executable or open the original.
+            return await WriteNewFileAsync(destination, Path.GetExtension(request.RelativePath),
+                async (stream, t) =>
+                {
+                    guard.Position = 0;
+                    await guard.CopyToAsync(stream, 64 * 1024, t).ConfigureAwait(false);
+                    if (stream.Length != document.Source.Size)
+                        throw new IOException("Incomplete editing copy.");
+                }, ValidateAsync, null, token).ConfigureAwait(false);
+        }
+    }
+
     internal Task<GenerationReuseActionResult> ReadAsync(GenerationReuseRequest request,
         GenerationReuseKind kind, CancellationToken token = default) =>
         RunAsync(request, kind, null, null, token);
@@ -198,8 +283,21 @@ internal sealed class GenerationReuseService(LibraryRepository repository, Gener
         return true;
     }
 
-    private static async Task<GenerationReuseActionResult> WriteNewAsync(string destination,
+    private Task<GenerationReuseActionResult> WriteNewAsync(string destination,
         GenerationReusePayload payload, Func<CancellationToken, Task<bool>> validate, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        byte[] bytes = Utf8.GetBytes(payload.Text);
+        if (bytes.Length > GenerationReuseSelection.MaxUtf8Bytes)
+            return Task.FromResult(Result(GenerationReuseActionStatus.Invalid));
+        string extension = payload.Kind is GenerationReuseKind.ComfyWorkflow or GenerationReuseKind.ComfyApiPrompt ? ".json" : ".txt";
+        return WriteNewFileAsync(destination, extension,
+            (stream, t) => stream.WriteAsync(bytes.AsMemory(), t).AsTask(), validate, payload, token);
+    }
+
+    private async Task<GenerationReuseActionResult> WriteNewFileAsync(string destination,
+        string extension, Func<FileStream, CancellationToken, Task> write,
+        Func<CancellationToken, Task<bool>> validate, GenerationReusePayload? payload, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         string? temp = null;
@@ -211,7 +309,6 @@ internal sealed class GenerationReuseService(LibraryRepository repository, Gener
             destination = Path.GetFullPath(destination);
             string? directory = Path.GetDirectoryName(destination);
             string fileName = Path.GetFileName(destination);
-            string extension = payload.Kind is GenerationReuseKind.ComfyWorkflow or GenerationReuseKind.ComfyApiPrompt ? ".json" : ".txt";
             if (directory is null || string.IsNullOrWhiteSpace(fileName) ||
                 fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
                 fileName.EndsWith('.') || fileName.EndsWith(' ') ||
@@ -223,16 +320,15 @@ internal sealed class GenerationReuseService(LibraryRepository repository, Gener
             // Sibling temp ensures same-volume publication. CreateNew and Move(false)
             // are the actual no-clobber guards; Exists is only an early diagnosis.
             temp = Path.Combine(directory, ".lumine-reuse-" + Guid.NewGuid().ToString("N") + ".tmp");
-            byte[] bytes = Utf8.GetBytes(payload.Text);
-            if (bytes.Length > GenerationReuseSelection.MaxUtf8Bytes)
-                return Result(GenerationReuseActionStatus.Invalid);
             await using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write,
                 FileShare.None, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
                 ownsTemp = true;
-                await stream.WriteAsync(bytes, token).ConfigureAwait(false);
+                await write(stream, token).ConfigureAwait(false);
                 await stream.FlushAsync(token).ConfigureAwait(false);
             }
+            if (BeforePublicationForSmoke is { } beforePublication)
+                await beforePublication(token).ConfigureAwait(false);
             if (!await validate(token).ConfigureAwait(false))
                 return Result(GenerationReuseActionStatus.Stale);
             token.ThrowIfCancellationRequested();

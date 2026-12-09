@@ -15,7 +15,7 @@ internal sealed class GenerationReusePanel : StackPanel
 {
     private readonly CoreViewerRuntime _runtime;
     private readonly ComboBox _kind;
-    private readonly Button _read, _copy, _save;
+    private readonly Button _read, _copy, _save, _editingCopy;
     private readonly TextBlock _status;
     private ViewerAsset? _asset;
     private GenerationReusePayload? _payload;
@@ -24,6 +24,7 @@ internal sealed class GenerationReusePanel : StackPanel
 
     internal Func<GenerationReusePayload, CancellationToken, Task<bool>>? ClipboardForSmoke { get; set; }
     internal Func<GenerationReusePayload, Task<string?>>? DestinationForSmoke { get; set; }
+    internal Func<ViewerAsset, Task<string?>>? EditingDestinationForSmoke { get; set; }
     internal Task? LastOperationForSmoke { get; private set; }
     internal string StatusForSmoke => _status.Text ?? "";
     internal bool CopyEnabledForSmoke => _copy.IsEnabled;
@@ -42,6 +43,7 @@ internal sealed class GenerationReusePanel : StackPanel
         _read = CreateButton("生成データを確認");
         _copy = CreateButton("生成データをコピー");
         _save = CreateButton("生成データを書き出す");
+        _editingCopy = CreateButton("CLIP STUDIO用に画像を複製");
         _status = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = LumineDesign.MutedForeground };
         AutomationProperties.SetName(_status, "生成データの再利用状態");
         Children.Add(new TextBlock
@@ -55,10 +57,18 @@ internal sealed class GenerationReusePanel : StackPanel
         Children.Add(_status);
         Children.Add(_copy);
         Children.Add(_save);
+        Children.Add(new TextBlock
+        {
+            Text = "元画像を変更せず、PNG・JPEG・WebPを別ファイルに複製します。CLIP STUDIO PAINTで複製を開いて編集してください。",
+            TextWrapping = TextWrapping.Wrap, FontSize = LumineDesign.CaptionFontSize,
+            Foreground = LumineDesign.MutedForeground
+        });
+        Children.Add(_editingCopy);
         _kind.SelectionChanged += (_, _) => ResetPayload();
         _read.Click += async (_, _) => await TrackAsync(ReadAsync());
         _copy.Click += async (_, _) => await TrackAsync(PublishAsync(false));
         _save.Click += async (_, _) => await TrackAsync(PublishAsync(true));
+        _editingCopy.Click += async (_, _) => await TrackAsync(CopyEditingImageAsync());
         SetAsset(null);
     }
 
@@ -97,6 +107,7 @@ internal sealed class GenerationReusePanel : StackPanel
         _read.IsEnabled = idle && _kind.SelectedIndex is >= 0 and <= 4;
         _copy.IsEnabled = idle && _payload is not null;
         _save.IsEnabled = _copy.IsEnabled;
+        _editingCopy.IsEnabled = idle && _asset is { } asset && GenerationReuseService.SupportsEditingCopy(asset.RelativePath);
     }
 
     private async Task TrackAsync(Task task)
@@ -167,6 +178,45 @@ internal sealed class GenerationReusePanel : StackPanel
                 or GenerationReuseActionStatus.Invalid or GenerationReuseActionStatus.Ambiguous)
                 _payload = null;
         });
+    }
+
+    private async Task CopyEditingImageAsync()
+    {
+        if (!_editingCopy.IsEnabled || _asset is not { } asset) return;
+        await RunAsync(async (version, token) =>
+        {
+            string? path = EditingDestinationForSmoke is { } choose
+                ? await choose(asset) : await ChooseEditingDestinationAsync(asset);
+            if (!Current(version, token)) return;
+            if (path is null)
+            {
+                _status.Text = "画像の複製をキャンセルしました。";
+                return;
+            }
+            var result = await _runtime.CopyEditingImageAsync(asset, path, token);
+            if (!Current(version, token)) return;
+            _status.Text = result.Status == GenerationReuseActionStatus.Ready
+                ? "複製を保存しました。CLIP STUDIO PAINTで保存先の画像を開いてください。"
+                : Explain(result.Status);
+        });
+    }
+
+    private async Task<string?> ChooseEditingDestinationAsync(ViewerAsset asset)
+    {
+        var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
+        if (storage is null || !storage.CanSave) throw new InvalidOperationException("Save picker unavailable.");
+        string ext = Path.GetExtension(asset.RelativePath);
+        var file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "編集用画像を複製 (上書き不可)",
+            SuggestedFileName = Path.GetFileNameWithoutExtension(asset.RelativePath) + "-edit" + ext,
+            DefaultExtension = ext.TrimStart('.'),
+            FileTypeChoices = [new FilePickerFileType("元画像と同じ形式") { Patterns = ["*" + ext] }],
+            ShowOverwritePrompt = true
+        });
+        if (file is null) return null;
+        using (file)
+            return file.TryGetLocalPath() ?? throw new InvalidOperationException("Local destination required.");
     }
 
     private async Task RunAsync(Func<long, CancellationToken, Task> work)

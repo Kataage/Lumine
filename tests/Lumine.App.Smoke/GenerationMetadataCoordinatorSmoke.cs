@@ -114,6 +114,54 @@ internal static class GenerationMetadataCoordinatorSmoke
                 File.ReadAllBytes(Path.Combine(root, "recognized.png")).SequenceEqual(png),
                 "cancellation, no temporary remnants, unchanged original");
             File.Delete(output);
+            string editingCopy = Path.Combine(root, "編集用 複製.png");
+            Require((await reuseService.CopyEditingImageAsync(reuseRequest, editingCopy)).Status
+                == GenerationReuseActionStatus.Ready && File.ReadAllBytes(editingCopy).SequenceEqual(png),
+                "editing copy byte-for-byte, Japanese path");
+            File.WriteAllText(editingCopy, "preserve");
+            Require((await reuseService.CopyEditingImageAsync(reuseRequest, editingCopy)).Status
+                == GenerationReuseActionStatus.DestinationExists && File.ReadAllText(editingCopy) == "preserve",
+                "editing copy no overwrite");
+            Require((await reuseService.CopyEditingImageAsync(reuseRequest, Path.Combine(root, "wrong.jpg"))).Status
+                == GenerationReuseActionStatus.DestinationInvalid, "editing copy cannot silently convert");
+            Require((await reuseService.CopyEditingImageAsync(reuseRequest, Path.Combine(root, "recognized.png"))).Status
+                == GenerationReuseActionStatus.DestinationExists && File.ReadAllBytes(Path.Combine(root, "recognized.png")).SequenceEqual(png),
+                "editing copy cannot overwrite original");
+            string raceOutput = Path.Combine(root, "race.txt");
+            try
+            {
+                reuseService.BeforePublicationForSmoke = _ =>
+                {
+                    File.WriteAllText(raceOutput, "racing destination");
+                    return Task.CompletedTask;
+                };
+                Require((await reuseService.ExportAsync(reuseRequest, prepared.Payload!, raceOutput)).Status
+                    == GenerationReuseActionStatus.DestinationExists && File.ReadAllText(raceOutput) == "racing destination",
+                    "no clobber even if destination appears after temp write");
+                using var midCancel = new CancellationTokenSource();
+                string midOutput = Path.Combine(root, "mid-cancel.png");
+                reuseService.BeforePublicationForSmoke = _ =>
+                {
+                    Require(Directory.EnumerateFiles(root, ".lumine-reuse-*.tmp").Any(),
+                        "actual temporary copy exists before cancellation");
+                    midCancel.Cancel();
+                    return Task.CompletedTask;
+                };
+                try
+                {
+                    await reuseService.CopyEditingImageAsync(reuseRequest, midOutput, midCancel.Token);
+                    throw new InvalidOperationException("Canceled mid-publication copy accepted");
+                }
+                catch (OperationCanceledException) { }
+                Require(!File.Exists(midOutput), "no canceled destination");
+            }
+            finally { reuseService.BeforePublicationForSmoke = null; }
+            Require(!Directory.EnumerateFiles(root, ".lumine-reuse-*.tmp").Any() &&
+                File.ReadAllBytes(Path.Combine(root, "recognized.png")).SequenceEqual(png),
+                "publication race and cancellation cleanup, original unchanged");
+            File.Delete(editingCopy);
+            File.Delete(raceOutput);
+            Console.WriteLine("[reuse-839-editing-copy] exact original bytes, no clobber, race and mid-copy cancellation passed");
             Console.WriteLine("[reuse-839-publication] exact UTF8, no overwrite, stale/foreign, copy guard and cancellation passed");
             var refreshed = await service.RefreshAsync(library.Id, "recognized.png");
             Require(refreshed.Status == GenerationMetadataLoadStatus.Refreshed && refreshed.MetadataBytesRead > 0 &&
@@ -139,6 +187,9 @@ internal static class GenerationMetadataCoordinatorSmoke
             Require((await reuseService.ExportAsync(reuseRequest, prepared.Payload!, staleOutput)).Status
                 == GenerationReuseActionStatus.Stale && !File.Exists(staleOutput),
                 "physical source change after preview blocks publication");
+            Require((await reuseService.CopyEditingImageAsync(reuseRequest, Path.Combine(root, "stale-image.png"))).Status
+                == GenerationReuseActionStatus.Stale && !File.Exists(Path.Combine(root, "stale-image.png")),
+                "physical source change blocks editing copy");
             var changed = await service.LoadAsync(library.Id, "recognized.png");
             Require(changed.Status == GenerationMetadataLoadStatus.SourceChanged && changed.Document is null, "changed physical source invalidates cache");
             Require((await service.RefreshAsync(library.Id, "recognized.png")).Status == GenerationMetadataLoadStatus.SourceChanged, "refresh rejects changed physical source");
