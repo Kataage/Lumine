@@ -4971,6 +4971,78 @@ try
                 && shell.ContextDetail.HasPreview
                 && !shell.ContextDetail.PreviewStatusVisibleForSmoke,
                 "Contextual detail panel did not render the selected image preview.");
+            // Control completion order without sleeping or weakening the
+            // existing compact geometry/preview acceptance. Use actual assets
+            // and the real thumbnail/metadata pipeline after lookup.
+            var inspectorLookupStarted = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseInspectorLookup = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var firstLookupCalls = 0;
+            shell.HideContextDetail();
+            shell.InspectorAssetLookupForSmoke = async (session, index, token) =>
+            {
+                var asset = await session.GetAssetAsync(index, token);
+                if (index == 0)
+                {
+                    firstLookupCalls++;
+                    inspectorLookupStarted.TrySetResult(true);
+                    // Deliberately ignore cancellation until the held lookup
+                    // returns, to exercise the shell's stale-result guard.
+                    await releaseInspectorLookup.Task;
+                }
+                return asset;
+            };
+            Task? oldInspectorOpen = null;
+            Task? duplicateInspectorOpen = null;
+            try
+            {
+                oldInspectorOpen = shell.ShowContextDetailAsync();
+                await inspectorLookupStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                duplicateInspectorOpen = shell.ShowContextDetailAsync();
+                Require(
+                    firstLookupCalls == 1 && !duplicateInspectorOpen.IsCompleted,
+                    "Duplicate Inspector open did not join the current lookup.");
+
+                shell.GridViewer.SelectAsset(1);
+                await shell.ShowContextDetailAsync();
+                var newestInspectorAsset =
+                    await shellRuntime.ViewerSession.GetAssetAsync(1);
+                Require(
+                    shell.ContextDetail.AssetId == newestInspectorAsset.Id
+                    && shell.ContextDetail.HasPreview
+                    && !shell.ContextDetail.PreviewStatusVisibleForSmoke,
+                    "New Inspector selection failed while old lookup was held.");
+
+                releaseInspectorLookup.TrySetResult(true);
+                await Task.WhenAll(oldInspectorOpen, duplicateInspectorOpen);
+                Dispatcher.UIThread.RunJobs();
+                Require(
+                    firstLookupCalls == 1
+                    && shell.ContextDetail.AssetId == newestInspectorAsset.Id
+                    && shell.ContextDetail.HasPreview
+                    && !shell.ContextDetail.PreviewStatusVisibleForSmoke,
+                    "Obsolete Inspector lookup replaced the current selected preview.");
+                Console.WriteLine("[inspector-837-ownership] duplicate open joined; held old lookup could not replace current real preview");
+            }
+            finally
+            {
+                releaseInspectorLookup.TrySetResult(true);
+                shell.InspectorAssetLookupForSmoke = null;
+                if (oldInspectorOpen is not null)
+                    await oldInspectorOpen;
+                if (duplicateInspectorOpen is not null)
+                    await duplicateInspectorOpen;
+            }
+            shell.HideContextDetail();
+            shell.GridViewer.SelectAsset(0);
+            await shell.ShowContextDetailAsync();
+            Dispatcher.UIThread.RunJobs();
+            Require(shell.ContextDetail.AssetId == firstContextAsset.Id
+                && shell.ContextDetail.HasPreview
+                && !shell.ContextDetail.PreviewStatusVisibleForSmoke,
+                "Inspector did not restore the first real preview after ownership regression.");
+
             var expectedContextPath =
                 Path.GetFullPath(
                     Path.Combine(
@@ -14665,6 +14737,8 @@ try
                                     $"closedGridWidth={unpinnedClosedCanvasWidth:F1}, " +
                                     $"previewHeight={window.CurrentShell.ContextDetail.PreviewHeightForSmoke:F1}, " +
                                     $"hasPreview={window.CurrentShell.ContextDetail.HasPreview}, " +
+                                    $"previewStatus={window.CurrentShell.ContextDetail.PreviewStatusForSmoke}, " +
+                                    $"previewStatusVisible={window.CurrentShell.ContextDetail.PreviewStatusVisibleForSmoke}, " +
                                     $"horizontalSummary={window.CurrentShell.ContextDetail.UsesCompactHorizontalSummaryForSmoke}, " +
                                     $"pinned={window.CurrentShell.IsInspectorPinnedForSmoke}, " +
                                     $"tabStrip={window.CurrentShell.ContextDetail.TabStripUsesLumineStatesForSmoke}, " +
