@@ -82,7 +82,28 @@ internal static class AssignedTagEditor
             activeLookup = null;
             lookupOwner = null;
         }
-        dialog.Closing += (_, _) => CloseLookup();
+        TagDictionaryManagementPanel? management = null;
+        void CloseManagement()
+        {
+            if (management is not { } current) return;
+            current.Stop();
+            body.Children.Remove(current);
+            management = null;
+        }
+        if (dictionary is not null)
+        {
+            var manage = Button("辞書の管理…");
+            body.Children.Insert(2, manage);
+            manage.Click += (_, _) =>
+            {
+                if (management is not null) { CloseManagement(); return; }
+                CloseLookup();
+                management = new TagDictionaryManagementPanel(dictionary, dialog);
+                body.Children.Insert(3, management);
+                management.Start();
+            };
+        }
+        dialog.Closing += (_, _) => { CloseLookup(); CloseManagement(); };
 
         int Total() => groups.Sum(g => g.Terms.Count);
         void Changed()
@@ -124,6 +145,7 @@ internal static class AssignedTagEditor
                 actions.Children.Add(lookup);
                 lookup.Click += (_, _) =>
                 {
+                    CloseManagement();
                     bool same = ReferenceEquals(lookupOwner, panel);
                     CloseLookup();
                     if (same) return;

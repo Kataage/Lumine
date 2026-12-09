@@ -497,8 +497,6 @@ internal static class GenerationSearchUiSmoke
             string dictionaryCsv = Path.Combine(root, "辞書候補.csv");
             File.WriteAllText(dictionaryCsv, "white_shirt,0,10,shirt,白いシャツ\nblouse,0,5,,白いシャツ\n", Encoding.UTF8);
             var dictionary = new TagDictionaryStore(Path.Combine(Path.GetDirectoryName(paths.DatabasePath)!, "tag-dictionary"));
-            await dictionary.ActivateAsync(await dictionary.PrepareCsvAsync(dictionaryCsv,
-                new TagDictionarySource("fixture", "v1", "test only")));
             var tagEdit = browse.EditAssignedTagsForSmokeAsync();
             Dispatcher.UIThread.RunJobs();
             var tagDialog = browse.AssignedTagDialogForSmoke!;
@@ -508,6 +506,51 @@ internal static class GenerationSearchUiSmoke
             Named<TextBox>(tagDialog, "付与タグ検索値").Text = "白いシャツ";
             Require(!Named<TextBlock>(tagDialog, "タグ検索条件の入力エラー").IsVisible,
                 "editing clears tag validation");
+            // Mount the actual manager; replace only the OS picker, not the
+            // repository, import, activation, rollback or UI commands.
+            Click(FindButton(tagDialog, "辞書の管理…"));
+            Dispatcher.UIThread.RunJobs();
+            var manager841 = tagDialog.GetVisualDescendants().OfType<TagDictionaryManagementPanel>().Single();
+            await manager841.LastOperationForSmoke.WaitAsync(TimeSpan.FromSeconds(10));
+            async Task Manage841(string label)
+            {
+                Click(FindButton(tagDialog, label));
+                await manager841.LastOperationForSmoke.WaitAsync(TimeSpan.FromSeconds(10));
+                Dispatcher.UIThread.RunJobs();
+            }
+            manager841.PickFileForSmoke = () => Task.FromResult<string?>(dictionaryCsv);
+            Named<TextBox>(tagDialog, "辞書の出典名").Text = "fixture";
+            Named<TextBox>(tagDialog, "辞書のリビジョン").Text = "v1";
+            Named<TextBox>(tagDialog, "辞書の利用条件・出典の注記").Text = "test only";
+            await Manage841("ローカルCSVを選択");
+            await Manage841("辞書を検証・プレビュー");
+            var reviewed = await dictionary.GetStateAsync();
+            Require(reviewed.Active is null && reviewed.Pending?.Snapshot.TagCount == 2 &&
+                Named<TextBlock>(tagDialog, "未適用の辞書プレビュー").Text!.Contains(reviewed.Pending.Snapshot.Sha256, StringComparison.Ordinal),
+                "actual UI preview leaves active absent and shows exact digest");
+            Require(!FindButton(tagDialog, "確認した辞書を有効化").IsEnabled, "explicit review required");
+            void Confirm841(string prefix) => tagDialog.GetVisualDescendants().OfType<CheckBox>().Single(x =>
+                x.Content is string label && label.StartsWith(prefix, StringComparison.Ordinal)).IsChecked = true;
+            Confirm841("表示された出典");
+            await Manage841("確認した辞書を有効化");
+            var initial841 = (await dictionary.GetStateAsync()).Active!;
+            Require(initial841.Id == reviewed.Pending.Snapshot.Id, "UI activates exact reviewed revision");
+            Named<TextBox>(tagDialog, "辞書のリビジョン").Text = "v2";
+            await Manage841("辞書を検証・プレビュー");
+            Require((await dictionary.GetStateAsync()).Active?.Id == initial841.Id, "update preview preserves active");
+            await Manage841("未適用の辞書を破棄");
+            Require((await dictionary.GetStateAsync()).Pending is null, "UI discard");
+            await Manage841("辞書を検証・プレビュー");
+            Confirm841("表示された出典");
+            await Manage841("確認した辞書を有効化");
+            Require((await dictionary.GetStateAsync()).Active?.Source.Revision == "v2", "UI updates revision");
+            Require(!FindButton(tagDialog, "以前の辞書に戻す").IsEnabled, "rollback needs explicit review");
+            Confirm841("表示された以前");
+            await Manage841("以前の辞書に戻す");
+            Require((await dictionary.GetStateAsync()).Active?.Id == initial841.Id, "UI reviewed rollback");
+            await Names("flat.png", "pending.png");
+            Click(FindButton(tagDialog, "辞書の管理…"));
+            Dispatcher.UIThread.RunJobs();
             Click(FindButton(tagDialog, "辞書でタグを調べる…"));
             Dispatcher.UIThread.RunJobs();
             Click(FindButton(tagDialog, "辞書を検索"));

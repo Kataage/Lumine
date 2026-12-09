@@ -13,6 +13,8 @@ internal static class TagDictionaryStoreSmoke
         {
             if (!ok) throw new InvalidOperationException("Dictionary #841: " + detail);
         }
+        var emptyState = await store.GetStateAsync();
+        Require(emptyState == new TagDictionaryState(null, null, null) && !Directory.Exists(root), "state remains lazy");
         var absent = await store.LookupAsync("帽子", TagDictionaryMatch.Exact);
         Require(absent.Snapshot is null && absent.Hits.Count == 0 && !Directory.Exists(root),
             "lazy absent lookup");
@@ -25,7 +27,10 @@ internal static class TagDictionaryStoreSmoke
         var bytes = Encoding.UTF8.GetBytes(csv);
         File.WriteAllBytes(input, bytes);
         var source = new TagDictionarySource("test", "v1", "fixture only");
-        var pendingFirst = await store.PrepareCsvAsync(input, source);
+        var pendingFirst = await store.PrepareNewCsvAsync(input, source, emptyState);
+        try { await store.PrepareNewCsvAsync(input, source, emptyState); throw new Exception("Expected stale state rejection."); }
+        catch (InvalidOperationException) { }
+        Require((await store.GetStateAsync()).Pending == pendingFirst, "stale review cannot replace pending");
         Require((await store.LookupAsync("帽子", TagDictionaryMatch.Exact)).Snapshot is null,
             "first preview does not activate");
         Require(await new TagDictionaryStore(root).GetPendingPreviewAsync() == pendingFirst,
@@ -116,9 +121,14 @@ internal static class TagDictionaryStoreSmoke
         var second = await store.ActivateAsync(pendingSecond);
         Require((await new TagDictionaryStore(root).LookupAsync("夕焼け", TagDictionaryMatch.Exact)).Snapshot?.Id == second.Id,
             "restart reads new snapshot");
-        Require((await store.RollbackAsync())?.Id == first.Id &&
+        var rollbackState = await store.GetStateAsync();
+        Require(rollbackState.Active == second && rollbackState.Previous == first && rollbackState.Pending is null, "coherent review state");
+        Require((await store.RollbackReviewedAsync(rollbackState))?.Id == first.Id &&
             (await store.LookupAsync("帽子", TagDictionaryMatch.Exact)).Hits.Count == 2,
             "rollback restores previous");
+        try { await store.RollbackReviewedAsync(rollbackState); throw new Exception("Expected stale rollback rejection."); }
+        catch (InvalidOperationException) { }
+        Require((await store.GetStateAsync()).Active == first, "stale rollback preserves active");
         Require((await store.RollbackAsync())?.Id == second.Id, "rollback swap");
         File.WriteAllLines(input, Enumerable.Range(0, 100).Select(i => $"item_{i:D3},0,1,,共通"), new UTF8Encoding(false));
         var staged = await store.PrepareCsvAsync(input, source with { Revision = "review-only" });

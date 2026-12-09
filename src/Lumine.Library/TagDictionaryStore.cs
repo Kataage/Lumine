@@ -16,6 +16,8 @@ public sealed record TagDictionarySnapshot(string Id, TagDictionarySource Source
 // A prepared snapshot is not the active dictionary. Activation is an
 // explicit compare-and-publish operation against the reviewed snapshot.
 public sealed record TagDictionaryPreview(TagDictionarySnapshot Snapshot, string? BaseId);
+public sealed record TagDictionaryState(TagDictionarySnapshot? Active, TagDictionarySnapshot? Previous,
+    TagDictionaryPreview? Pending);
 public sealed record TagDictionaryHit(string CanonicalName, string CanonicalKey, int Category,
     long PostCount, TagDictionaryTermKind Kind, string RawTerm);
 public sealed record TagDictionaryLookup(TagDictionarySnapshot? Snapshot,
@@ -47,6 +49,15 @@ public sealed class TagDictionaryStore
 
     public Task<TagDictionaryPreview> PrepareCsvAsync(string csvPath, TagDictionarySource source,
         CancellationToken token = default) => Task.Run(() => Prepare(csvPath, source, token), token);
+    public Task<TagDictionaryState> GetStateAsync(CancellationToken token = default) =>
+        Task.Run(() => GetState(token), token);
+    // UI review cannot silently replace a pending snapshot from another window/process.
+    public Task<TagDictionaryPreview> PrepareNewCsvAsync(string csvPath, TagDictionarySource source,
+        TagDictionaryState expected, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        return Task.Run(() => Prepare(csvPath, source, token, expected), token);
+    }
     public Task<TagDictionaryPreview?> GetPendingPreviewAsync(CancellationToken token = default) =>
         Task.Run(() => GetPendingPreview(token), token);
     public Task<TagDictionarySnapshot> ActivateAsync(TagDictionaryPreview preview, CancellationToken token = default) =>
@@ -57,6 +68,12 @@ public sealed class TagDictionaryStore
         CancellationToken token = default) => Task.Run(() => Lookup(input, match, token), token);
     public Task<TagDictionarySnapshot?> RollbackAsync(CancellationToken token = default) =>
         Task.Run(() => Rollback(token), token);
+    public Task<TagDictionarySnapshot?> RollbackReviewedAsync(TagDictionaryState expected,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        return Task.Run(() => Rollback(token, expected), token);
+    }
 
     // Nonqueued exclusive operation across instances/processes. Busy surfaces
     // as IOException; callers must offer retry, not block the UI. No external
@@ -154,13 +171,16 @@ public sealed class TagDictionaryStore
         TagDictionaryKey.TryCreate(value, kind, out var key) ? key :
             throw new InvalidDataException("Invalid dictionary term.");
 
-    private TagDictionaryPreview Prepare(string csvPath, TagDictionarySource source, CancellationToken token)
+    private TagDictionaryPreview Prepare(string csvPath, TagDictionarySource source, CancellationToken token,
+        TagDictionaryState? expected = null)
     {
         ValidateSource(source);
         token.ThrowIfCancellationRequested();
         Directory.CreateDirectory(_root);
         using var lease = Acquire();
         var old = ReadPointer(Pointer);
+        if (expected is not null && (expected.Pending is not null || ReadState() != expected))
+            throw new InvalidOperationException("Dictionary state changed. Refresh before preparing.");
         using var input = new FileStream(csvPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (input.Length is < 1 or > MaxInputBytes) throw new InvalidDataException("Dictionary file budget.");
         // Hash exactly the bytes from the same held read-only file handle.
@@ -354,6 +374,28 @@ public sealed class TagDictionaryStore
         return new(ReadSnapshot(c, id), pending.Previous);
     }
 
+    private TagDictionaryState ReadState()
+    {
+        var active = ReadPointer(Pointer);
+        TagDictionarySnapshot? Snapshot(string? id)
+        {
+            if (id is null) return null;
+            using var c = Open(Db(id), SqliteOpenMode.ReadOnly);
+            return ReadSnapshot(c, id);
+        }
+        return new(Snapshot(active.Current), Snapshot(active.Previous), ReadPending());
+    }
+
+    private TagDictionaryState GetState(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!Directory.Exists(_root)) return new(null, null, null);
+        using var lease = Acquire();
+        var state = ReadState();
+        token.ThrowIfCancellationRequested();
+        return state;
+    }
+
     private TagDictionaryPreview? GetPendingPreview(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -405,12 +447,14 @@ public sealed class TagDictionaryStore
         CollectObsolete(active.Current, active.Previous);
     }
 
-    private TagDictionarySnapshot? Rollback(CancellationToken token)
+    private TagDictionarySnapshot? Rollback(CancellationToken token, TagDictionaryState? expected = null)
     {
         token.ThrowIfCancellationRequested();
         if (!Directory.Exists(_root)) return null;
         using var lease = Acquire();
         var old = ReadPointer(Pointer);
+        if (expected is not null && (expected.Pending is not null || ReadState() != expected))
+            throw new InvalidOperationException("Dictionary state changed. Refresh before rollback.");
         if (old.Previous is not { } previous) return null;
         TagDictionarySnapshot snapshot;
         using (var c = Open(Db(previous), SqliteOpenMode.ReadOnly))
