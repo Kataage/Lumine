@@ -485,6 +485,43 @@ internal static class GenerationSearchUiSmoke
             await Names("flat.png", "pending.png");
 
 
+            // #841 actual Browse dialog, applied query and generation
+            // intersection. Explicit fixture tags are catalog-owned, not
+            // inferred from the real PNG generation metadata.
+            var tagRepo = runtime.CreateSavedSearchRepository();
+            var tagAsset = await tagRepo.GetAssetAsync(runtime.Library.Id, "flat.png")
+                ?? throw new InvalidOperationException("tag fixture missing");
+            await tagRepo.SetAssetTagsAsync(runtime.Library.Id, tagAsset.Id, ["白いシャツ", "white_shirt"]);
+            var tagEdit = browse.EditAssignedTagsForSmokeAsync();
+            Dispatcher.UIThread.RunJobs();
+            var tagDialog = browse.AssignedTagDialogForSmoke!;
+            Click(FindButton(tagDialog, "タグ検索を適用"));
+            Require(!tagEdit.IsCompleted && Named<TextBlock>(tagDialog, "タグ検索条件の入力エラー").IsVisible,
+                "empty assigned tag draft must remain open");
+            Named<TextBox>(tagDialog, "付与タグ検索値").Text = "白いシャツ";
+            Require(!Named<TextBlock>(tagDialog, "タグ検索条件の入力エラー").IsVisible,
+                "editing clears tag validation");
+            Click(FindButton(tagDialog, "タグ検索を適用"));
+            await tagEdit.WaitAsync(TimeSpan.FromSeconds(10));
+            await Names("flat.png");
+            Require(runtime.CurrentQuery?.AssignedTags is not null && runtime.CurrentQuery.Generation is not null,
+                "assigned and generation filters compose");
+            var tagCancel = browse.EditAssignedTagsForSmokeAsync();
+            Dispatcher.UIThread.RunJobs();
+            Named<TextBox>(browse.AssignedTagDialogForSmoke!, "付与タグ検索値").Text = "not_saved";
+            Click(FindButton(browse.AssignedTagDialogForSmoke!, "キャンセル"));
+            await tagCancel.WaitAsync(TimeSpan.FromSeconds(10));
+            await Names("flat.png");
+            var tagClear = browse.EditAssignedTagsForSmokeAsync();
+            Dispatcher.UIThread.RunJobs();
+            Click(FindButton(browse.AssignedTagDialogForSmoke!, "タグ複合条件を解除"));
+            await tagClear.WaitAsync(TimeSpan.FromSeconds(10));
+            await Names("flat.png", "pending.png");
+            Require(runtime.CurrentQuery?.AssignedTags is null && runtime.CurrentQuery?.Generation is not null,
+                "clear only assigned conditions");
+            await tagRepo.SetAssetTagsAsync(runtime.Library.Id, tagAsset.Id, []);
+            Console.WriteLine("[tag-841-mounted-editor] PASS actual Browse validation, apply, generation intersection, cancel and clear");
+
             // #835 mounted product acceptance: reuse actual parsed PNGs,
             // actual MainWindow modal owner, shared Browse and Viewer.
             // No direct repository mutation substitutes for a UI command

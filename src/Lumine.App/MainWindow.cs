@@ -3732,7 +3732,7 @@ public sealed class MainWindow : Window
             FolderPathPrefix:
                 state.FolderPath);
         var query = state.Generation?.ApplyTo(ordinary) ?? ordinary;
-        return query with { SavedSearch = state.SavedSearch };
+        return query with { SavedSearch = state.SavedSearch, AssignedTags = state.AssignedTags };
     }
 
     private CoreViewerShell CreateCoreViewerShell(

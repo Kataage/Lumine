@@ -102,6 +102,27 @@ internal static class SavedSearchConditionEditor
             finally {child=null;}
         };
         body.Children.Add(editGeneration);
+        var assigned=original.AssignedTags;
+        var assignedSummary=Text(AssignedTagEditor.Summary(assigned));
+        body.Children.Add(Text("タグ複合検索条件"));
+        body.Children.Add(assignedSummary);
+        var editAssigned=LumineDesign.ConfigureSecondaryButton(new Button {Content="タグ複合条件を編集…"});
+        editAssigned.Click+=async(_,_)=>{
+            if(closing||child is not null)return;
+            var nested=AssignedTagEditor.Create(dialog,assigned);
+            child=nested;
+            try
+            {
+                var selected=await ProductDialogs.ShowWithFocusReturnAsync<AssignedTagSelection?>(dialog,nested);
+                if(!closing&&selected is not null)
+                {
+                    assigned=selected.Query;
+                    assignedSummary.Text=AssignedTagEditor.Summary(assigned);
+                }
+            }
+            finally {child=null;}
+        };
+        body.Children.Add(editAssigned);
         var confirm=LumineDesign.ConfigureCheckBox(new CheckBox {Content="保存条件を変更する（手動例外は維持）"});
         body.Children.Add(confirm);
         body.Children.Add(Text("条件をすべて外すとライブラリ全体が対象になります（手動除外を除く）。"));
@@ -124,7 +145,7 @@ internal static class SavedSearchConditionEditor
                 SearchText=Read(search,original.SearchText),FolderPathPrefix=Read(folder,original.FolderPathPrefix),
                 StatusLabel=Read(status,original.StatusLabel),ColorLabel=Read(color,original.ColorLabel),
                 MinRating=Selected<int?>(min),MaxRating=Selected<int?>(max),Favorite=Selected<bool?>(favorite),
-                RequiredTags=required,SortOrder=Selected<AssetSortOrder>(sort)});
+                RequiredTags=required,AssignedTags=assigned,SortOrder=Selected<AssetSortOrder>(sort)});
             try {LibraryRepository.ValidateSavedSearchQuery(next);}
             catch(ArgumentException)
             {

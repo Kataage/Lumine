@@ -26,7 +26,8 @@ internal sealed record BrowseFilterState(
     AssetSortOrder SortOrder =
         AssetSortOrder.ModifiedNewest,
     GenerationSearchSelection? Generation = null,
-    SavedSearchScope? SavedSearch = null)
+    SavedSearchScope? SavedSearch = null,
+    AssignedTagQuery? AssignedTags = null)
 {
     public bool HasFilters =>
         !string.IsNullOrWhiteSpace(SearchText)
@@ -37,7 +38,8 @@ internal sealed record BrowseFilterState(
         || FavoriteOnly
         || !string.IsNullOrWhiteSpace(ColorLabel)
         || Generation?.IsActive == true
-        || SavedSearch is not null;
+        || SavedSearch is not null
+        || AssignedTags is not null;
 
     public IReadOnlyList<string> TagNames =>
         RequiredTags
@@ -91,7 +93,8 @@ internal sealed record BrowseFilterState(
         || !string.IsNullOrWhiteSpace(StatusLabel)
         || FavoriteOnly
         || !string.IsNullOrWhiteSpace(ColorLabel)
-        || Generation?.IsActive == true;
+        || Generation?.IsActive == true
+        || AssignedTags is not null;
 
     // Search, current Folder navigation scope, and Sort are three
     // independent user intentions; a bulk filter-chip clear must
@@ -104,7 +107,8 @@ internal sealed record BrowseFilterState(
             StatusLabel = null,
             FavoriteOnly = false,
             ColorLabel = null,
-            Generation = null
+            Generation = null,
+            AssignedTags = null
         };
 
     public BrowseNoMatchRecovery PlanNoMatchRecovery()
@@ -172,6 +176,7 @@ internal sealed record BrowseFilterState(
             StringComparison.Ordinal)
         && SortOrder == other.SortOrder
         && ReferenceEquals(SavedSearch, other.SavedSearch)
+        && AssignedTagEditor.Equivalent(AssignedTags, other.AssignedTags)
         && (Generation?.IsActive != true
             ? other.Generation?.IsActive != true
             : other.Generation is not null && Generation.EquivalentTo(other.Generation));
@@ -214,6 +219,7 @@ internal sealed class BrowseWorkspaceControls : UserControl
     private bool _suppressEvents;
     private bool _transientDisposed;
     private Window? _generationDialog;
+    private Window? _assignedTagDialog;
     private int _chipFocusGeneration;
 
     public BrowseWorkspaceControls(
@@ -471,6 +477,13 @@ internal sealed class BrowseWorkspaceControls : UserControl
         AutomationProperties.SetName(generationButton, "生成メタデータ検索を開く");
         generationButton.Click += async (_, _) => await EditGenerationSearchAsync();
         _filterPanel.Children.Add(generationButton);
+        var assignedButton = LumineDesign.ConfigureSecondaryButton(new Button
+        {
+            Content = "タグ複合検索…", HorizontalAlignment = HorizontalAlignment.Stretch
+        });
+        AutomationProperties.SetName(assignedButton, "タグ複合検索を開く");
+        assignedButton.Click += async (_, _) => await EditAssignedTagsAsync();
+        _filterPanel.Children.Add(assignedButton);
         _generationRefreshButton = LumineDesign.ConfigureSecondaryButton(new Button
         {
             Content = "生成検索結果を更新",
@@ -1544,9 +1557,30 @@ internal sealed class BrowseWorkspaceControls : UserControl
         await _filtersChanged(State);
     }
 
+    internal Window? AssignedTagDialogForSmoke => _assignedTagDialog;
+    internal Task EditAssignedTagsForSmokeAsync() => EditAssignedTagsAsync();
+
+    private async Task EditAssignedTagsAsync()
+    {
+        if (_transientDisposed || _assignedTagDialog is not null || _generationDialog is not null
+            || TopLevel.GetTopLevel(this) is not Window owner) return;
+        _filterFlyout.Hide();
+        _filterButton.Focus();
+        var dialog = AssignedTagEditor.Create(owner, State.AssignedTags);
+        _assignedTagDialog = dialog;
+        AssignedTagSelection? selection;
+        try
+        {
+            selection = await ProductDialogs.ShowWithFocusReturnAsync<AssignedTagSelection?>(owner, dialog);
+        }
+        finally { _assignedTagDialog = null; }
+        if (!_transientDisposed && selection is not null)
+            await SetStateAsync(State with { AssignedTags = selection.Query });
+    }
+
     private async Task EditGenerationSearchAsync()
     {
-        if (_transientDisposed || _generationDialog is not null
+        if (_transientDisposed || _generationDialog is not null || _assignedTagDialog is not null
             || TopLevel.GetTopLevel(this) is not Window owner) return;
         _filterFlyout.Hide();
         _filterButton.Focus();
@@ -1574,6 +1608,7 @@ internal sealed class BrowseWorkspaceControls : UserControl
         if (_transientDisposed) return;
         _transientDisposed = true;
         _generationDialog?.Close();
+        _assignedTagDialog?.Close();
         _searchDebounce?.Cancel();
         _searchDebounce?.Dispose();
         _searchDebounce = null;
@@ -2017,6 +2052,7 @@ internal sealed class BrowseWorkspaceControls : UserControl
         if (_savedSearchRefreshButton is not null)
             _savedSearchRefreshButton.IsVisible = State.SavedSearch is not null;
         flyoutFilterCount += State.Generation?.IsActive == true ? 1 : 0;
+        flyoutFilterCount += State.AssignedTags is not null ? 1 : 0;
         _filterButtonLabel.Text =
             flyoutFilterCount == 0
                 ? "フィルター"
@@ -2106,6 +2142,10 @@ internal sealed class BrowseWorkspaceControls : UserControl
                 {
                     ColorLabel = null
                 }));
+
+        if (State.AssignedTags is { } assigned)
+            AddChip("タグ複合検索", AssignedTagEditor.Summary(assigned),
+                () => SetStateAsync(State with { AssignedTags = null }));
 
         if (State.Generation is { IsActive: true } generation)
         {
