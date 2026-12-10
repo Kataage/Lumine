@@ -68,6 +68,19 @@ local; report times, outcomes and redacted evidence.
   that grid wheel and density controls are blocked by design; do not report
   them as exercised during processing. Retest grid wheel and density directly
   after cancel/close and record time to usable grid and any visible stalls.
+- Separately start browsing-mode analysis from the asset context menu
+  (「閲覧しながら類似画像を解析」). The main grid must stay usable: check
+  fine wheel movements, visible blank tiles, and display-density changes
+  while the run is waiting, idle enough to advance, and pausing. Reopen the
+  context menu to read status and committed counts. Verify foreground input
+  holds the next slice, and existing generation metadata work never overlaps
+  an admitted similarity slice. The current native image can be in flight
+  when input starts; the policy only prevents scheduling the next slice.
+- Explicit pause must stay paused even if the user stops browsing; only
+  the Resume context command can proceed. Restart after a watched source
+  change instead of resuming a stale cursor. Exercise library change and
+  closing while an image is in flight: committed signatures remain and
+  neither work nor cursor transfers to the replacement library.
 - Record images processed per minute and pause/close latency with mostly
   pending, mostly ready and sparse-library data. The current one-image lease
   and 50 ms inter-slice yield are provisional, not a Windows performance pass.

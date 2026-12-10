@@ -51,6 +51,8 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
     // Constructing the store does not open files or create a directory.
     internal TagDictionaryStore CreateTagDictionary() => new(Path.Combine(
         Path.GetDirectoryName(_databasePath)!, "tag-dictionary"));
+    private readonly object _similarityBackgroundGate=new();
+    private SimilarityBackgroundAnalysis? _similarityBackground;
     private GenerationMetadataIngestionWorker? _generationWorker;
     private readonly LibraryRepository _generationRepository;
     private readonly GenerationMetadataCoordinator _generationCoordinator;
@@ -111,7 +113,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
             // The owned task waits cancellably; never block attachment/UI or
             // abandon a new runtime because an old one is still tearing down.
             _generationWorker = new GenerationMetadataIngestionWorker(pump, CanRunGenerationIngestion,
-                _generationLease,includeSearchProjection?repository:null,Library.Id);
+                _generationLease,includeSearchProjection?repository:null,Library.Id,BackgroundLibraryWorkSlot.Shared);
             return true;
         }
     }
@@ -192,6 +194,46 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
         var queue = _thumbnailPipeline.QueueSnapshot;
         return queue.InteractiveQueued == 0 && queue.ForegroundQueued == 0 &&
             queue.BackgroundQueued == 0 && queue.ActiveWorkers == 0;
+    }
+
+    internal SimilarityBackgroundSnapshot SnapshotSimilarityBackground()
+    {
+        lock(_similarityBackgroundGate)return _similarityBackground?.Snapshot()??new(SimilarityBackgroundStatus.Idle);
+    }
+
+    internal bool TryStartSimilarityBackground(SimilarityReviewSource source,long version)
+    {
+        lock(_similarityBackgroundGate)
+        {
+            if(Volatile.Read(ref _disposeStarted)!=0||source.LibraryId!=Library.Id||_syncSession.CatalogChangeVersion!=version)
+                return false;
+            if(_similarityBackground is null)
+            {
+                var service=new SimilarityAnalysisCoordinator(CreateSavedSearchRepository());
+                _similarityBackground=new(CanRunGenerationIngestion,()=>_syncSession.CatalogChangeVersion,
+                    (plan,cursor,ct)=>service.AnalyzePendingBatchAsync(plan.Source,cursor,limit:1,token:ct),
+                    BackgroundLibraryWorkSlot.Shared);
+            }
+            return _similarityBackground.TryStart(new(source,version));
+        }
+    }
+
+    internal bool TryPauseSimilarityBackground()
+    {
+        lock(_similarityBackgroundGate)return _similarityBackground?.TryPause()==true;
+    }
+
+    internal bool TryResumeSimilarityBackground()
+    {
+        lock(_similarityBackgroundGate)
+            return Volatile.Read(ref _disposeStarted)==0&&_similarityBackground?.TryResume()==true;
+    }
+
+    private async Task StopSimilarityBackgroundAsync()
+    {
+        SimilarityBackgroundAnalysis? work;
+        lock(_similarityBackgroundGate){work=_similarityBackground;_similarityBackground=null;}
+        if(work is not null)await work.DisposeAsync().ConfigureAwait(false);
     }
 
     private async Task StopGenerationIngestionAsync()
@@ -792,6 +834,16 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
             catch (Exception exception)
             {
                 failure = exception;
+            }
+
+            // Cancel idle waits and join before disposing the source generation signal or storage.
+            try
+            {
+                await StopSimilarityBackgroundAsync().ConfigureAwait(false);
+            }
+            catch(Exception exception)
+            {
+                failure??=exception;
             }
 
             // Join generation writer before disposing the sync session, checkpoint

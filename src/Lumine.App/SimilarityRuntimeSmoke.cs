@@ -142,6 +142,8 @@ internal static class SimilarityRuntimeSmoke
 
             await SimilarityContinuousAnalysisSmoke.RunAsync(token).ConfigureAwait(false);
             log.Write("product-smoke","[similarity-843-continuous] PASS real resume, cumulative counts, pause, stale catalog and no retry spin");
+            await SimilarityBackgroundAnalysisSmoke.RunAsync(token).ConfigureAwait(false);
+            log.Write("product-smoke","[similarity-843-background] PASS explicit start, foreground quiet, shared lease, pause/resume, version and joined retirement");
 
             LibraryDatabase.ClearPools();
             db=new LibraryDatabase(dbPath);await db.InitializeAsync(token).ConfigureAwait(false);
