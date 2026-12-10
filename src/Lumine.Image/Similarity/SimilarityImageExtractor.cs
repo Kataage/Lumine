@@ -17,7 +17,7 @@ public sealed record SimilarityExtractionResult(
     string? RasterSha256, int Width, int Height, string Reason);
 
 /// <summary>
-/// Explicit single-source v1 extraction, static PNG and supported Windows BMP. No
+/// Explicit single-source v1 extraction, supported static PNG/BMP/JPEG/WebP. No
 /// automatic scan, queue, native model, disk cache, or user metadata mutation.
 /// The caller must authorize and resolve the catalog path before entry.
 /// A held read guard spans extraction and the awaited publication callback.
@@ -63,9 +63,11 @@ public static class SimilarityImageExtractor
             // The existing BMP fallback validates its Windows DIB, masks,
             // dimensions and pixel-data range. It supports a single raster.
             // PNG framing explicitly excludes animation.
-            bool bmp=BmpFallbackDecoder.LooksLikeBmp(guard);
-            string expectedFormat=bmp?"bmp":"png";
-            string? reason=bmp?null:CheckStaticPng(guard,token);
+            var container=SimilarityStaticContainer.Probe(guard,token);
+            string expectedFormat=container.Format;
+            string? reason=container.Reason;
+            if(reason is null&&expectedFormat=="png")
+                reason=CheckStaticPng(guard,token);
             if(reason is not null)
                 result=Unavailable(SimilarityExtractionStatus.Unsupported,reason);
             else

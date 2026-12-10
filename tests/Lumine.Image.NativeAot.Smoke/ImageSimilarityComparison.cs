@@ -637,8 +637,44 @@ internal static class ImageSimilarityComparison
         Require(animation.Status==Lumine.Image.Similarity.SimilarityExtractionStatus.Unsupported&&
             animation.Fingerprint is null&&animation.Reason=="animated-png","APNG first-frame rejection");
         string jpeg=Path.Combine(dir,"0-reencode.jpg");
-        var nonPng=await Lumine.Image.Similarity.SimilarityImageExtractor.ExtractAndPublishAsync(Source(jpeg),(x,_)=>Task.FromResult(x));
-        Require(nonPng.Status==Lumine.Image.Similarity.SimilarityExtractionStatus.Unsupported&&nonPng.Fingerprint is null,"non-PNG explicit");
+
+        // Baseline + progressive JPEG, EXIF orientation, and independent
+        // Pillow-generated static / actual two-frame WebP fixtures.
+        string progressive=Path.Combine(dir,"product-progressive.jpg");
+        string webp=Path.Combine(dir,"product-static.webp");
+        string animatedWebp=Path.Combine(dir,"product-animated.webp");
+        File.WriteAllBytes(progressive,Convert.FromBase64String("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wgARCABAAEADASIAAhEBAxEB/8QAGwABAAIDAQEAAAAAAAAAAAAAAAMGAQIFBwT/xAAYAQADAQEAAAAAAAAAAAAAAAACAwQFAf/aAAwDAQACEAMQAAABr7sWog89ehFM89WGvWzAwOxaqrasfRGJKK/XutxdqGRjNMvYtVG+/PrtVT24gUxipqaGRku4bntdnCgT4XZHKHN//8QAIRAAAAUEAgMAAAAAAAAAAAAAAQIDBRAABCA0FTAREjH/2gAIAQEAAQUC6G3Yl0wbdiXTBt2IEfAOFwmqb2lt2IcbkTKYILmQPyS1cktRzCdSQ+SISAdX/8QAIREAAgICAgEFAAAAAAAAAAAAAQIAAxARBBIxFCEyUWH/2gAIAQMBAT8Bro7rvc9J+yxOjdccb4YupdnJAhBHmU3Kq6MrtVz7Y5SjrvCsVOxBy/sSy02eZ//EACARAAAGAwADAQAAAAAAAAAAAAABAgMEEBESExQxM2L/2gAIAQIBAT8Bel81a4Hn/kNOdEbVN+tRj1aIjqTGW4vJBqMpB5VSPdGWRzBJwP/EACYQAAECAwcFAQAAAAAAAAAAAAIBEQAgcgMQEjEygZETISIwQGH/2gAIAQEABj8C9BUyWW8hUyWW8hU3uuUCgK+F5Cpv6Ir4pn+rLiFnZu8aQ4jSHEES5qr/AC//xAAlEAABAgMIAwEAAAAAAAAAAAABABEQILEhMDFBYXGh8IHR8VH/2gAIAQEAAT8huOdqJOnxJztRJ0+JOdqIgMQAA5JyWaPhGHbFsQIMOdqIkWj/AEsrHBAuERDMkPsva+y9poJ0Ta3E5umaBDtOw/I//9oADAMBAAIAAwAAABAsEEGoIwGxgOUEOYL/xAAeEQACAgICAwAAAAAAAAAAAAABEQAQQeEhMYGx8P/aAAgBAwEBPxDHXjc+VuMGar2muCJqFUCMychIKmCfYNDffArJDz4AYn//xAAgEQABBAIBBQAAAAAAAAAAAAABABARITFx4UGBsdHw/9oACAECAQE/EOtvfhfU8KIjE+4bJoMKim/JQIOFReIUb9bYzRgBBRtRQsV//8QAIRABAAEDBAIDAAAAAAAAAAAAAREAITEQIEFRcZFAYYH/2gAIAQEAAT8Q+WrVWqtL6koAZV4KmvYjZqEDz9i1yFoE3s81hX82q45keLshRuWWtYzgjQVSMNRb7pPKkFSFHhOjV06I0DWAqbe9hjydkeTClKEh0VFt2oIAMG1BISSgGQD41//Z"));
+        File.WriteAllBytes(webp,Convert.FromBase64String("UklGRo4AAABXRUJQVlA4TIEAAAAvP8APABcgEEhDFIFst0AggQ1zi4nEgonSMPLX6Zn/oMUPjiPbbZuvHO5sglWgBAWgSKlNAV/B8RjR/wmwz7/t/v+nwcRlAEqVAITJOCoxOhNROkLAj3Kgl43BdFkZyCu4xeOaYLosBXqZBRYXjhCNMxHJUcIKAGJsAqCUNZjsIwMA"));
+        File.WriteAllBytes(animatedWebp,Convert.FromBase64String("UklGRsQBAABXRUJQVlA4WAoAAAASAAAAPwAAPwAAQU5JTQYAAAAAAAAAAABBTk1GxgAAAAAAAAAAAD8AAD8AAGQAAAJWUDhMrgAAAC8/wA8AFyAQSOxynWY9gUBiks14OwsEEqAExxxp/oPeGriqbVtVJhaBPkTQpxFIxrgtn5yDy2dE/xW2bduou066+wQAAAAAAAAAAAAAAAAAAACAaymllFL+P/bVJudSVdUipa6qajsjllOR0E8M8kRsT82EqprFiaDMhbsIlnPDuwiec8fnEw77/HT2cd93s4vndpt4u8m5R8foGQ2jZRSCkjXn7awIZSYP+kd+e0FOTUbKAAAAAgAABAAANgAAMAAAZAAAAFZQOEyxAAAALzYADBAfIBAg1HlVY08gQChxI8+zQIDwY1CmpPkPgPbWguPattXkJsHnNEETUIJrNRQBc7dXRUpKAZ7ci9swov8K3DZqwuY2/GI4Go1GIyBJkiRp/xkcbH6NlZm5vnIxs1YoZOt1DgWNQMjO16+tQM2WJAHCu9iTJhDcxZksAf9ldIrnbT7GWursFpRvsZD3oV9ybgF5V/lANmRLgBVZE2CBSPIjwed8oWtZczFVXcgBAA=="));
+        foreach(string supported in new[]{jpeg,progressive,Path.Combine(dir,"orientation-exif6.jpg"),webp})
+        {
+            var reference=await Extract(supported);
+            var actual=await Lumine.Image.Similarity.SimilarityImageExtractor.ExtractAndPublishAsync(
+                Source(supported),(x,_)=>Task.FromResult(x));
+            Require(actual.Status==Lumine.Image.Similarity.SimilarityExtractionStatus.Ready&&
+                actual.Fingerprint is {} fp&&fp.D64==reference.DHash&&fp.P63==reference.P63&&
+                new[]{fp.P255A,fp.P255B,fp.P255C,fp.P255D}.SequenceEqual(reference.P255)&&
+                actual.RasterSha256==reference.Pixels&&actual.Width==reference.Width&&actual.Height==reference.Height,
+                "JPEG/WebP reference parity");
+        }
+        byte[] j=File.ReadAllBytes(jpeg);
+        string multi=Path.Combine(dir,"product-multi.jpg"),trailing=Path.Combine(dir,"product-trailing.jpg");
+        using(var output=File.Create(multi))
+        {
+            output.Write(j,0,2);
+            // MPF signature-only rejection fixture, not a playable MPO.
+            output.Write(new byte[]{255,226,0,6,77,80,70,0});
+            output.Write(j,2,j.Length-2);
+        }
+        using(var output=File.Create(trailing)){output.Write(j);output.Write(j);}
+        foreach(var pair in new[]{(animatedWebp,"animated-webp"),(multi,"multi-picture-jpeg"),(trailing,"jpeg-trailing-data")})
+        {
+            var rejected=await Lumine.Image.Similarity.SimilarityImageExtractor.ExtractAndPublishAsync(
+                Source(pair.Item1),(x,_)=>Task.FromResult(x));
+            Require(rejected.Status==Lumine.Image.Similarity.SimilarityExtractionStatus.Unsupported&&
+                rejected.Fingerprint is null&&rejected.Reason==pair.Item2,"multi-image or trailing data rejected");
+        }
+        Console.WriteLine("[similarity-843-static-formats] PASS baseline/progressive/EXIF JPEG, static WebP, actual animated WebP, MPF and concatenated JPEG rejection");
         var stale=Source(Path.Combine(dir,"product-extractor-0.png"));
         bool called=false;
         try
@@ -660,7 +696,7 @@ internal static class ImageSimilarityComparison
             catch(OperationCanceledException) when(stop.IsCancellationRequested){Require(!called,"no cancelled publication");}
         }
         Require(File.ReadAllBytes(stale.SourcePath).SequenceEqual(original),"source bytes unchanged");
-        Console.WriteLine("[similarity-843-product-extractor] PASS static PNG/BMP parity, publication guard, APNG/non-supported-format rejection, stale/cancel and source preservation");
+        Console.WriteLine("[similarity-843-product-extractor] PASS static PNG/BMP/JPEG/WebP parity, publication guard, multi-image rejection, stale/cancel and source preservation");
     }
 
     // Eight disjoint 8-bit slices: any <=6-bit neighbor has at least two
