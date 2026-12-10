@@ -106,6 +106,75 @@ internal static class SimilarityPersistenceSmoke
         Require(!await repo.StoreSimilaritySignatureAsync(established,SimilaritySignatureStatus.Ready,zero,
             discoveredTechnical:technical),"concurrent/already established identity not replaced");
         Console.WriteLine("[similarity-843-discovery] PASS incomplete scope, root guard, atomic rollback/retry and no overwrite");
+
+        // Exact-size enumeration is independent of decoded signatures.
+        // Separate library fixture preserves existing migration counts.
+        string sizedRoot=Path.Combine(root,"size-candidates");
+        Directory.CreateDirectory(sizedRoot);
+        var sized=await repo.RegisterLibraryAsync("Exact size",sizedRoot);
+        var batch=Enumerable.Range(0,300).Select(i=>new AssetUpsert(
+            $"same-{i:D4}.png",777,now)).Concat([
+                new AssetUpsert("different.png",778,now),
+                new AssetUpsert("empty.png",0,now)]).ToArray();
+        await repo.UpsertAssetsAsync(sized.Id,batch);
+        await repo.UpsertAssetsAsync(foreign.Id,[new AssetUpsert("foreign-same.png",777,now)]);
+        var query=await repo.GetAssetAsync(sized.Id,"same-0000.png")??throw new InvalidOperationException("missing size source");
+        var expectedIds=new List<long>();
+        for(int i=1;i<300;i++)
+        {
+            var item=await repo.GetAssetAsync(sized.Id,$"same-{i:D4}.png")
+                ??throw new InvalidOperationException("missing size candidate");
+            expectedIds.Add(item.Id);
+        }
+        expectedIds.Sort();
+        Require(await repo.GetSimilaritySourceStampAsync(sized.Id,query.Id) is null,"size query needs no technical identity");
+        var page=await repo.GetExactSizeCandidatesAsync(a.CatalogIdentity,sized.Id,query.Id,query.SourceRevision,64)
+            ??throw new InvalidOperationException("missing exact size page");
+        Require(page.TotalCandidates==299&&page.FileSize==777&&page.HasMore&&
+            page.Candidates.Select(x=>x.AssetId).SequenceEqual(expectedIds.Take(64)),"first exact size page/count/scope");
+        var enumerated=new List<long>();
+        int pages=0;
+        while(true)
+        {
+            Require(page.TotalCandidates==299&&page.Candidates.Count<=64&&
+                page.Candidates.All(x=>x.SourceRevision>0),"bounded size page");
+            enumerated.AddRange(page.Candidates.Select(x=>x.AssetId));pages++;
+            if(!page.HasMore)break;
+            Require(page.NextAfterAssetId.HasValue&&pages<10,"size cursor progress");
+            page=await repo.GetExactSizeCandidatesAsync(a.CatalogIdentity,sized.Id,query.Id,
+                query.SourceRevision,64,page.NextAfterAssetId!.Value)
+                ??throw new InvalidOperationException("size continuation missing");
+        }
+        Require(pages==5&&enumerated.SequenceEqual(expectedIds)&&page.NextAfterAssetId is null,"full keyset oracle");
+        var maxPage=await repo.GetExactSizeCandidatesAsync(a.CatalogIdentity,sized.Id,query.Id,query.SourceRevision,256);
+        Require(maxPage is {HasMore:true}&&maxPage.Candidates.Count==256,"maximum bounded page");
+        Require(await repo.GetExactSizeCandidatesAsync(new string('F',32),sized.Id,query.Id,query.SourceRevision) is null,
+            "foreign catalog size query rejected");
+        Require(await repo.GetExactSizeCandidatesAsync(a.CatalogIdentity,foreign.Id,query.Id,query.SourceRevision) is null,
+            "foreign source size query rejected");
+        Require(await repo.GetExactSizeCandidatesAsync(a.CatalogIdentity,sized.Id,query.Id,query.SourceRevision+1) is null,
+            "wrong source revision rejected");
+        var empty=await repo.GetAssetAsync(sized.Id,"empty.png")??throw new InvalidOperationException("missing empty source");
+        Require((await repo.GetExactSizeCandidatesAsync(a.CatalogIdentity,sized.Id,empty.Id,empty.SourceRevision)) is
+            {TotalCandidates:0,HasMore:false},"no same-size candidate");
+        using(var stopSize=new CancellationTokenSource())
+        {
+            stopSize.Cancel();
+            try
+            {
+                _=await repo.GetExactSizeCandidatesAsync(a.CatalogIdentity,sized.Id,query.Id,query.SourceRevision,token:stopSize.Token);
+                throw new InvalidOperationException("size query cancellation ignored");
+            }
+            catch(OperationCanceledException) when(stopSize.IsCancellationRequested){}
+        }
+        await repo.UpsertAssetsAsync(sized.Id,[new AssetUpsert(query.RelativePath,778,now.AddSeconds(1))]);
+        Require(await repo.GetExactSizeCandidatesAsync(a.CatalogIdentity,sized.Id,query.Id,query.SourceRevision) is null,
+            "source update invalidates continuation");
+        var latest=await repo.GetAssetAsync(sized.Id,query.RelativePath)??throw new InvalidOperationException("source disappeared");
+        Require((await repo.GetExactSizeCandidatesAsync(a.CatalogIdentity,sized.Id,latest.Id,latest.SourceRevision)) is
+            {TotalCandidates:1,HasMore:false},"updated source size");
+        Console.WriteLine("[similarity-843-exact-size] PASS unprobed source, 299 candidates, five keyset pages, exact count, scope/revision, cancellation");
+
         // Real v15 upgrade fixture: only remove the new derived table
         // and migration row. Preserve all prior tables, assets and identity.
         await using(var conn=await db.OpenConnectionAsync(CancellationToken.None))

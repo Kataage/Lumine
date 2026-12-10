@@ -110,6 +110,14 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
             },token).ConfigureAwait(false);
     }
 
+    // A read-only catalog query, no decode or byte verification. No
+    // implicit scan at construction or startup; caller requests each page.
+    internal Task<SimilarityExactSizePage?> FindExactSizeCandidatesAsync(
+        string catalogIdentity,long libraryId,long sourceId,long sourceRevision,
+        int limit=64,long afterAssetId=0,CancellationToken token=default)
+        => Task.Run(()=>repository.GetExactSizeCandidatesAsync(catalogIdentity,libraryId,
+            sourceId,sourceRevision,limit,afterAssetId,token),token);
+
     // Explicit pair from a displayed catalog snapshot. No automatic file
     // action, exact-duplicate discovery across the library, or persisted hash.
     // Shared process-wide lease with analysis; no unbounded queued work.
