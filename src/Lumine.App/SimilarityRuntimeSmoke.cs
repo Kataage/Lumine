@@ -103,7 +103,12 @@ internal static class SimilarityRuntimeSmoke
             var visual=await service.CompareVisualPairAsync(snapshot.CatalogIdentity,lib.Id,
                 a.Id,a.SourceRevision,b.Id,b.SourceRevision,token).ConfigureAwait(false);
             Require(visual.Status==SimilarityVisualPairStatus.Compared&&visual.Evidence is {NormalizedRasterDigestMatches:true} detail&&
-                detail.Local.MaxWhiteRgb==0&&detail.Local.MaxAlpha==0,"actual guarded visual comparison");
+                detail.Local.MaxWhiteRgb==0&&detail.Local.MaxAlpha==0&&visual.Geometry is null,"actual guarded visual comparison");
+            var geometry=await service.CompareVisualPairAsync(snapshot.CatalogIdentity,lib.Id,
+                a.Id,a.SourceRevision,b.Id,b.SourceRevision,token,includeGeometry:true).ConfigureAwait(false);
+            Require(geometry.Status==SimilarityVisualPairStatus.Compared&&geometry.Geometry is {Count:26} hypotheses&&
+                hypotheses[0].Local.MaxWhiteRgb==0&&hypotheses[0].Local.MaxAlpha==0,
+                "explicit guarded geometry comparison");
             Require((await service.CompareVisualPairAsync(snapshot.CatalogIdentity,lib.Id,
                 a.Id,a.SourceRevision,b.Id,b.SourceRevision+1,token).ConfigureAwait(false)).Status==
                 SimilarityVisualPairStatus.CatalogChanged,"visual stale displayed revision rejected");

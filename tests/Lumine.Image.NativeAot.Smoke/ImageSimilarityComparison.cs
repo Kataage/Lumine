@@ -292,6 +292,7 @@ internal static class ImageSimilarityComparison
         SimilarityCandidateContractSmoke.Run();
         await CompareProductExtractor(dir);
         await CompareProductLocalDifferences(dir);
+        await CompareProductGeometry(dir);
         CompareIndex();
         Console.WriteLine("[similarity-843-suite] PASS stable decoder fixtures, byte/pixel distinction, deterministic features, cancellation and exact Hamming parity");
     }
@@ -744,6 +745,67 @@ internal static class ImageSimilarityComparison
             (value,_)=>Task.FromResult(value));
         Require(plain.DetailedGrid is null&&plain.Fingerprint==a.Fingerprint,"normal extraction no detailed grid allocation");
         Console.WriteLine("[similarity-843-product-local] PASS independent reference parity, copy/resize/edit/color/alpha and opt-in grid");
+    }
+
+    private static async Task CompareProductGeometry(string dir)
+    {
+        async Task<Lumine.Image.Similarity.SimilarityExtractionResult> Detailed(string name)
+        {
+            string path=Path.Combine(dir,name);var f=new FileInfo(path);
+            return await Lumine.Image.Similarity.SimilarityImageExtractor.ExtractAndPublishAsync(
+                new FullResolutionSource(path,f.Length,f.LastWriteTimeUtc.Ticks,Lumine.Core.FileSourceIdentityProbe.Read(path).Value),
+                (value,_)=>Task.FromResult(value),includeDetailedGrid:true);
+        }
+        var a=await Detailed("derivative-0.png");
+        int rotations=0,crops=0;
+        var watch=Stopwatch.StartNew();
+        for(int turn=0;turn<4;turn++)foreach(bool mirror in new[]{false,true})
+        {
+            var b=await Detailed($"derivative-0-r{turn}-{mirror}.png");
+            var rows=Lumine.Image.Similarity.SimilarityGeometryComparer.Compare(a,b);
+            Require(rows.Count==26&&rows.Count(x=>x.Kind==Lumine.Image.Similarity.SimilarityGeometryKind.RotateMirror)==8,
+                "bounded geometry coverage");
+            var match=rows.Single(x=>x.Kind==Lumine.Image.Similarity.SimilarityGeometryKind.RotateMirror&&
+                x.ClockwiseQuarterTurns==turn&&x.MirrorAfterRotation==mirror);
+            Require(match.Local.MaxWhiteRgb==0&&match.Local.MaxAlpha==0&&match.Local.MaxBlackRgb==0&&
+                match.RelativeAspectError==0,"actual transformed raster grid parity");
+            rotations++;
+        }
+        var reference=await Extract(Path.Combine(dir,"derivative-0.png"));
+        foreach(var pos in new[]{(X:16,Y:16),(X:0,Y:0),(X:32,Y:32),(X:7,Y:23)})
+        {
+            string name=$"derivative-0-crop-{pos.X}-{pos.Y}.png";
+            var b=await Detailed(name);
+            var expected=Describe("query",(await Extract(Path.Combine(dir,name))).Color);
+            var rows=Lumine.Image.Similarity.SimilarityGeometryComparer.Compare(a,b);
+            var reverse=Lumine.Image.Similarity.SimilarityGeometryComparer.Compare(b,a);
+            foreach(var row in rows.Where(x=>x.Kind==Lumine.Image.Similarity.SimilarityGeometryKind.CropLeft))
+            {
+                var metric=VariantMetrics(CropGrid(reference.Color,row.CropX,row.CropY,row.CropSide),expected);
+                Require(Math.Abs(metric[2]-row.Local.MeanWhiteRgb)<1e-8&&
+                    Math.Abs(metric[3]-row.Local.MaxWhiteRgb)<1e-8,"independent crop-grid reference parity");
+                var other=reverse.Single(x=>x.Kind==Lumine.Image.Similarity.SimilarityGeometryKind.CropRight&&
+                    x.CropX==row.CropX&&x.CropY==row.CropY);
+                Require(other.Local==row.Local,"both crop directions symmetric evidence");
+            }
+            crops++;
+        }
+        var transparent=await Detailed("transparent.png");
+        var opaque=await Detailed("opaque.png");
+        var alpha=Lumine.Image.Similarity.SimilarityGeometryComparer.Compare(transparent,opaque);
+        Require(alpha[0].Local.MaxWhiteRgb==0&&alpha[0].Local.MaxAlpha==255&&alpha[0].Local.MaxBlackRgb==255,
+            "geometry preserves alpha distinction");
+        using(var stop=new CancellationTokenSource())
+        {
+            stop.Cancel();
+            try
+            {
+                _=Lumine.Image.Similarity.SimilarityGeometryComparer.Compare(a,a,stop.Token);
+                throw new InvalidOperationException("geometry pre-cancel ignored");
+            }
+            catch(OperationCanceledException) when(stop.IsCancellationRequested){}
+        }
+        Console.WriteLine(FormattableString.Invariant($"[similarity-843-product-geometry] PASS rotations={rotations} crops={crops} hypotheses=26 independent crop parity, both directions, alpha and cancellation; elapsed_ms={watch.Elapsed.TotalMilliseconds:F3} includes_decode_and_reference=true"));
     }
 
     // Eight disjoint 8-bit slices: any <=6-bit neighbor has at least two

@@ -21,7 +21,8 @@ internal sealed record SimilarityExactPairResult(SimilarityExactPairStatus Statu
     SimilarityByteEvidence? Evidence=null);
 
 internal enum SimilarityVisualPairStatus { Compared, Unsupported, BudgetExceeded, Busy, SourceUnavailable, CatalogChanged }
-internal sealed record SimilarityVisualPairResult(SimilarityVisualPairStatus Status,SimilarityVisualEvidence? Evidence=null);
+internal sealed record SimilarityVisualPairResult(SimilarityVisualPairStatus Status,SimilarityVisualEvidence? Evidence=null,
+    IReadOnlyList<SimilarityGeometryEvidence>? Geometry=null);
 
 // Explicit single-asset or pair operation only. No constructor I/O, automatic scan,
 // background worker, global feature cache, user-data writes or UI command yet.
@@ -182,7 +183,7 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
     // technical metadata, signature writes or stored detailed grid.
     internal async Task<SimilarityVisualPairResult> CompareVisualPairAsync(
         string catalogIdentity,long libraryId,long leftId,long leftRevision,
-        long rightId,long rightRevision,CancellationToken token=default)
+        long rightId,long rightRevision,CancellationToken token=default,bool includeGeometry=false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(catalogIdentity);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
@@ -222,13 +223,14 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                                 {
                                     if(y.Status!=SimilarityExtractionStatus.Ready)return Unavailable(y);
                                     var evidence=SimilarityVisualComparer.Compare(x,y,innerToken);
+                                    var geometry=includeGeometry?SimilarityGeometryComparer.Compare(x,y,innerToken):null;
                                     if(!TryResolve(a,out string currentLeft)||!TryResolve(b,out string currentRight)||
                                         !string.Equals(left,currentLeft,StringComparison.Ordinal)||
                                         !string.Equals(right,currentRight,StringComparison.Ordinal))
                                         return new(SimilarityVisualPairStatus.SourceUnavailable);
                                     if(!await repository.AreSimilarityPairSourcesCurrentAsync(a,b,innerToken).ConfigureAwait(false))
                                         return new(SimilarityVisualPairStatus.CatalogChanged);
-                                    return new(SimilarityVisualPairStatus.Compared,evidence);
+                                    return new(SimilarityVisualPairStatus.Compared,evidence,geometry);
                                 },ct,includeDetailedGrid:true).ConfigureAwait(false);
                         },token,includeDetailedGrid:true).ConfigureAwait(false);
                 }

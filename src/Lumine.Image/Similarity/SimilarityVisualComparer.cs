@@ -43,6 +43,14 @@ public static class SimilarityVisualComparer
             a.DetailedGrid is not { } ag||b.DetailedGrid is not { } bg||
             a.RasterSha256 is null||b.RasterSha256 is null)
             throw new ArgumentException("Both sources require successful detailed extraction.");
+        var local=CompareGrids(ag,bg,token);
+        return new(a.Width,a.Height,b.Width,b.Height,SimilarityCandidateSearch.Distances(af,bf),local,
+            a.Width==b.Width&&a.Height==b.Height&&string.Equals(a.RasterSha256,b.RasterSha256,StringComparison.Ordinal));
+    }
+
+    internal static SimilarityLocalDifference CompareGrids(SimilarityRasterGrid ag,SimilarityRasterGrid bg,
+        CancellationToken token)
+    {
         const int side=SimilarityRasterGrid.Side;
         double sum=0,max=0,alphaMax=0,blackMax=0;
         Span<double> top=stackalloc double[4];top.Clear();
@@ -69,9 +77,7 @@ public static class SimilarityVisualComparer
             }
         }
         token.ThrowIfCancellationRequested();
-        var local=new SimilarityLocalDifference(sum/(side*side),max,(top[0]+top[1]+top[2]+top[3])/4,
+        return new(sum/(side*side),max,(top[0]+top[1]+top[2]+top[3])/4,
             alphaMax,blackMax,worstX,worstY);
-        return new(a.Width,a.Height,b.Width,b.Height,SimilarityCandidateSearch.Distances(af,bf),local,
-            a.Width==b.Width&&a.Height==b.Height&&string.Equals(a.RasterSha256,b.RasterSha256,StringComparison.Ordinal));
     }
 }
