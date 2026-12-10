@@ -292,6 +292,7 @@ internal static class ImageSimilarityComparison
         SimilarityCandidateContractSmoke.Run();
         await CompareProductExtractor(dir);
         await CompareProductLocalDifferences(dir);
+        await ComparePreviewRaster(dir);
         await CompareProductGeometry(dir);
         await CompareGeometrySearch(dir);
         CompareIndex();
@@ -746,6 +747,44 @@ internal static class ImageSimilarityComparison
             (value,_)=>Task.FromResult(value));
         Require(plain.DetailedGrid is null&&plain.Fingerprint==a.Fingerprint,"normal extraction no detailed grid allocation");
         Console.WriteLine("[similarity-843-product-local] PASS independent reference parity, copy/resize/edit/color/alpha and opt-in grid");
+    }
+
+    private static async Task ComparePreviewRaster(string dir)
+    {
+        var fixture=Make(Path.Combine(dir,"preview-wide.png"),1024,64,
+            (x,y)=>((byte)(x%251),(byte)(y*3),(byte)((x+y)%253)));
+        async Task<Lumine.Image.Similarity.SimilarityExtractionResult> Read(string path,bool preview)
+        {
+            var f=new FileInfo(path);
+            return await Lumine.Image.Similarity.SimilarityImageExtractor.ExtractAndPublishAsync(
+                new FullResolutionSource(path,f.Length,f.LastWriteTimeUtc.Ticks,Lumine.Core.FileSourceIdentityProbe.Read(path).Value),
+                (value,_)=>Task.FromResult(value),includePreview:preview);
+        }
+        var normal=await Read(fixture.Path,false);var opt=await Read(fixture.Path,true);
+        var raster=opt.Preview??throw new InvalidOperationException("Missing preview.");
+        Require(normal.Preview is null&&normal.Fingerprint==opt.Fingerprint&&normal.RasterSha256==opt.RasterSha256,
+            "preview opt-in does not change signature");
+        Require(raster.Width==512&&raster.Height==32&&raster.ByteCount==512*32*4,"aspect and memory cap");
+        byte[] row=new byte[raster.Width*4];
+        for(int y=0;y<raster.Height;y++)
+        {
+            raster.CopyRowTo(y,row);
+            for(int x=0;x<raster.Width;x++)
+            {
+                var pixel=Pixel(fixture,x*2+1,y*2+1);
+                int i=x*4;
+                Require(row[i]==pixel.B&&row[i+1]==pixel.G&&row[i+2]==pixel.R&&row[i+3]==255,
+                    "independent nearest-center BGRA oracle");
+            }
+        }
+        var transparent=(await Read(Path.Combine(dir,"transparent.png"),true)).Preview!;
+        var hidden=(await Read(Path.Combine(dir,"hidden.png"),true)).Preview!;
+        Require(transparent.Width==Side&&transparent.Height==Side,"no upscale");
+        byte[] alpha=new byte[Side*4],other=new byte[Side*4];
+        transparent.CopyRowTo(0,alpha);hidden.CopyRowTo(0,other);
+        Require(alpha.SequenceEqual(other)&&alpha.Take(64*4).All(v=>v==0)&&alpha.Skip(64*4).All(v=>v==255),
+            "premultiplied hidden RGB and alpha");
+        Console.WriteLine("[similarity-843-preview-raster] PASS bounded aspect/no upscale, independent BGRA oracle, alpha and unchanged descriptor");
     }
 
     private static async Task CompareProductGeometry(string dir)

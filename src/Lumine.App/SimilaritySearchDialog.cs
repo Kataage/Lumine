@@ -10,8 +10,8 @@ using Lumine.Library;
 namespace Lumine.App;
 
 // Explicit modal search, no work at construction/open. This initial mounted
-// UI exposes numeric evidence; image previews and relation confirmation are
-// separate stages. All operations are joined on close/runtime retirement.
+// UI exposes numeric evidence and explicit pair previews; relation confirmation
+// is a separate stage. Operations joined on close/runtime retirement.
 internal sealed class SimilaritySearchDialog
 {
     private sealed record Candidate(SimilarityReviewTarget Target,string Name,string Evidence)
@@ -29,6 +29,7 @@ internal sealed class SimilaritySearchDialog
     private readonly TextBlock _status=Text("検索条件を指定してください。");
     private readonly TextBlock _coverage=Text("");
     private readonly TextBlock _details=Text("");
+    private readonly SimilarityPairPreviewPanel _preview=new();
     private readonly TextBox _d=Radius("0～64");
     private readonly TextBox _p=Radius("0～63");
     private readonly TextBox _q=Radius("0～255");
@@ -63,14 +64,15 @@ internal sealed class SimilaritySearchDialog
         _next=ButtonFor("次の候補ページ",()=>SearchAsync(3));actions.Children.Add(_next);
         _check=ButtonFor("検索結果を再確認",CheckAsync);actions.Children.Add(_check);
         _exact=ButtonFor("実バイト照合",()=>CompareAsync(0));actions.Children.Add(_exact);
-        _visual=ButtonFor("局所差分を比較",()=>CompareAsync(1));actions.Children.Add(_visual);
+        _visual=ButtonFor("画像を並べて比較",()=>CompareAsync(1));actions.Children.Add(_visual);
         _geometry=ButtonFor("回転・切り抜きを比較",()=>CompareAsync(2));actions.Children.Add(_geometry);
-        body.Children.Add(actions);body.Children.Add(_details);body.Children.Add(_status);
+        body.Children.Add(actions);body.Children.Add(_preview.Control);body.Children.Add(_details);body.Children.Add(_status);
         var root=new Grid{RowDefinitions=new RowDefinitions("*,Auto"),Margin=new Thickness(12)};
         root.Children.Add(new ScrollViewer{Content=body});
         var close=LumineDesign.ConfigureSecondaryButton(new Button{Content="閉じる",HorizontalAlignment=HorizontalAlignment.Right});
         close.Click+=(_,_)=>RequestClose();Grid.SetRow(close,1);root.Children.Add(close);
         _window.Content=root;
+        _window.Closing+=(_,_)=>MarkClosed();
         _window.Closed+=(_,_)=>MarkClosed();
         RefreshButtons();
     }
@@ -91,7 +93,7 @@ internal sealed class SimilaritySearchDialog
     internal async Task ShowAsync(Window owner)=>await _window.ShowDialog(owner);
     private void MarkClosed()
     {
-        if(_closed)return;_closed=true;_session.Close();_lifetime.Cancel();
+        if(_closed)return;_closed=true;_session.Close();_lifetime.Cancel();_preview.Clear();
     }
     internal void RequestClose()
     {
@@ -99,8 +101,9 @@ internal sealed class SimilaritySearchDialog
     }
     internal async Task CloseAndDrainAsync()
     {
-        MarkClosed();await _operation;
-        if(!_disposed){_disposed=true;_lifetime.Dispose();}
+        MarkClosed();
+        try{await _operation;await _preview.DrainAsync();}
+        finally{if(!_disposed){_disposed=true;_lifetime.Dispose();}}
     }
     private async Task ExecuteAsync(Func<Task> work)
     {
@@ -111,7 +114,7 @@ internal sealed class SimilaritySearchDialog
     }
     private async Task ExecuteCoreAsync(Func<Task> work)
     {
-        try{await work();}
+        try{await _preview.DrainAsync();await work();}
         catch(OperationCanceledException) when(_lifetime.IsCancellationRequested){}
         catch(Exception ex)
         {
@@ -139,6 +142,7 @@ internal sealed class SimilaritySearchDialog
     }
     private void ClearRows()
     {
+        _preview.Clear();
         _binding=true;
         try{_list.ItemsSource=Array.Empty<Candidate>();_coverage.Text="";_details.Text="";}
         finally{_binding=false;}
@@ -224,7 +228,7 @@ internal sealed class SimilaritySearchDialog
     private void SelectionChanged()
     {
         if(_closed||_binding||_running)return;
-        _details.Text="";
+        _preview.Clear();_details.Text="";
         if(_list.SelectedItem is Candidate row&&!_session.SelectTarget(row.Target))
         {_session.Invalidate();ClearRows();_status.Text="候補を再検索してください。";}
         else if(_list.SelectedItem is not Candidate)
@@ -237,6 +241,7 @@ internal sealed class SimilaritySearchDialog
     }
     private async Task CheckAsync()
     {
+        _preview.Clear();
         var completion=await _session.CheckObservationAsync(_lifetime.Token);
         if(_closed)return;
         _details.Text="";
@@ -246,9 +251,9 @@ internal sealed class SimilaritySearchDialog
     }
     private async Task CompareAsync(int mode)
     {
-        _details.Text="";
+        _preview.Clear();_details.Text="";
         var completion=mode==0?await _session.VerifyExactAsync(_lifetime.Token):
-            await _session.CompareVisualAsync(mode==2,_lifetime.Token);
+            await _session.CompareVisualAsync(mode==2,_lifetime.Token,includePreview:true);
         if(_closed)return;
         if(completion!=SimilarityRequestCompletion.Applied){_status.Text="比較できませんでした。";return;}
         var s=_session.State;
@@ -263,6 +268,10 @@ internal sealed class SimilaritySearchDialog
         }
         else if(s.Visual is {Status:SimilarityVisualPairStatus.Compared,Evidence:{ } visual})
         {
+            var pair=_session.TakePreviews();
+            if(pair is null)throw new InvalidOperationException("Comparison preview unavailable.");
+            await _preview.ShowAsync(pair,_lifetime.Token);
+            if(_closed)return;
             var l=visual.Local;
             _details.Text=FormattableString.Invariant($"局所差分（0～255） 平均 {l.MeanWhiteRgb:F2} / 最大 {l.MaxWhiteRgb:F2} / 上位4平均 {l.TopFourMeanWhiteRgb:F2}\n透過 {l.MaxAlpha:F2} / 黒背景 {l.MaxBlackRgb:F2}。画素ダイジェスト一致: {visual.NormalizedRasterDigestMatches}。同一性の確定ではありません。");
             if(s.Visual.Geometry is { } hypotheses)

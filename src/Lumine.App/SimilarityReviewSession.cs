@@ -110,10 +110,21 @@ internal sealed class SimilarityReviewSession(SimilarityAnalysisCoordinator coor
             s.Source.AssetId,s.Source.Revision,s.Target!.AssetId,s.Target.Revision,ct),
             (s,r)=>s with{ExactPair=r,Visual=null},true,false,token);
 
-    internal Task<SimilarityRequestCompletion> CompareVisualAsync(bool geometry=false,CancellationToken token=default)
+    internal Task<SimilarityRequestCompletion> CompareVisualAsync(bool geometry=false,CancellationToken token=default,bool includePreview=false)
         =>RunAsync((s,ct)=>coordinator.CompareVisualPairAsync(s.Source!.CatalogIdentity,s.Source.LibraryId,
-            s.Source.AssetId,s.Source.Revision,s.Target!.AssetId,s.Target.Revision,ct,includeGeometry:geometry),
+            s.Source.AssetId,s.Source.Revision,s.Target!.AssetId,s.Target.Revision,ct,includeGeometry:geometry,includePreview:includePreview),
             (s,r)=>s with{Visual=r,ExactPair=null},true,false,token);
+
+    internal SimilarityPreviewPair? TakePreviews()
+    {
+        lock(_gate)
+        {
+            var visual=_state.Visual;
+            if(visual?.Previews is not { } pair)return null;
+            _state=_state with{Visual=visual with{Previews=null}};
+            return pair;
+        }
+    }
 
     internal Task<SimilarityRequestCompletion> CheckObservationAsync(CancellationToken token=default)
         =>RunAsync((s,ct)=>coordinator.CheckObservationAsync((s.Near?.Observation??s.Geometry?.Observation)!,ct),

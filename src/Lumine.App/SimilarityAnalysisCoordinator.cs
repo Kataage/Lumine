@@ -24,7 +24,9 @@ internal sealed record SimilarityExactPairResult(SimilarityExactPairStatus Statu
 internal enum SimilarityVisualPairStatus { Compared, Unsupported, BudgetExceeded, Busy, SourceUnavailable, CatalogChanged }
 internal sealed record SimilarityReviewedPair(SimilaritySourceStamp Left,SimilaritySourceStamp Right);
 internal sealed record SimilarityVisualPairResult(SimilarityVisualPairStatus Status,SimilarityVisualEvidence? Evidence=null,
-    IReadOnlyList<SimilarityGeometryEvidence>? Geometry=null,SimilarityReviewedPair? Review=null);
+    IReadOnlyList<SimilarityGeometryEvidence>? Geometry=null,SimilarityReviewedPair? Review=null,
+    SimilarityPreviewPair? Previews=null);
+internal sealed record SimilarityPreviewPair(SimilarityPreviewRaster Left,SimilarityPreviewRaster Right);
 internal enum SimilarityRelationActionStatus { Created, AlreadyExists, ReviewRequired, SourceUnavailable, CatalogChanged, Busy }
 internal sealed record SimilarityRelationActionResult(SimilarityRelationActionStatus Status,SimilarityRelationReceipt? Receipt=null);
 
@@ -227,7 +229,7 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
     // technical metadata, signature writes or stored detailed grid.
     internal async Task<SimilarityVisualPairResult> CompareVisualPairAsync(
         string catalogIdentity,long libraryId,long leftId,long leftRevision,
-        long rightId,long rightRevision,CancellationToken token=default,bool includeGeometry=false)
+        long rightId,long rightRevision,CancellationToken token=default,bool includeGeometry=false,bool includePreview=false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(catalogIdentity);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
@@ -274,9 +276,12 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                                         return new(SimilarityVisualPairStatus.SourceUnavailable);
                                     if(!await repository.AreSimilarityPairSourcesCurrentAsync(a,b,innerToken).ConfigureAwait(false))
                                         return new(SimilarityVisualPairStatus.CatalogChanged);
-                                    return new(SimilarityVisualPairStatus.Compared,evidence,geometry,new SimilarityReviewedPair(a,b));
-                                },ct,includeDetailedGrid:true).ConfigureAwait(false);
-                        },token,includeDetailedGrid:true).ConfigureAwait(false);
+                                    var previews=includePreview?new SimilarityPreviewPair(
+                                        x.Preview??throw new InvalidDataException("Left preview missing."),
+                                        y.Preview??throw new InvalidDataException("Right preview missing.")):null;
+                                    return new(SimilarityVisualPairStatus.Compared,evidence,geometry,new SimilarityReviewedPair(a,b),previews);
+                                },ct,includeDetailedGrid:true,includePreview:includePreview).ConfigureAwait(false);
+                        },token,includeDetailedGrid:true,includePreview:includePreview).ConfigureAwait(false);
                 }
                 catch(IOException){return new(SimilarityVisualPairStatus.SourceUnavailable);}
                 catch(UnauthorizedAccessException){return new(SimilarityVisualPairStatus.SourceUnavailable);}
