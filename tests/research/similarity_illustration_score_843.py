@@ -38,6 +38,12 @@ def score(oracle, runs, split, k, policy_hash):
             labels[q][c] = label
     if set(runs["queries"]) != set(labels):
         raise ValueError("missing or unexpected queries")
+    if set(runs["analysis"]) != set(available) or runs["total"] != len(available):
+        raise ValueError("analysis roster is missing an image or leaking across splits")
+    non_ready = collections.Counter(x for x in runs["analysis"].values() if x != "Stored")
+    if runs["ready"] != len(available) - sum(non_ready.values()):
+        raise ValueError("ready coverage and recorded analysis disagree")
+    cannot_query = collections.Counter()
     saw = {"near": collections.Counter(), "geometry": collections.Counter()}
     totals = collections.Counter()
     unjudged = collections.Counter()
@@ -49,6 +55,11 @@ def score(oracle, runs, split, k, policy_hash):
         result = runs["queries"][q]
         for mode in ("near", "geometry"):
             ranked = result[mode]
+            status = result[mode + "_status"]
+            if status != "Compared":
+                cannot_query[f"{mode}:{status}"] += 1
+                if ranked:
+                    raise ValueError(f"incomplete {mode} returned candidates for {q}")
             if (not isinstance(ranked, list) or len(ranked) > 64 or len(ranked) != len(set(ranked))
                     or q in ranked or not set(ranked) <= set(available)):
                 raise ValueError(f"invalid {mode} result for {q}")
@@ -79,7 +90,8 @@ def score(oracle, runs, split, k, policy_hash):
             hits_by_label=dict(saw[mode]), judged_labels=dict(totals),
         )
     return dict(split=split, k=k, policy_sha256=policy_hash, queries=len(labels),
-                modes=modes, exact=dict(judged=sum(totals.values()), unknown=dict(exact_unknown),
+                coverage=dict(total=runs["total"], ready=runs["ready"], non_ready=dict(non_ready),
+                              failed_queries=dict(cannot_query)), modes=modes, exact=dict(judged=sum(totals.values()), unknown=dict(exact_unknown),
                     false_identical=false_identical, missed_exact=missed_exact))
 
 
@@ -103,6 +115,8 @@ def main():
     exact = result["exact"]
     if exact["false_identical"] or exact["missed_exact"] or exact["unknown"]:
         raise SystemExit(2)  # incomplete evidence is not an exact-verification pass
+    if result["coverage"]["failed_queries"] or result["coverage"]["non_ready"]:
+        raise SystemExit(3)  # provisional output; incomplete ranking coverage
 
 
 if __name__ == "__main__":

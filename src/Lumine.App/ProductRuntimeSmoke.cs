@@ -17,6 +17,12 @@ internal static class ProductRuntimeSmoke
     {
         ArgumentNullException.ThrowIfNull(args);
 
+        if (SimilarityPilotInput.Optional(args,SimilarityPilotInput.RootFlag) is not null)
+            return AppDataPaths.FromRoot(SimilarityPilotInput.ResolveFreshData(args)) with
+            {
+                LocationKind=AppDataLocationKind.Custom
+            };
+
         var explicitDataDirectory =
             GetOptionalValue(
                 args,
@@ -37,6 +43,11 @@ internal static class ProductRuntimeSmoke
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(host);
+        if(SimilarityPilotInput.Optional(args,SimilarityPilotInput.RootFlag) is not null)
+        {
+            await SimilarityPilotRuntime.RunAsync(args,host,cancellationToken).ConfigureAwait(false);
+            return;
+        }
 
         var libraryDirectory = GetRequiredValue(
             args,
