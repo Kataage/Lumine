@@ -166,14 +166,18 @@ public sealed partial class LibraryRepository
     private const string SimilarityEligibleJoin="""
         FROM assets a
         JOIN libraries l ON l.id=a.library_id AND l.is_enabled=1
-        JOIN asset_technical_metadata t ON t.asset_id=a.id AND t.source_revision=a.source_revision
+        JOIN asset_technical_metadata t ON t.asset_id=a.id
         JOIN asset_similarity_signature s ON s.asset_id=a.id
+        """;
+
+    private const string SimilarityCurrentRowsWhere="""
+        WHERE a.library_id=$library
+            AND t.source_revision=a.source_revision
             AND s.source_revision=a.source_revision
             AND s.source_size=a.file_size
             AND s.source_modified_utc_ticks=a.modified_at_utc_ticks
             AND s.source_identity=t.source_identity
             AND s.descriptor_version=$version
-        WHERE a.library_id=$library
         """;
 
     public async Task<SimilaritySourceStamp?> GetSimilaritySourceStampAsync(long libraryId,long assetId,
@@ -384,7 +388,7 @@ public sealed partial class LibraryRepository
                        count(CASE WHEN s.status=1 THEN 1 END),
                        count(CASE WHEN s.status=2 THEN 1 END),
                        count(CASE WHEN s.status=3 THEN 1 END)
-                """+" "+SimilarityEligibleJoin;
+                """+" "+SimilarityEligibleJoin+" "+SimilarityCurrentRowsWhere;
             counts.Parameters.AddWithValue("$library",libraryId);
             counts.Parameters.AddWithValue("$version",SimilarityDescriptorContract.Version);
             await using var rd=await counts.ExecuteReaderAsync(token).ConfigureAwait(false);
@@ -398,17 +402,30 @@ public sealed partial class LibraryRepository
         await using(var cmd=c.CreateCommand())
         {
             cmd.Transaction=tx;
-            cmd.CommandText="SELECT a.id,a.source_revision,s.fingerprint "+SimilarityEligibleJoin+
-                " AND s.status=1 AND a.id>$after ORDER BY a.id LIMIT $limit";
+            // Small libraries may be sparse among many unrelated asset IDs.
+            // Walk the existing scope index and sort at most the scoped count,
+            // once, instead of touching unrelated asset rows. Keep the larger
+            // snapshot on bounded pages, where a repeated scope sort is costly.
+            const int MaxOneSortScope=16_384;
+            bool paged=total>MaxOneSortScope;
+            string assetScan=paged?"assets a NOT INDEXED":"assets a INDEXED BY idx_assets_library_folder";
+            cmd.CommandText="SELECT a.id,a.source_revision,s.fingerprint FROM "+assetScan+" "+"""
+                CROSS JOIN asset_technical_metadata t ON t.asset_id=a.id
+                CROSS JOIN asset_similarity_signature s ON s.asset_id=a.id
+                """+" "+SimilarityCurrentRowsWhere+" AND s.status=1"+
+                (paged?" AND a.id>$after ORDER BY a.id LIMIT $limit":" ORDER BY a.id");
             cmd.Parameters.AddWithValue("$library",libraryId);
             cmd.Parameters.AddWithValue("$version",SimilarityDescriptorContract.Version);
-            cmd.Parameters.AddWithValue("$after",0L);
-            cmd.Parameters.AddWithValue("$limit",SimilarityPageSize);
+            if(paged)
+            {
+                cmd.Parameters.AddWithValue("$after",0L);
+                cmd.Parameters.AddWithValue("$limit",SimilarityPageSize);
+            }
             long after=0;int loaded=0;
             while(true)
             {
                 token.ThrowIfCancellationRequested();
-                cmd.Parameters["$after"].Value=after;
+                if(paged)cmd.Parameters["$after"].Value=after;
                 int page=0;
                 await using(var rd=await cmd.ExecuteReaderAsync(token).ConfigureAwait(false))
                 {
@@ -426,7 +443,7 @@ public sealed partial class LibraryRepository
                         after=id;page++;
                     }
                 }
-                if(page<SimilarityPageSize)break;
+                if(!paged||page<SimilarityPageSize)break;
             }
             if(loaded!=rows.Length)throw new InvalidDataException("Similarity snapshot count mismatch.");
         }
