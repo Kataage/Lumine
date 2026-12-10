@@ -233,7 +233,11 @@ internal static class ImageSimilarityComparison
             var enlarged=await Extract(resize.Path);
             Require(a.Pixels!=enlarged.Pixels&&a.Width!=enlarged.Width,"resize not exact pixel equality");
             // Grid-aligned nearest-neighbor enlargement has the same normalized samples.
-            Require(Metrics(a,enlarged).All(x=>x==0),"aligned resize feature parity");
+            // The 9-column dHash grid is not aligned to the 128-pixel
+            // source, so nearest-neighbor enlargement can split a source
+            // pixel across a bin boundary. Record dHash rather than
+            // requiring it to match. The divisible 32-grid is exact.
+            Require(Metrics(a,enlarged).Skip(1).All(x=>x==0),"aligned 32-grid resize feature parity");
             Add("resize",a,enlarged);
             var eye=Make(Name("eye"),Side,Side,(x,y)=>x>=48&&x<55&&y>=40&&y<44
                 ? ((byte)75,(byte)130,(byte)185):Pixel(source,x,y));
