@@ -1406,6 +1406,23 @@ internal sealed class CoreViewerShell : UserControl
         var similaritySession=_runtime.ViewerSession;
         menu.Items.Add(CreateContextMenuItem("類似画像を探す…",
             ()=>ShowSimilaritySearchAsync(request.Index,similaritySession)));
+        var background=_runtime.SnapshotSimilarityBackground();
+        var analysisMenu=new MenuItem{Header="閲覧しながら類似画像を解析"};
+        analysisMenu.Items.Add(new MenuItem{Header=SimilarityBackgroundText(background),IsEnabled=false});
+        var start=CreateContextMenuItem("このライブラリの連続解析を開始",
+            ()=>StartSimilarityBackgroundAsync(request.Index,similaritySession));
+        start.IsEnabled=background.Status is not (SimilarityBackgroundStatus.Running or SimilarityBackgroundStatus.Waiting
+            or SimilarityBackgroundStatus.Pausing);
+        analysisMenu.Items.Add(start);
+        var pause=new MenuItem{Header="一時停止",IsEnabled=background.Status is SimilarityBackgroundStatus.Running
+            or SimilarityBackgroundStatus.Waiting};
+        pause.Click+=(_,_)=>{if(!_detached)_runtime.TryPauseSimilarityBackground();};
+        analysisMenu.Items.Add(pause);
+        var resume=new MenuItem{Header="保存済みの続きから再開",IsEnabled=background.Status is
+            SimilarityBackgroundStatus.Paused or SimilarityBackgroundStatus.Busy};
+        resume.Click+=(_,_)=>{if(!_detached)_runtime.TryResumeSimilarityBackground();};
+        analysisMenu.Items.Add(resume);
+        menu.Items.Add(analysisMenu);
 
         var rating =
             new MenuItem
@@ -1510,6 +1527,38 @@ internal sealed class CoreViewerShell : UserControl
                 }
             };
         return item;
+    }
+
+    private static string SimilarityBackgroundText(SimilarityBackgroundSnapshot current)
+    {
+        string status=current.Status switch
+        {
+            SimilarityBackgroundStatus.Idle=>"停止中",
+            SimilarityBackgroundStatus.Waiting=>"閲覧操作やほかの処理が落ち着くまで待機中",
+            SimilarityBackgroundStatus.Running=>"連続解析中",
+            SimilarityBackgroundStatus.Pausing=>"停止処理中",
+            SimilarityBackgroundStatus.Paused=>"一時停止中",
+            SimilarityBackgroundStatus.Completed=>"未解析画像の確認が一巡しました",
+            SimilarityBackgroundStatus.Busy=>"別の類似画像解析のため停止しました",
+            SimilarityBackgroundStatus.Changed=>"画像が更新されたため停止しました。再開には再度「開始」を選んでください",
+            _=>"解析エラーで停止しました"
+        };
+        return current.Status==SimilarityBackgroundStatus.Idle?status:
+            $"{status}（確認 {current.Attempted}件、保存 {current.Stored}件）";
+    }
+
+    private async Task StartSimilarityBackgroundAsync(long index,ViewerSession displayedSession)
+    {
+        if(_detached||!ReferenceEquals(displayedSession,_runtime.ViewerSession))return;
+        var capturedVersion=_runtime.SyncSession.CatalogChangeVersion;
+        var asset=await displayedSession.GetAssetAsync(index);
+        if(_detached||!ReferenceEquals(displayedSession,_runtime.ViewerSession))return;
+        var repo=_runtime.CreateSavedSearchRepository();
+        var stamp=await Task.Run(()=>repo.GetSimilaritySourceForAnalysisAsync(_runtime.Library.Id,asset.Id));
+        if(_detached||!ReferenceEquals(displayedSession,_runtime.ViewerSession)||
+            stamp is null||stamp.Revision!=asset.SourceRevision)return;
+        _runtime.TryStartSimilarityBackground(new(stamp.CatalogIdentity,stamp.LibraryId,stamp.AssetId,stamp.Revision),
+            capturedVersion);
     }
 
     private async Task ShowSimilaritySearchAsync(long index,ViewerSession displayedSession)

@@ -3219,6 +3219,7 @@ public sealed class MainWindow : Window
             || previousPreferences.Density != _browsePreferences.Density;
         if (layoutChanged && _shell is { } layoutShell)
         {
+            _runtime?.MarkGenerationForegroundActivity();
             var viewer = layoutShell.GridViewer;
             var beforeState = viewer.Diagnostics;
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
