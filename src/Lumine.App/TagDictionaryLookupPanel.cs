@@ -2,9 +2,11 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Styling;
 using Lumine.Core.Tags;
 using Lumine.Library;
 
@@ -72,11 +74,33 @@ internal sealed class TagDictionaryLookupPanel : StackPanel
                 new TextBlock
                 {
                     Text = candidate?.Label ?? "",
+                    Foreground = LumineDesign.Foreground,
                     TextWrapping = TextWrapping.Wrap,
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     Margin = new Thickness(0, 0, 12, 0)
                 })
         };
+        // Avalonia 12.1.3 Fluent ListBoxItem uses these resources in its
+        // actual content presenter. The default light accent yielded a
+        // low-contrast selected row in the dark product. Scope the shared
+        // product palette to this list only, not the global theme.
+        _results.Resources["SystemControlHighlightListLowBrush"] = LumineDesign.InteractionHover;
+        _results.Resources["SystemControlHighlightListMediumBrush"] = LumineDesign.InteractionPressed;
+        _results.Resources["SystemControlHighlightListAccentLowBrush"] = LumineDesign.InteractionSelected;
+        _results.Resources["SystemControlHighlightListAccentMediumBrush"] = LumineDesign.InteractionSelectedHover;
+        _results.Resources["SystemControlHighlightListAccentHighBrush"] = LumineDesign.InteractionPressed;
+        _results.Resources["SystemControlHighlightAltBaseHighBrush"] = LumineDesign.Foreground;
+        // An outline distinguishes selection even without color perception
+        // or keyboard focus; keep the framework's own focus/selection logic.
+        _results.Styles.Add(new Style(s => s.OfType<ListBoxItem>().Class(":selected")
+            .Template().OfType<ContentPresenter>().Name("PART_ContentPresenter"))
+        {
+            Setters =
+            {
+                new Setter(ContentPresenter.BorderBrushProperty, LumineDesign.Focus),
+                new Setter(ContentPresenter.BorderThicknessProperty, new Thickness(1))
+            }
+        });
         ScrollViewer.SetHorizontalScrollBarVisibility(_results, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(_results, ScrollBarVisibility.Auto);
         AutomationProperties.SetName(_results, "辞書の正式タグ候補");

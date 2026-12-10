@@ -642,6 +642,20 @@ internal static class GenerationSearchUiSmoke
                 renderedLabel841.Text!.Contains("申告別名: shirt",StringComparison.Ordinal) &&
                 renderedLabel841.Text.Contains("一致:",StringComparison.Ordinal),
                 "rendered candidate full label wraps within list viewport");
+            var selectedItem841 = renderedLabel841.GetVisualAncestors().OfType<ListBoxItem>().First();
+            var selectedPresenter841 = renderedLabel841.GetVisualAncestors().OfType<ContentPresenter>()
+                .First(x=>x.Name=="PART_ContentPresenter");
+            Require(selectedItem841.IsSelected &&
+                selectedPresenter841.Background is Avalonia.Media.ISolidColorBrush selectedBg841 &&
+                (selectedBg841.Color==LumineDesign.InteractionSelectedColor ||
+                    selectedBg841.Color==LumineDesign.InteractionSelectedHoverColor ||
+                    selectedBg841.Color==LumineDesign.InteractionPressedColor) &&
+                renderedLabel841.Foreground is Avalonia.Media.ISolidColorBrush fg841 &&
+                fg841.Color==LumineDesign.ForegroundColor &&
+                selectedPresenter841.BorderBrush is Avalonia.Media.ISolidColorBrush border841 &&
+                border841.Color==LumineDesign.InteractionFocusColor &&
+                selectedPresenter841.BorderThickness.Left>=1,
+                "selected dictionary row actual presenter uses product contrast and outline");
             Named<TextBox>(tagDialog, "辞書検索語").Text = "not_saved";
             Require(candidates.Items.Count == 0 &&
                 !FindButton(tagDialog, "選択した正式タグを条件に使用").IsEnabled &&
