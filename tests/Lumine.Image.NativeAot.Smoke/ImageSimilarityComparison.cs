@@ -13,7 +13,7 @@ internal static class ImageSimilarityComparison
     private const int Side = 128, Grid = 32;
     private const long Budget = 2L * 1024 * 1024;
     private sealed record Features(string Pixels, ulong DHash, ulong P63, ulong[] P255,
-        double[] Color, int Width, int Height);
+        double[] Color, double[] Alpha, int Width, int Height);
     private sealed record Fixture(string Path, byte[] Rgb, int Width, int Height);
     private static void Require(bool ok, string detail)
     {
@@ -63,18 +63,19 @@ internal static class ImageSimilarityComparison
         if(y>=67 && y<117 && Math.Abs(dx)<(y-47)/2) return ((byte)(56+id*13),94,147);
         return bg;
     }
-    private static void WritePng(string path,int w,int h,byte[] rgb)
+    private static void WritePng(string path,int w,int h,byte[] rgb,int bands=3)
     {
         using var output=File.Create(path);
         output.Write(new byte[]{137,80,78,71,13,10,26,10});
         byte[] header=new byte[13];
         BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(0,4),w);
         BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4,4),h);
-        header[8]=8; header[9]=2;
+        Require(bands is 3 or 4 && rgb.Length==checked(w*h*bands),"PNG fixture shape");
+        header[8]=8; header[9]=(byte)(bands==4?6:2);
         Chunk(output,"IHDR"u8,header);
         using var compressed=new MemoryStream();
         using(var z=new ZLibStream(compressed,CompressionLevel.Fastest,leaveOpen:true))
-            for(int y=0;y<h;y++){z.WriteByte(0);z.Write(rgb,y*w*3,w*3);}
+            for(int y=0;y<h;y++){z.WriteByte(0);z.Write(rgb,y*w*bands,w*bands);}
         Chunk(output,"IDAT"u8,compressed.ToArray());
         Chunk(output,"IEND"u8,ReadOnlySpan<byte>.Empty);
     }
@@ -117,17 +118,23 @@ internal static class ImageSimilarityComparison
     // Decode using the actual shipped source guard and normalized RGBA stripe
     // path. Accumulate small grids, never retain a full decoded source.
     // Nearest bin assignment is an experimental baseline, not final resize policy.
-    private static async Task<Features> Extract(string path,CancellationToken token=default)
+    private static async Task<Features> Extract(string path,CancellationToken token=default, Action<int>? onStripe=null)
     {
         var info=new FileInfo(path);
         using var prepared=await FullResolutionDecoder.PrepareAsync(
             new FullResolutionSource(path,info.Length,info.LastWriteTimeUtc.Ticks),token);
         int w=prepared.Info.Width,h=prepared.Info.Height;
         Require(w>=Grid&&h>=Grid&&prepared.Info.EstimatedRgbaBytes<=Budget,"fixture decode budget");
-        double[] gray=new double[Grid*Grid],rgb=new double[Grid*Grid*3];
+        double[] gray=new double[Grid*Grid],rgb=new double[Grid*Grid*3],alpha=new double[Grid*Grid];
         int[] counts=new int[Grid*Grid];
         double[] dh=new double[72];int[] dc=new int[72];
         using var digest=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        // Shape is part of pixel equality; equal byte sequences at different
+        // dimensions must not share the normalized raster digest contract.
+        byte[] shape=new byte[8];
+        BinaryPrimitives.WriteInt32LittleEndian(shape.AsSpan(0,4),w);
+        BinaryPrimitives.WriteInt32LittleEndian(shape.AsSpan(4,4),h);
+        digest.AppendData(shape);
         int nextY=0;
         await FullResolutionDecoder.DecodePreparedAsync(prepared,Budget,stripe=>
         {
@@ -146,16 +153,19 @@ internal static class ImageSimilarityComparison
                     double b=stripe.RgbaBytes[i+2]*a+255*(1-a);
                     double l=.2126*r+.7152*g+.0722*b;
                     int c=(y*Grid/h)*Grid+x*Grid/w;
-                    gray[c]+=l;rgb[c*3]+=r;rgb[c*3+1]+=g;rgb[c*3+2]+=b;counts[c]++;
+                    gray[c]+=l;rgb[c*3]+=r;rgb[c*3+1]+=g;rgb[c*3+2]+=b;alpha[c]+=a;counts[c]++;
                     int d=(y*8/h)*9+x*9/w;dh[d]+=l;dc[d]++;
                 }
             }
             nextY+=stripe.Height;
+            onStripe?.Invoke(nextY);
+            token.ThrowIfCancellationRequested();
         },stripeHeight:16,cancellationToken:token);
+        token.ThrowIfCancellationRequested();
         Require(nextY==h&&counts.All(x=>x>0)&&dc.All(x=>x>0),"all pixels and bins");
         for(int i=0;i<counts.Length;i++)
         {
-            gray[i]/=counts[i];
+            gray[i]/=counts[i];alpha[i]/=counts[i];
             for(int c=0;c<3;c++)rgb[i*3+c]/=counts[i];
         }
         for(int i=0;i<dh.Length;i++)dh[i]/=dc[i];
@@ -178,7 +188,7 @@ internal static class ImageSimilarityComparison
             for(int i=0;i<v.Length;i++)if(v[i]>median+1e-8)bits[i/64]|=1UL<<(i%64);
             return bits;
         }
-        return new(Convert.ToHexString(digest.GetHashAndReset()),dHash,Bits(8)[0],Bits(16),rgb,w,h);
+        return new(Convert.ToHexString(digest.GetHashAndReset()),dHash,Bits(8)[0],Bits(16),rgb,alpha,w,h);
     }
     private static string Hash(string path)
     {
@@ -187,15 +197,22 @@ internal static class ImageSimilarityComparison
     }
     private static double[] Metrics(Features a,Features b)
     {
-        double sum=0,max=0;
+        double sum=0,max=0,alphaMax=0,blackMax=0;
         for(int i=0;i<a.Color.Length;i+=3)
         {
             double d=(Math.Abs(a.Color[i]-b.Color[i])+Math.Abs(a.Color[i+1]-b.Color[i+1])+
                 Math.Abs(a.Color[i+2]-b.Color[i+2]))/3;
             sum+=d;max=Math.Max(max,d);
+            double alphaDelta=255*(a.Alpha[i/3]-b.Alpha[i/3]);
+            alphaMax=Math.Max(alphaMax,Math.Abs(alphaDelta));
+            // Black composite = white composite - 255*(1-alpha).
+            double black=(Math.Abs(a.Color[i]-b.Color[i]+alphaDelta)+
+                Math.Abs(a.Color[i+1]-b.Color[i+1]+alphaDelta)+
+                Math.Abs(a.Color[i+2]-b.Color[i+2]+alphaDelta))/3;
+            blackMax=Math.Max(blackMax,black);
         }
         return [BitOperations.PopCount(a.DHash^b.DHash),BitOperations.PopCount(a.P63^b.P63),
-            a.P255.Zip(b.P255,(x,y)=>BitOperations.PopCount(x^y)).Sum(),sum/(a.Color.Length/3),max];
+            a.P255.Zip(b.P255,(x,y)=>BitOperations.PopCount(x^y)).Sum(),sum/(a.Color.Length/3),max,alphaMax,blackMax];
     }
     private static void Log(string label,List<double[]> rows)
     {
@@ -204,7 +221,7 @@ internal static class ImageSimilarityComparison
             double[] a=rows.Select(x=>x[col]).Order().ToArray();
             return FormattableString.Invariant($"{a[(a.Length-1)/2]:F3}/{a[(int)Math.Ceiling(.95*a.Length)-1]:F3}/{a[^1]:F3}");
         }
-        Console.WriteLine($"[similarity-843-fixture] {label} n={rows.Count} median/p95/max d64={Stats(0)} p63={Stats(1)} p255={Stats(2)} color={Stats(3)} local_max={Stats(4)}");
+        Console.WriteLine($"[similarity-843-fixture] {label} n={rows.Count} median/p95/max d64={Stats(0)} p63={Stats(1)} p255={Stats(2)} color={Stats(3)} local_max={Stats(4)} alpha_max={Stats(5)} black_local_max={Stats(6)}");
     }
     internal static async Task Run(string root)
     {
@@ -263,8 +280,123 @@ internal static class ImageSimilarityComparison
             try{_ = await Extract(Path.Combine(dir,"0-base.png"),cancel.Token);throw new InvalidOperationException("pre-cancel ignored");}
             catch(OperationCanceledException) when(cancel.IsCancellationRequested){}
         }
+        await CompareSourceContracts(dir);
         CompareIndex();
         Console.WriteLine("[similarity-843-suite] PASS stable decoder fixtures, byte/pixel distinction, deterministic features, cancellation and exact Hamming parity");
+    }
+
+
+    private static async Task CompareSourceContracts(string dir)
+    {
+        string PathFor(string name)=>Path.Combine(dir,name);
+        byte[] Rgba(Func<int,int,(byte R,byte G,byte B,byte A)> sample)
+        {
+            byte[] data=new byte[Side*Side*4];
+            for(int y=0;y<Side;y++)for(int x=0;x<Side;x++)
+            {
+                var p=sample(x,y);int i=(y*Side+x)*4;
+                data[i]=p.R;data[i+1]=p.G;data[i+2]=p.B;data[i+3]=p.A;
+            }
+            return data;
+        }
+        // White on a transparent surface and opaque white are visually
+        // identical on a white canvas, not interchangeable artwork.
+        string transparent=PathFor("transparent.png"),opaque=PathFor("opaque.png"),hidden=PathFor("hidden.png");
+        WritePng(transparent,Side,Side,Rgba((x,y)=>(255,255,255,(byte)(x<64?0:255))),4);
+        WritePng(opaque,Side,Side,Rgba((x,y)=>(255,255,255,255)),4);
+        WritePng(hidden,Side,Side,Rgba((x,y)=>x<64?((byte)12,(byte)80,(byte)140,(byte)0):((byte)255,(byte)255,(byte)255,(byte)255)),4);
+        var a=await Extract(transparent);var b=await Extract(opaque);var h=await Extract(hidden);
+        var difference=Metrics(a,b);
+        Require(a.Pixels!=b.Pixels&&difference[3]==0&&difference[4]==0&&
+            difference[5]==255&&difference[6]==255,"alpha differs despite identical white composite");
+        Require(Hash(transparent)!=Hash(hidden)&&Metrics(a,h).All(x=>x==0),
+            "hidden RGB differs in encoded bytes, visible composites and alpha equal");
+        Log("alpha_white_collision",[difference]);
+        Log("hidden_rgb",[Metrics(a,h)]);
+        Console.WriteLine($"[similarity-843-alpha] PASS white composite collision distinguished; hidden_normalized_pixels_equal={a.Pixels==h.Pixels}");
+
+        // Inject a valid EXIF orientation=6 into a JPEG without reencoding.
+        // Compare the actual oriented RGBA bytes with an independent 90-degree
+        // clockwise permutation of the exact same decoded JPEG samples.
+        var raw=Make(PathFor("orientation-source.png"),128,96,(x,y)=>Scene(0,x,y));
+        string jpeg=PathFor("orientation-plain.jpg"),rotated=PathFor("orientation-exif6.jpg");
+        using(var image=NetVips.Image.NewFromFile(raw.Path))
+            image.Jpegsave(jpeg,q:95,keep:NetVips.Enums.ForeignKeep.None);
+        byte[] encoded=File.ReadAllBytes(jpeg);
+        Require(encoded.Length>2&&encoded[0]==255&&encoded[1]==216,"JPEG SOI");
+        byte[] exif=[255,225,0,34,69,120,105,102,0,0,
+            73,73,42,0,8,0,0,0,1,0,18,1,3,0,1,0,0,0,6,0,0,0,0,0,0,0];
+        using(var output=File.Create(rotated))
+        {output.Write(encoded,0,2);output.Write(exif);output.Write(encoded,2,encoded.Length-2);}
+        async Task<(int W,int H,byte[] Pixels)> ReadRaster(string path)
+        {
+            var f=new FileInfo(path);
+            using var prepared=await FullResolutionDecoder.PrepareAsync(new FullResolutionSource(path,f.Length,f.LastWriteTimeUtc.Ticks));
+            int w=prepared.Info.Width,height=prepared.Info.Height;
+            Require(prepared.Info.EstimatedRgbaBytes<=Budget,"orientation fixture budget");
+            byte[] pixels=new byte[checked(w*height*4)];int next=0;
+            await FullResolutionDecoder.DecodePreparedAsync(prepared,Budget,stripe=>
+            {
+                Require(stripe.Y==next&&stripe.Width==w&&stripe.RowBytes==w*4,"orientation stripe order");
+                Array.Copy(stripe.RgbaBytes,0,pixels,stripe.Y*w*4,stripe.Height*w*4);
+                next+=stripe.Height;
+            });
+            Require(next==height,"orientation complete raster");
+            return(w,height,pixels);
+        }
+        var original=await ReadRaster(jpeg);var turned=await ReadRaster(rotated);
+        Require(original.W==128&&original.H==96&&turned.W==96&&turned.H==128,"EXIF dimensions");
+        byte[] expected=new byte[original.Pixels.Length];
+        for(int y=0;y<original.H;y++)for(int x=0;x<original.W;x++)
+            Array.Copy(original.Pixels,(y*original.W+x)*4,expected,(x*turned.W+(original.H-1-y))*4,4);
+        Require(turned.Pixels.SequenceEqual(expected),"actual EXIF normalization matches independent pixel rotation");
+        Require((await Extract(jpeg)).Pixels!=(await Extract(rotated)).Pixels,"orientation changes shape-bound digest");
+        Console.WriteLine("[similarity-843-orientation] PASS actual EXIF6 rotation and shape-bound normalized digest");
+
+        // Existing production color management is used; lossy gamut/rounding
+        // changes are measured rather than asserted to be equal.
+        string srgb=PathFor("profile-srgb.png"),p3=PathFor("profile-p3.png");
+        using(var input=NetVips.Image.NewFromFile(raw.Path))
+        {
+            input.Pngsave(srgb,keep:NetVips.Enums.ForeignKeep.None);
+            using var converted=input.IccTransform("p3",inputProfile:"srgb");
+            converted.Pngsave(p3,keep:NetVips.Enums.ForeignKeep.Icc);
+        }
+        Log("icc_p3_roundtrip",[Metrics(await Extract(srgb),await Extract(p3))]);
+
+        // Verify real decoder budget/guard and mid-stripe cancellation, not
+        // just our experimental fixture size check.
+        var stat=new FileInfo(raw.Path);
+        var source=new FullResolutionSource(raw.Path,stat.Length,stat.LastWriteTimeUtc.Ticks);
+        using(var prepared=await FullResolutionDecoder.PrepareAsync(source))
+        {
+            int rows=0;
+            try
+            {
+                await FullResolutionDecoder.DecodePreparedAsync(prepared,1024,s=>rows+=s.Height);
+                throw new InvalidOperationException("decoder budget ignored");
+            }
+            catch(FullResolutionBudgetExceededException){Require(rows==0,"budget rejection before rows");}
+        }
+        try
+        {
+            using var stale=await FullResolutionDecoder.PrepareAsync(source with{FileSize=source.FileSize+1});
+            throw new InvalidOperationException("stale size accepted");
+        }
+        catch(FullResolutionSourceChangedException){}
+        using(var stop=new CancellationTokenSource())
+        {
+            int rows=0;
+            try
+            {
+                _=await Extract(raw.Path,stop.Token,n=>{rows=n;stop.Cancel();});
+                throw new InvalidOperationException("mid-decode cancellation ignored");
+            }
+            catch(OperationCanceledException) when(stop.IsCancellationRequested)
+            {Require(rows>0&&rows<raw.Height,"cancellation after actual partial stripe");}
+        }
+        Require((await Extract(raw.Path)).Width==raw.Width,"retry after cancel");
+        Console.WriteLine("[similarity-843-source] PASS real decoder budget, stale size rejection, mid-stripe cancellation and retry");
     }
 
     // Eight disjoint 8-bit slices: any <=6-bit neighbor has at least two
