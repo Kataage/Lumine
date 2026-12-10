@@ -20,7 +20,10 @@ internal enum SimilarityExactPairStatus
 internal sealed record SimilarityExactPairResult(SimilarityExactPairStatus Status,
     SimilarityByteEvidence? Evidence=null);
 
-// Explicit single-asset operation only. No constructor I/O, automatic scan,
+internal enum SimilarityVisualPairStatus { Compared, Unsupported, BudgetExceeded, Busy, SourceUnavailable, CatalogChanged }
+internal sealed record SimilarityVisualPairResult(SimilarityVisualPairStatus Status,SimilarityVisualEvidence? Evidence=null);
+
+// Explicit single-asset or pair operation only. No constructor I/O, automatic scan,
 // background worker, global feature cache, user-data writes or UI command yet.
 // One process-wide extraction lease across owners; busy calls never queue.
 internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository)
@@ -169,6 +172,68 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                 }
                 catch(IOException){return new(SimilarityExactPairStatus.SourceUnavailable);}
                 catch(UnauthorizedAccessException){return new(SimilarityExactPairStatus.SourceUnavailable);}
+            },token).ConfigureAwait(false);
+        }
+        finally{Owner.Release();}
+    }
+
+    // On-demand diagnostic comparison only. Nested extraction callbacks
+    // hold both read guards through the final catalog observation. No new
+    // technical metadata, signature writes or stored detailed grid.
+    internal async Task<SimilarityVisualPairResult> CompareVisualPairAsync(
+        string catalogIdentity,long libraryId,long leftId,long leftRevision,
+        long rightId,long rightRevision,CancellationToken token=default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(catalogIdentity);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(leftId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(rightId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(leftRevision);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(rightRevision);
+        if(leftId==rightId)throw new ArgumentException("Select distinct catalog assets.",nameof(rightId));
+        token.ThrowIfCancellationRequested();
+        if(!await Owner.WaitAsync(0,token).ConfigureAwait(false))
+            return new(SimilarityVisualPairStatus.Busy);
+        try
+        {
+            return await Task.Run(async ()=>
+            {
+                var a=await repository.GetSimilaritySourceStampAsync(libraryId,leftId,token).ConfigureAwait(false);
+                var b=await repository.GetSimilaritySourceStampAsync(libraryId,rightId,token).ConfigureAwait(false);
+                if(a is null||b is null)return new SimilarityVisualPairResult(SimilarityVisualPairStatus.SourceUnavailable);
+                if(a.CatalogIdentity!=catalogIdentity||b.CatalogIdentity!=catalogIdentity||
+                    a.Revision!=leftRevision||b.Revision!=rightRevision)
+                    return new(SimilarityVisualPairStatus.CatalogChanged);
+                if(!TryResolve(a,out string left)||!TryResolve(b,out string right))
+                    return new(SimilarityVisualPairStatus.SourceUnavailable);
+                SimilarityVisualPairResult Unavailable(SimilarityExtractionResult result)=>
+                    new(result.Status==SimilarityExtractionStatus.BudgetExceeded?
+                        SimilarityVisualPairStatus.BudgetExceeded:SimilarityVisualPairStatus.Unsupported);
+                try
+                {
+                    return await SimilarityImageExtractor.ExtractAndPublishAsync<SimilarityVisualPairResult>(
+                        new FullResolutionSource(left,a.Size,a.ModifiedUtcTicks,a.Identity),
+                        async (x,ct)=>
+                        {
+                            if(x.Status!=SimilarityExtractionStatus.Ready)return Unavailable(x);
+                            return await SimilarityImageExtractor.ExtractAndPublishAsync<SimilarityVisualPairResult>(
+                                new FullResolutionSource(right,b.Size,b.ModifiedUtcTicks,b.Identity),
+                                async (y,innerToken)=>
+                                {
+                                    if(y.Status!=SimilarityExtractionStatus.Ready)return Unavailable(y);
+                                    var evidence=SimilarityVisualComparer.Compare(x,y,innerToken);
+                                    if(!TryResolve(a,out string currentLeft)||!TryResolve(b,out string currentRight)||
+                                        !string.Equals(left,currentLeft,StringComparison.Ordinal)||
+                                        !string.Equals(right,currentRight,StringComparison.Ordinal))
+                                        return new(SimilarityVisualPairStatus.SourceUnavailable);
+                                    if(!await repository.AreSimilarityPairSourcesCurrentAsync(a,b,innerToken).ConfigureAwait(false))
+                                        return new(SimilarityVisualPairStatus.CatalogChanged);
+                                    return new(SimilarityVisualPairStatus.Compared,evidence);
+                                },ct,includeDetailedGrid:true).ConfigureAwait(false);
+                        },token,includeDetailedGrid:true).ConfigureAwait(false);
+                }
+                catch(IOException){return new(SimilarityVisualPairStatus.SourceUnavailable);}
+                catch(UnauthorizedAccessException){return new(SimilarityVisualPairStatus.SourceUnavailable);}
             },token).ConfigureAwait(false);
         }
         finally{Owner.Release();}

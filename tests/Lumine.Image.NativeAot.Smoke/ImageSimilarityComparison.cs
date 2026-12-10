@@ -291,6 +291,7 @@ internal static class ImageSimilarityComparison
         ExactByteComparison.Run(dir);
         SimilarityCandidateContractSmoke.Run();
         await CompareProductExtractor(dir);
+        await CompareProductLocalDifferences(dir);
         CompareIndex();
         Console.WriteLine("[similarity-843-suite] PASS stable decoder fixtures, byte/pixel distinction, deterministic features, cancellation and exact Hamming parity");
     }
@@ -697,6 +698,52 @@ internal static class ImageSimilarityComparison
         }
         Require(File.ReadAllBytes(stale.SourcePath).SequenceEqual(original),"source bytes unchanged");
         Console.WriteLine("[similarity-843-product-extractor] PASS static PNG/BMP/JPEG/WebP parity, publication guard, multi-image rejection, stale/cancel and source preservation");
+    }
+
+    private static async Task CompareProductLocalDifferences(string dir)
+    {
+        async Task<Lumine.Image.Similarity.SimilarityExtractionResult> Detailed(string name)
+        {
+            string path=Path.Combine(dir,name);var f=new FileInfo(path);
+            var identity=Lumine.Core.FileSourceIdentityProbe.Read(path);
+            return await Lumine.Image.Similarity.SimilarityImageExtractor.ExtractAndPublishAsync(
+                new FullResolutionSource(path,f.Length,f.LastWriteTimeUtc.Ticks,identity.Value),
+                (value,_)=>Task.FromResult(value),includeDetailedGrid:true);
+        }
+        var a=await Detailed("0-base.png");
+        foreach(string name in new[]{"0-copy.png","0-same.bmp","0-eye.png","0-color.png","0-resize.png","0-reencode.jpg"})
+        {
+            var b=await Detailed(name);
+            var evidence=Lumine.Image.Similarity.SimilarityVisualComparer.Compare(a,b);
+            var expected=Metrics(await Extract(Path.Combine(dir,"0-base.png")),await Extract(Path.Combine(dir,name)));
+            var local=evidence.Local;
+            double[] actual=[evidence.Distances.D64,evidence.Distances.P63,evidence.Distances.P255,
+                local.MeanWhiteRgb,local.MaxWhiteRgb,local.MaxAlpha,local.MaxBlackRgb];
+            Require(actual.Zip(expected,(x,y)=>Math.Abs(x-y)<1e-8).All(x=>x),"production local evidence independent reference parity");
+            Require(local.TopFourMeanWhiteRgb>=local.MeanWhiteRgb-1e-8&&local.TopFourMeanWhiteRgb<=local.MaxWhiteRgb+1e-8,
+                "top-four difference bounds");
+            if(name is "0-copy.png" or "0-same.bmp")
+                Require(evidence.NormalizedRasterDigestMatches&&local.MaxWhiteRgb==0,"equal raster");
+            if(name=="0-eye.png")Require(!evidence.NormalizedRasterDigestMatches&&local.MaxWhiteRgb>0,"eye edit visible");
+            if(name=="0-color.png")Require(local.MeanWhiteRgb>0,"recolor visible");
+            if(name=="0-resize.png")Require(!evidence.NormalizedRasterDigestMatches&&local.MaxWhiteRgb==0,"coarse resize not raster equality");
+            Console.WriteLine(FormattableString.Invariant($"[similarity-843-product-local] fixture={name} mean={local.MeanWhiteRgb:F3} max={local.MaxWhiteRgb:F3} top4={local.TopFourMeanWhiteRgb:F3} alpha={local.MaxAlpha:F3} black={local.MaxBlackRgb:F3}"));
+        }
+        var transparent=await Detailed("transparent.png");
+        var opaque=await Detailed("opaque.png");
+        var hidden=await Detailed("hidden.png");
+        var alpha=Lumine.Image.Similarity.SimilarityVisualComparer.Compare(transparent,opaque);
+        Require(alpha.Local.MaxWhiteRgb==0&&alpha.Local.MaxAlpha==255&&alpha.Local.MaxBlackRgb==255&&
+            !alpha.NormalizedRasterDigestMatches,"white composite collision distinguished");
+        var invisible=Lumine.Image.Similarity.SimilarityVisualComparer.Compare(transparent,hidden);
+        Require(invisible.Local.MaxWhiteRgb==0&&invisible.Local.MaxAlpha==0&&invisible.Local.MaxBlackRgb==0,
+            "invisible RGB not a visible difference");
+        var stat=new FileInfo(Path.Combine(dir,"0-base.png"));
+        var plain=await Lumine.Image.Similarity.SimilarityImageExtractor.ExtractAndPublishAsync(
+            new FullResolutionSource(stat.FullName,stat.Length,stat.LastWriteTimeUtc.Ticks,Lumine.Core.FileSourceIdentityProbe.Read(stat.FullName).Value),
+            (value,_)=>Task.FromResult(value));
+        Require(plain.DetailedGrid is null&&plain.Fingerprint==a.Fingerprint,"normal extraction no detailed grid allocation");
+        Console.WriteLine("[similarity-843-product-local] PASS independent reference parity, copy/resize/edit/color/alpha and opt-in grid");
     }
 
     // Eight disjoint 8-bit slices: any <=6-bit neighbor has at least two

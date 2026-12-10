@@ -100,6 +100,13 @@ internal static class SimilarityRuntimeSmoke
             Require((await service.VerifyExactPairAsync(snapshot.CatalogIdentity,lib.Id,
                 a.Id,a.SourceRevision,b.Id,b.SourceRevision+1,token).ConfigureAwait(false)).Status==
                 SimilarityExactPairStatus.CatalogChanged,"wrong displayed revision rejected");
+            var visual=await service.CompareVisualPairAsync(snapshot.CatalogIdentity,lib.Id,
+                a.Id,a.SourceRevision,b.Id,b.SourceRevision,token).ConfigureAwait(false);
+            Require(visual.Status==SimilarityVisualPairStatus.Compared&&visual.Evidence is {NormalizedRasterDigestMatches:true} detail&&
+                detail.Local.MaxWhiteRgb==0&&detail.Local.MaxAlpha==0,"actual guarded visual comparison");
+            Require((await service.CompareVisualPairAsync(snapshot.CatalogIdentity,lib.Id,
+                a.Id,a.SourceRevision,b.Id,b.SourceRevision+1,token).ConfigureAwait(false)).Status==
+                SimilarityVisualPairStatus.CatalogChanged,"visual stale displayed revision rejected");
             string changed=Path.Combine(images,b.RelativePath);
             Require((await File.ReadAllBytesAsync(changed,token).ConfigureAwait(false)).SequenceEqual(png),"copy unchanged");
             // Actual source mutation before catalog sync must not publish
@@ -108,6 +115,9 @@ internal static class SimilarityRuntimeSmoke
             Require((await service.VerifyExactPairAsync(snapshot.CatalogIdentity,lib.Id,
                 a.Id,a.SourceRevision,b.Id,b.SourceRevision,token).ConfigureAwait(false)).Status==
                 SimilarityExactPairStatus.SourceUnavailable,"unsynced source change is unknown, not different");
+            Require((await service.CompareVisualPairAsync(snapshot.CatalogIdentity,lib.Id,
+                a.Id,a.SourceRevision,b.Id,b.SourceRevision,token).ConfigureAwait(false)).Status==
+                SimilarityVisualPairStatus.SourceUnavailable,"visual unsynced mutation rejected");
             try
             {
                 _=await new SimilarityAnalysisCoordinator(repo).AnalyzeAsync(lib.Id,b.Id,token).ConfigureAwait(false);

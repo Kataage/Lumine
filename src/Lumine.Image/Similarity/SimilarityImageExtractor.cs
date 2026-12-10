@@ -14,7 +14,8 @@ public enum SimilarityExtractionStatus
 // identity. The durable candidate descriptor is the fixed 48-byte fingerprint.
 public sealed record SimilarityExtractionResult(
     SimilarityExtractionStatus Status, SimilarityFingerprint? Fingerprint,
-    string? RasterSha256, int Width, int Height, string Reason, FullResolutionInfo? TechnicalInfo=null);
+    string? RasterSha256, int Width, int Height, string Reason, FullResolutionInfo? TechnicalInfo=null,
+    SimilarityRasterGrid? DetailedGrid=null);
 
 /// <summary>
 /// Explicit single-source v1 extraction, supported static PNG/BMP/JPEG/WebP. No
@@ -34,7 +35,7 @@ public static class SimilarityImageExtractor
 
     public static Task<T> ExtractAndPublishAsync<T>(
         FullResolutionSource source, Func<SimilarityExtractionResult,CancellationToken,Task<T>> publish,
-        CancellationToken token=default)
+        CancellationToken token=default,bool includeDetailedGrid=false)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(publish);
@@ -45,11 +46,11 @@ public static class SimilarityImageExtractor
            FileSourceIdentityProbe.GetKind(identity)==FileSourceIdentityKind.Sha256 ||
            !string.Equals(FileSourceIdentityProbe.Normalize(identity),identity,StringComparison.Ordinal))
             throw new ArgumentException("Canonical fast source identity required.",nameof(source));
-        return Task.Run(()=>RunAsync(source,publish,token),token);
+        return Task.Run(()=>RunAsync(source,publish,token,includeDetailedGrid),token);
     }
 
     private static async Task<T> RunAsync<T>(FullResolutionSource source,
-        Func<SimilarityExtractionResult,CancellationToken,Task<T>> publish,CancellationToken token)
+        Func<SimilarityExtractionResult,CancellationToken,Task<T>> publish,CancellationToken token,bool includeDetailedGrid)
     {
         token.ThrowIfCancellationRequested();
         using var guard=new FileStream(source.SourcePath,FileMode.Open,FileAccess.Read,FileShare.Read,
@@ -81,7 +82,7 @@ public static class SimilarityImageExtractor
                 else if(info.Width<Grid||info.Height<Grid)
                     result=Unavailable(SimilarityExtractionStatus.Unsupported,"minimum-grid-dimension",info.Width,info.Height);
                 else
-                    result=await ExtractPrepared(prepared,token).ConfigureAwait(false);
+                    result=await ExtractPrepared(prepared,token,includeDetailedGrid).ConfigureAwait(false);
             }
         }
         Validate(guard,source,token);
@@ -138,11 +139,12 @@ public static class SimilarityImageExtractor
         return "png-chunk-budget";
     }
 
-    private static async Task<SimilarityExtractionResult> ExtractPrepared(FullResolutionPreparedSource prepared,CancellationToken token)
+    private static async Task<SimilarityExtractionResult> ExtractPrepared(FullResolutionPreparedSource prepared,CancellationToken token,bool includeDetailedGrid)
     {
         int w=prepared.Info.Width,h=prepared.Info.Height;
         double[] gray=new double[Grid*Grid],dh=new double[72];
         int[] counts=new int[gray.Length],dc=new int[dh.Length];
+        double[]? detailed=includeDetailedGrid?new double[Grid*Grid*4]:null;
         using var digest=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] shape=new byte[8];
         BinaryPrimitives.WriteInt32LittleEndian(shape.AsSpan(0,4),w);
@@ -169,6 +171,10 @@ public static class SimilarityImageExtractor
                     double l=.2126*r+.7152*g+.0722*b;
                     int c=(y*Grid/h)*Grid+x*Grid/w;
                     gray[c]+=l;counts[c]++;
+                    if(detailed is not null)
+                    {
+                        int j=c*4;detailed[j]+=r;detailed[j+1]+=g;detailed[j+2]+=b;detailed[j+3]+=a;
+                    }
                     int d=(y*8/h)*9+x*9/w;
                     dh[d]+=l;dc[d]++;
                 }
@@ -178,7 +184,12 @@ public static class SimilarityImageExtractor
         token.ThrowIfCancellationRequested();
         if(nextY!=h||counts.Any(x=>x==0)||dc.Any(x=>x==0))
             throw new InvalidDataException("Incomplete similarity raster.");
-        for(int i=0;i<gray.Length;i++)gray[i]/=counts[i];
+        for(int i=0;i<gray.Length;i++)
+        {
+            gray[i]/=counts[i];
+            if(detailed is not null)
+                for(int ch=0;ch<4;ch++)detailed[i*4+ch]/=counts[i];
+        }
         for(int i=0;i<dh.Length;i++)dh[i]/=dc[i];
         ulong d64=0;
         for(int y=0;y<8;y++)for(int x=0;x<8;x++)
@@ -202,7 +213,8 @@ public static class SimilarityImageExtractor
         ulong[] p=Bits(16);
         var fingerprint=new SimilarityFingerprint(d64,Bits(8)[0],p[0],p[1],p[2],p[3]);
         return new(SimilarityExtractionStatus.Ready,fingerprint,
-            Convert.ToHexString(digest.GetHashAndReset()),w,h,"static-raster-v1",prepared.Info);
+            Convert.ToHexString(digest.GetHashAndReset()),w,h,"static-raster-v1",prepared.Info,
+            detailed is null?null:new SimilarityRasterGrid(detailed));
     }
     private static double[,] BuildCos()
     {
