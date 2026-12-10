@@ -774,7 +774,7 @@ internal static class GenerationSearchUiSmoke
                 new TagDictionarySource("fixture","v3","test only"),await dictionary.GetStateAsync());
             var changedActive841=await dictionary.ActivateAsync(changedPreview841);
             Require(changedActive841.Source.Revision=="v3","replacement dictionary active");
-            Require((await dictionary.LookupAsync("white_shirt",Lumine.Core.Tags.TagDictionaryMatch.Exact)).Hits.Count==0,
+            Require((await dictionary.LookupAsync("white_shirt",TagDictionaryMatch.Exact)).Hits.Count==0,
                 "saved literal removed from new dictionary");
             await window.RefreshActiveSavedSearchForSmokeAsync();
             await Names("flat.png");

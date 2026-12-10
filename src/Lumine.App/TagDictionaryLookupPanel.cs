@@ -32,7 +32,8 @@ internal sealed class TagDictionaryLookupPanel : StackPanel
     private long _revision;
     private bool _stopped;
 
-    internal TagDictionaryLookupPanel(TagDictionaryStore store, string initial, Action<string> choose)
+    internal TagDictionaryLookupPanel(TagDictionaryStore store, string initial, Action<string> choose,
+        bool forManagedTagDraft = false)
     {
         _store = store;
         _choose = choose;
@@ -40,7 +41,9 @@ internal sealed class TagDictionaryLookupPanel : StackPanel
         TextBlock Text(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap,
             Foreground = LumineDesign.Foreground };
         Button Button(string label) => LumineDesign.ConfigureSecondaryButton(new Button { Content = label });
-        Children.Add(Text("辞書は候補の確認用です。選択した正式タグ文字列だけを画像の付与タグ検索に使います。別名・翻訳の自動展開や画像への付与は行いません。"));
+        Children.Add(Text(forManagedTagDraft
+            ? "辞書候補を選ぶとタグの入力欄に正式名を入れます。画像への付与・タグ作成は既存の追加操作で明示的に行ってください。"
+            : "辞書は候補の確認用です。選択した正式タグ文字列だけを画像の付与タグ検索に使います。別名・翻訳の自動展開や画像への付与は行いません。"));
         _query = LumineDesign.ConfigureTextBox(new TextBox { Text = initial, MaxLength = 1024,
             PlaceholderText = "日本語または英語" });
         AutomationProperties.SetName(_query, "辞書検索語");
@@ -57,7 +60,7 @@ internal sealed class TagDictionaryLookupPanel : StackPanel
         AutomationProperties.SetName(_provenance, "辞書出典");
         _results = new ListBox { MaxHeight = 200, MinHeight = 48 };
         AutomationProperties.SetName(_results, "辞書の正式タグ候補");
-        _use = Button("選択した正式タグを条件に使用");
+        _use = Button(forManagedTagDraft ? "選択した正式タグを入力欄に使用" : "選択した正式タグを条件に使用");
         _use.IsEnabled = false;
         Children.Add(_query);
         var actions = new WrapPanel();

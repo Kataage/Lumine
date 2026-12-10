@@ -5560,6 +5560,51 @@ try
                     && inspectorTagPicker.SummaryTextForSmoke == string.Empty,
                     "Escape did not dismiss Inspector tag suggestions without closing Inspector.");
 
+                // #841 explicit dictionary candidate in the mounted managed
+                // picker must populate text only, not create/assign a tag.
+                var managedDictionary841 = shellRuntime.CreateTagDictionary();
+                var dictionaryState841 = await managedDictionary841.GetStateAsync();
+                Require(dictionaryState841.Active is null && dictionaryState841.Pending is null,
+                    "managed picker isolated dictionary fixture");
+                string dictionaryFile841 = Path.Combine(shellDataRoot, "managed-tags-841.csv");
+                File.WriteAllText(dictionaryFile841, "white_shirt,0,10,shirt,白いシャツ\n");
+                var preview841 = await managedDictionary841.PrepareNewCsvAsync(dictionaryFile841,
+                    new TagDictionarySource("test fixture","managed picker","test only"),dictionaryState841);
+                await managedDictionary841.ActivateAsync(preview841);
+                var catalogBefore841 = (await shellRuntime.LibraryService.ListTagsAsync(
+                    shellRuntime.Library.Id,limit:LibraryRepository.MaxTagListLimit)).Select(x=>x.Id).Order().ToArray();
+                var assignedBefore841 = inspectorTagPicker.SelectedTags.ToArray();
+                inspectorTagPicker.SetSearchForSmoke("白いシャツ");
+                Dispatcher.UIThread.RunJobs();
+                Button DictionaryButton841(string label) => inspectorTagPicker.GetVisualDescendants().OfType<Button>()
+                    .Single(x=>x.Content as string==label);
+                void DictionaryClick841(string label) => DictionaryButton841(label).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                DictionaryClick841("辞書でタグを調べる…");
+                Dispatcher.UIThread.RunJobs();
+                DictionaryClick841("辞書を検索");
+                var managedCandidates841 = inspectorTagPicker.GetVisualDescendants().OfType<ListBox>().Single(x=>
+                    AutomationProperties.GetName(x)=="辞書の正式タグ候補");
+                var lookupClock841 = System.Diagnostics.Stopwatch.StartNew();
+                while(managedCandidates841.Items.Count!=1 && lookupClock841.Elapsed<TimeSpan.FromSeconds(10))
+                    await Task.Delay(20);
+                Require(managedCandidates841.Items.Count==1,"managed dictionary Japanese result");
+                managedCandidates841.SelectedIndex=0;
+                DictionaryClick841("選択した正式タグを入力欄に使用");
+                Dispatcher.UIThread.RunJobs();
+                Require(tagSearch.Text=="white_shirt" && inspectorTagPicker.SelectedTags.SequenceEqual(assignedBefore841)
+                    && inspectorTagPicker.CreateSurfaceVisibleForSmoke,
+                    "managed dictionary fills explicit draft without assignment");
+                var catalogAfter841 = (await shellRuntime.LibraryService.ListTagsAsync(
+                    shellRuntime.Library.Id,limit:LibraryRepository.MaxTagListLimit)).Select(x=>x.Id).Order().ToArray();
+                Require(catalogAfter841.SequenceEqual(catalogBefore841),"dictionary candidate created no tag");
+                DictionaryClick841("辞書でタグを調べる…");
+                Dispatcher.UIThread.RunJobs();
+                await inspectorTagPicker.RefreshAsync(["context-tag"]);
+                Dispatcher.UIThread.RunJobs();
+                Require(!inspectorTagPicker.GetVisualDescendants().OfType<TagDictionaryLookupPanel>().Any()
+                    && tagSearch.Text==string.Empty,"managed picker refresh retires dictionary lookup");
+                Console.WriteLine("[tag-841-managed-picker] PASS explicit Japanese lookup, draft only, catalog unchanged and refresh retirement");
+
                 // When the Inspector refreshes for another selected image,
                 // its old search query must not reopen an unrelated list.
                 inspectorTagPicker.SetSearchForSmoke("progressive");

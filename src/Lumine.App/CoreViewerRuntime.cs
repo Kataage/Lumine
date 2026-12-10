@@ -46,6 +46,11 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
     private readonly GenerationIngestionLease _generationLease = new(GenerationOwner);
     private readonly object _generationGate = new();
     private readonly string _databasePath;
+
+    // Same app-private dictionary location as Browse and saved search.
+    // Constructing the store does not open files or create a directory.
+    internal TagDictionaryStore CreateTagDictionary() => new(Path.Combine(
+        Path.GetDirectoryName(_databasePath)!, "tag-dictionary"));
     private GenerationMetadataIngestionWorker? _generationWorker;
     private readonly LibraryRepository _generationRepository;
     private readonly GenerationMetadataCoordinator _generationCoordinator;
