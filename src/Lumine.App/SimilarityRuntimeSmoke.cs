@@ -204,9 +204,36 @@ internal static class SimilarityRuntimeSmoke
             var relationReceipt=link.Receipt??throw new InvalidOperationException("relation receipt missing");
             Require((await service.CreateReviewedRelationAsync(visual,true,"edit","other note",token).ConfigureAwait(false)).Status==
                 SimilarityRelationActionStatus.AlreadyExists,"no duplicate overwrite");
-            Require(await service.UndoReviewedRelationAsync(relationReceipt,token).ConfigureAwait(false)&&
-                !await service.UndoReviewedRelationAsync(relationReceipt,token).ConfigureAwait(false),
-                "undo only created relation");
+            var undoHistory=new SimilarityRelationUndoHistory();
+            var replaced=undoHistory.Remember(relationReceipt,"old display");
+            var remembered=undoHistory.Remember(relationReceipt,"review asset pair");
+            Require(!undoHistory.Forget(replaced)&&undoHistory.Peek(snapshot.CatalogIdentity,other.Id) is null&&
+                undoHistory.Peek("foreign-catalog",lib.Id) is null,"replaced receipt and foreign scope rejected");
+            // A new coordinator can undo after a previous dialog's lifetime
+            // token has been cancelled. The application history is not its owner.
+            using(var priorDialogLifetime=new CancellationTokenSource())
+            {
+                priorDialogLifetime.Cancel();
+                try
+                {
+                    await service.UndoReviewedRelationAsync(remembered.Receipt,priorDialogLifetime.Token).ConfigureAwait(false);
+                    throw new InvalidOperationException("cancelled undo succeeded");
+                }
+                catch(OperationCanceledException) when(priorDialogLifetime.IsCancellationRequested){}
+            }
+            var reopened=undoHistory.Peek(snapshot.CatalogIdentity,lib.Id);
+            Require(ReferenceEquals(reopened,remembered),"receipt survives dialog lifetime");
+            var reopenedService=new SimilarityAnalysisCoordinator(repo);
+            Require(await reopenedService.UndoReviewedRelationAsync(remembered.Receipt,token).ConfigureAwait(false)&&
+                undoHistory.Forget(remembered)&&undoHistory.Peek(snapshot.CatalogIdentity,lib.Id) is null&&
+                !await reopenedService.UndoReviewedRelationAsync(relationReceipt,token).ConfigureAwait(false),
+                "undo only created relation after reopening");
+            for(int i=0;i<=SimilarityRelationUndoHistory.MaxScopes;i++)
+                undoHistory.Remember(relationReceipt with{LibraryId=i+1},"isolated fixture");
+            Require(undoHistory.Peek(snapshot.CatalogIdentity,1) is null&&
+                undoHistory.Peek(snapshot.CatalogIdentity,SimilarityRelationUndoHistory.MaxScopes+1) is not null,
+                "bounded undo history evicts oldest scope");
+            log.Write("product-smoke","[similarity-843-undo-history] PASS application lifetime, exact row, scope, replacement and bound");
             string changed=Path.Combine(images,b.RelativePath);
             Require((await File.ReadAllBytesAsync(changed,token).ConfigureAwait(false)).SequenceEqual(png),"copy unchanged");
             // Actual source mutation before catalog sync must not publish

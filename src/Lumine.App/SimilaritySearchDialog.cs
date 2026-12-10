@@ -36,7 +36,8 @@ internal sealed class SimilaritySearchDialog
     private readonly StackPanel _relationForm=new(){IsVisible=false,Spacing=4};
     private Button _openRelation=null!,_saveRelation=null!,_undoRelation=null!;
     private SimilarityVisualPairResult? _displayedReview;
-    private (SimilarityRelationReceipt Receipt,string Description)? _lastRelation;
+    private readonly SimilarityRelationUndoHistory _undoHistory=SimilarityRelationUndoHistory.AppSession;
+    private SimilarityRelationUndoHistory.Entry? _displayedUndo;
     private readonly TextBlock _relationStatus=Text("");
     private readonly TextBlock _undoTarget=Text("");
     private bool _writingRelation,_closeRequested;
@@ -112,7 +113,15 @@ internal sealed class SimilaritySearchDialog
         relationActions.Children.Add(ButtonFor("関連付けの入力を閉じる",()=>{ResetRelationForm();return Task.CompletedTask;}));
         _relationForm.Children.Add(relationActions);
         body.Children.Add(_relationForm);
-        _undoRelation=ButtonFor("最後に作成した関連付けを取り消す",UndoRelationAsync);
+        _undoRelation=LumineDesign.ConfigureSecondaryButton(new Button
+        {
+            Content="最後に作成した関連付けを取り消す",Margin=new Thickness(2)
+        });
+        _undoRelation.Click+=async (_,_) =>
+        {
+            // Capture the visible target before ExecuteAsync refreshes controls.
+            if(_displayedUndo is { } shown)await ExecuteAsync(()=>UndoRelationAsync(shown));
+        };
         body.Children.Add(_undoTarget);
         body.Children.Add(_undoRelation);
         _direction.SelectionChanged+=(_,_)=>RefreshButtons();
@@ -191,9 +200,13 @@ internal sealed class SimilaritySearchDialog
         _direction.IsEnabled=enabled;_relationType.IsEnabled=enabled;_relationNote.IsEnabled=enabled;
         _saveRelation.IsEnabled=target&&_displayedReview is not null&&_relationForm.IsVisible&&
             (_direction.SelectedIndex is 0 or 1)&&_relationType.SelectedItem is string;
-        _undoRelation.IsEnabled=enabled&&_lastRelation is not null;
-        _undoTarget.IsVisible=_lastRelation is not null;
-        _undoTarget.Text=_lastRelation is { } last?"取り消し対象："+last.Description:"";
+        _displayedUndo=_undoHistory.Peek(_source.CatalogIdentity,_source.LibraryId);
+        _undoRelation.IsEnabled=enabled&&_displayedUndo is not null;
+        _undoTarget.IsVisible=_displayedUndo is not null;
+        _undoTarget.Text=_displayedUndo is { } last
+            ?"取り消し対象："+last.Description+"（アプリを閉じるまで）":"";
+        AutomationProperties.SetName(_undoRelation,_displayedUndo is { } shown
+            ?"関連付けを取り消す："+shown.Description:"関連付けを取り消す");
     }
     private static int? ReadRadius(TextBox input,int max)
     {
@@ -427,9 +440,9 @@ internal sealed class SimilaritySearchDialog
                 _relationNote.Text,_lifetime.Token);
             if(result is {Status:SimilarityRelationActionStatus.Created,Receipt:{ } receipt})
             {
-                _lastRelation=(receipt,label);
+                _undoHistory.Remember(receipt,label);
                 ResetRelationForm();
-                _relationStatus.Text="保存しました："+label+"。この画面で最後に作成した関連付けのみ取り消せます。";
+                _relationStatus.Text="保存しました："+label+"。このライブラリで最後に作成した関連付けを、アプリを閉じるまで取り消せます。";
                 _status.Text="画像ファイルは変更していません。";
             }
             else
@@ -454,14 +467,19 @@ internal sealed class SimilaritySearchDialog
         }
     }
 
-    private async Task UndoRelationAsync()
+    private async Task UndoRelationAsync(SimilarityRelationUndoHistory.Entry last)
     {
-        if(_lastRelation is not { } last)return;
+        if(!ReferenceEquals(last,_undoHistory.Peek(_source.CatalogIdentity,_source.LibraryId)))
+        {
+            _relationStatus.Text="取り消し対象が変わりました。表示されている対象を確認してください。";
+            _status.Text="関連付けは変更していません。";
+            return;
+        }
         _writingRelation=true;
         try
         {
             bool removed=await _coordinator.UndoReviewedRelationAsync(last.Receipt,_lifetime.Token);
-            _lastRelation=null;
+            _undoHistory.Forget(last);
             _relationStatus.Text=removed
                 ?"取り消しました："+last.Description
                 :"保存時の関連付けと一致しないため、現在の関連付けは変更していません。";

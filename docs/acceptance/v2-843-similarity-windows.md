@@ -23,14 +23,18 @@ local; report times, outcomes and redacted evidence.
   same relation and verify it is not overwritten. Record source SHA-256 and
   modification timestamps before and after, including after undo.
 - Leave a different pre-existing relation on the same pair. Undo the newly
-  created relation in the search dialog and verify only its row is removed.
+  created relation after closing/reopening the search dialog, and verify only
+  its row is removed. Open the dialog from another library before reopening:
+  the first library's undo must not appear there.
   For a stale-source case, change a disposable fixture after comparison, then
   verify save requires a new comparison and adds no row. Check reinstating the
   selected item does not restore stale permissions to save.
 - Try closing during save and during undo. Confirm there is no unacknowledged
   second mutation and, after reopening, the relation state matches the completed
-  database transaction. Undo in the search dialog only covers the last relation
-  created there and is not a persistent undo history.
+  database transaction. Undo in the search dialog covers only the last relation
+  created through that dialog per library in the current application session.
+  The bounded history retains the 16 most recently written catalog/library
+  scopes; application exit ends the session, not the saved relation.
 
 ## Batch and responsiveness
 
