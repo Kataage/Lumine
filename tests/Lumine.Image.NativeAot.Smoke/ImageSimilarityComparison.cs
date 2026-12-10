@@ -172,6 +172,12 @@ internal static class ImageSimilarityComparison
         ulong dHash=0;
         for(int y=0;y<8;y++)for(int x=0;x<8;x++)
             if(dh[y*9+x+1]>dh[y*9+x])dHash|=1UL<<(y*8+x);
+        var frequency=FrequencyBits(gray);
+        return new(Convert.ToHexString(digest.GetHashAndReset()),dHash,frequency.P63,frequency.P255,rgb,alpha,w,h);
+    }
+
+    private static (ulong P63,ulong[] P255) FrequencyBits(double[] gray)
+    {
         double[,] temp=new double[Grid,16],freq=new double[16,16];
         for(int y=0;y<Grid;y++)for(int k=0;k<16;k++)for(int x=0;x<Grid;x++)
             temp[y,k]+=gray[y*Grid+x]*Cos[k,x];
@@ -188,7 +194,7 @@ internal static class ImageSimilarityComparison
             for(int i=0;i<v.Length;i++)if(v[i]>median+1e-8)bits[i/64]|=1UL<<(i%64);
             return bits;
         }
-        return new(Convert.ToHexString(digest.GetHashAndReset()),dHash,Bits(8)[0],Bits(16),rgb,alpha,w,h);
+        return (Bits(8)[0],Bits(16));
     }
     private static string Hash(string path)
     {
@@ -281,6 +287,7 @@ internal static class ImageSimilarityComparison
             catch(OperationCanceledException) when(cancel.IsCancellationRequested){}
         }
         await CompareSourceContracts(dir);
+        await CompareDerivatives(dir);
         CompareIndex();
         Console.WriteLine("[similarity-843-suite] PASS stable decoder fixtures, byte/pixel distinction, deterministic features, cancellation and exact Hamming parity");
     }
@@ -397,6 +404,164 @@ internal static class ImageSimilarityComparison
         }
         Require((await Extract(raw.Path)).Width==raw.Width,"retry after cancel");
         Console.WriteLine("[similarity-843-source] PASS real decoder budget, stale size rejection, mid-stripe cancellation and retry");
+    }
+
+
+    // Explicit derivative-mode research. Use only a previously decoded RGB
+    // grid, not eight additional native decodes or persisted variant hashes.
+    // These are hypothesis labels, never an assertion of parentage/equality.
+    private sealed record Variant(string Label, ulong P63, ulong[] P255, double[] Rgb);
+
+    private static Variant Describe(string label,double[] rgb)
+    {
+        double[] gray=new double[Grid*Grid];
+        for(int i=0;i<gray.Length;i++)gray[i]=.2126*rgb[3*i]+.7152*rgb[3*i+1]+.0722*rgb[3*i+2];
+        var bits=FrequencyBits(gray);
+        return new(label,bits.P63,bits.P255,rgb);
+    }
+    private static (int X,int Y) MapSquare(int x,int y,int side,int turn,bool mirror)
+    {
+        // Output coordinates -> input coordinates. Mirror output horizontally
+        // after clockwise quarter-turn. This is the complete 8-element D4 set.
+        if(mirror)x=side-1-x;
+        return turn switch
+        {
+            0=>(x,y),1=>(y,side-1-x),2=>(side-1-x,side-1-y),3=>(side-1-y,x),
+            _=>throw new ArgumentOutOfRangeException(nameof(turn))
+        };
+    }
+    private static Variant Transform(double[] source,int turn,bool mirror)
+    {
+        double[] rgb=new double[source.Length];
+        for(int y=0;y<Grid;y++)for(int x=0;x<Grid;x++)
+        {
+            var p=MapSquare(x,y,Grid,turn,mirror);
+            Array.Copy(source,(p.Y*Grid+p.X)*3,rgb,(y*Grid+x)*3,3);
+        }
+        return Describe($"r{turn*90}-mirror{mirror}",rgb);
+    }
+    // Area-average a rectangular subset of the coarse source grid. This
+    // cannot reconstruct within-cell detail lost during original downsampling.
+    private static Variant CropGrid(double[] source,int left,int top,int side)
+    {
+        Require(left>=0&&top>=0&&side>0&&left+side<=Grid&&top+side<=Grid,"crop grid bounds");
+        var rgb=new double[Grid*Grid*3];
+        double step=side/(double)Grid;
+        for(int y=0;y<Grid;y++)for(int x=0;x<Grid;x++)
+        {
+            double x0=left+x*step,x1=left+(x+1)*step,y0=top+y*step,y1=top+(y+1)*step;
+            for(int sy=(int)Math.Floor(y0);sy<Math.Ceiling(y1);sy++)
+            for(int sx=(int)Math.Floor(x0);sx<Math.Ceiling(x1);sx++)
+            {
+                double area=Math.Max(0,Math.Min(x1,sx+1)-Math.Max(x0,sx))*
+                    Math.Max(0,Math.Min(y1,sy+1)-Math.Max(y0,sy));
+                if(area<=0)continue;
+                for(int ch=0;ch<3;ch++)rgb[(y*Grid+x)*3+ch]+=source[(sy*Grid+sx)*3+ch]*area/(step*step);
+            }
+        }
+        return Describe($"crop-{left}-{top}-{side}",rgb);
+    }
+    private static double[] VariantMetrics(Variant a,Variant b)
+    {
+        double mean=0,max=0;
+        for(int i=0;i<a.Rgb.Length;i+=3)
+        {
+            double d=(Math.Abs(a.Rgb[i]-b.Rgb[i])+Math.Abs(a.Rgb[i+1]-b.Rgb[i+1])+Math.Abs(a.Rgb[i+2]-b.Rgb[i+2]))/3;
+            mean+=d;max=Math.Max(max,d);
+        }
+        return [BitOperations.PopCount(a.P63^b.P63),
+            a.P255.Zip(b.P255,(x,y)=>BitOperations.PopCount(x^y)).Sum(),mean/(Grid*Grid),max];
+    }
+    private static (Variant Variant,double[] Metrics) Best(IReadOnlyList<Variant> variants,Variant query)
+    {
+        // Rank by the p63 candidate distance, p255 for ties, then grid mean;
+        // stable hypothesis label is only a final tie-break, not proof.
+        return variants.Select(v=>(Variant:v,Metrics:VariantMetrics(v,query)))
+            .OrderBy(x=>x.Metrics[0]).ThenBy(x=>x.Metrics[1]).ThenBy(x=>x.Metrics[2])
+            .ThenBy(x=>x.Variant.Label,StringComparer.Ordinal).First();
+    }
+    private static async Task CompareDerivatives(string dir)
+    {
+        var originals=new List<(Variant Plain,Variant[] D4,Variant[] Crops)>();
+        var rotatedStats=new List<double[]>();var cropStats=new List<double[]>();
+        double variantMs=0;
+        int transforms=0,crops=0;
+        for(int id=0;id<8;id++)
+        {
+            var source=Make(Path.Combine(dir,$"derivative-{id}.png"),Side,Side,(x,y)=>Scene(id,x,y));
+            var a=await Extract(source.Path);
+            var plain=Describe("plain",a.Color);
+            var watch=Stopwatch.StartNew();
+            var d4=new List<Variant>();var regions=new List<Variant>();
+            for(int turn=0;turn<4;turn++)foreach(bool mirror in new[]{false,true})
+                d4.Add(Transform(a.Color,turn,mirror));
+            // Fixed 75% windows; no general arbitrary-crop recall claim.
+            foreach(int top in new[]{0,4,8})foreach(int left in new[]{0,4,8})
+                regions.Add(CropGrid(a.Color,left,top,24));
+            variantMs+=watch.Elapsed.TotalMilliseconds;
+            originals.Add((plain,d4.ToArray(),regions.ToArray()));
+            for(int turn=0;turn<4;turn++)foreach(bool mirror in new[]{false,true})
+            {
+                var t=Make(Path.Combine(dir,$"derivative-{id}-r{turn}-{mirror}.png"),Side,Side,
+                    (x,y)=>
+                    {
+                        // Independent fixture geometry: rotate input coordinates
+                        // forward, with the inverse written explicitly here.
+                        int u=mirror?Side-1-x:x;
+                        return turn switch
+                        {
+                            0=>Pixel(source,u,y),
+                            1=>Pixel(source,y,Side-1-u),
+                            2=>Pixel(source,Side-1-u,Side-1-y),
+                            _=>Pixel(source,Side-1-y,u)
+                        };
+                    });
+                var q=Describe("query",(await Extract(t.Path)).Color);
+                var match=d4.Single(v=>v.Label==$"r{turn*90}-mirror{mirror}");
+                Require(match.Rgb.SequenceEqual(q.Rgb),"D4 coarse-grid geometric parity");
+                var best=Best(d4,q);
+                Require(best.Metrics.All(v=>v==0),"D4 exact transformed-grid candidate parity");
+                var baseline=VariantMetrics(plain,q);
+                rotatedStats.Add([baseline[0],best.Metrics[0],baseline[1],best.Metrics[1],baseline[2],best.Metrics[2]]);
+                transforms++;
+            }
+            // Center, corners, and an off-grid crop not represented exactly by
+            // any fixed-window hypothesis. Report failures as well as successes.
+            foreach(var pos in new[]{(X:16,Y:16),(X:0,Y:0),(X:32,Y:32),(X:7,Y:23)})
+            {
+                var t=Make(Path.Combine(dir,$"derivative-{id}-crop-{pos.X}-{pos.Y}.png"),96,96,
+                    (x,y)=>Pixel(source,x+pos.X,y+pos.Y));
+                var q=Describe("query",(await Extract(t.Path)).Color);
+                var baseline=VariantMetrics(plain,q);var best=Best(regions,q);
+                cropStats.Add([baseline[0],best.Metrics[0],baseline[1],best.Metrics[1],baseline[2],best.Metrics[2]]);
+                Console.WriteLine(FormattableString.Invariant($"[similarity-843-crop] fixture={id} x={pos.X} y={pos.Y} best={best.Variant.Label} p63_plain={baseline[0]:F0} p63_best={best.Metrics[0]:F0} p255_plain={baseline[1]:F0} p255_best={best.Metrics[1]:F0} mean_plain={baseline[2]:F3} mean_best={best.Metrics[2]:F3}"));
+                crops++;
+            }
+        }
+        // Additional hypotheses can reduce unrelated-image distances too.
+        // Measure the same-silhouette negatives rather than assuming recall
+        // improvements are free of precision cost.
+        var negatives=new List<double[]>();
+        for(int i=0;i<originals.Count;i++)for(int j=0;j<originals.Count;j++)
+        {
+            if(i==j)continue;
+            var a=originals[i];var q=originals[j].Plain;
+            var baseline=VariantMetrics(a.Plain,q);
+            var best=Best(a.D4.Concat(a.Crops).ToArray(),q).Metrics;
+            negatives.Add([baseline[0],best[0],baseline[1],best[1],baseline[2],best[2]]);
+        }
+        static void Summary(string label,List<double[]> rows)
+        {
+            string Stat(int col)
+            {
+                double[] a=rows.Select(x=>x[col]).Order().ToArray();
+                return FormattableString.Invariant($"{a[0]:F3}/{a[(a.Length-1)/2]:F3}/{a[(int)Math.Ceiling(.95*a.Length)-1]:F3}");
+            }
+            Console.WriteLine($"[similarity-843-derivative] {label} n={rows.Count} min/median/p95 p63_plain={Stat(0)} p63_best={Stat(1)} p255_plain={Stat(2)} p255_best={Stat(3)} mean_plain={Stat(4)} mean_best={Stat(5)} within6_plain={rows.Count(x=>x[0]<=6)} within6_best={rows.Count(x=>x[1]<=6)}");
+        }
+        Summary("d4",rotatedStats);Summary("crop",cropStats);Summary("negative",negatives);
+        Require(transforms==64&&crops==32&&negatives.Count==56,"derivative fixture coverage");
+        Console.WriteLine(FormattableString.Invariant($"[similarity-843-derivative] PASS transforms={transforms} crops_measured={crops} negative_pairs={negatives.Count} variants=17 compute_ms_total={variantMs:F3} includes_grid_and_dct_excludes_decode=true"));
     }
 
     // Eight disjoint 8-bit slices: any <=6-bit neighbor has at least two
