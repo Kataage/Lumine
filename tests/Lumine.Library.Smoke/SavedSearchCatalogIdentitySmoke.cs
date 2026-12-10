@@ -32,10 +32,15 @@ internal static class SavedSearchCatalogIdentitySmoke
         await using(var c=await db.OpenConnectionAsync(CancellationToken.None))
         {
             await using var cmd=c.CreateCommand();
-            cmd.CommandText="DROP TABLE saved_search_catalog_identity; DELETE FROM schema_migrations WHERE version=15;";
+            cmd.CommandText="DROP TABLE asset_similarity_signature; DROP TABLE saved_search_catalog_identity; DELETE FROM schema_migrations WHERE version>=15;";
             await cmd.ExecuteNonQueryAsync();
         }
+        Require(await Scalar(db,"SELECT max(version) FROM schema_migrations")=="14","exact v14 migration history");
+        Require(await Scalar(db,"SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='asset_similarity_signature'")=="0",
+            "v14 contains no v16 derived table");
         await db.InitializeAsync();
+        Require(await Scalar(db,"SELECT max(version) FROM schema_migrations")==
+            LibraryDatabase.SupportedSchemaVersion.ToString(CultureInfo.InvariantCulture),"complete migration history");
         string key=await Scalar(db,"SELECT identity FROM saved_search_catalog_identity");
         Require(key.Length==32 && (await repo.GetSavedSearchAsync(library.Id,id))?.Summary.Name=="old","v14 upgrade preserves definition");
         await db.InitializeAsync();
