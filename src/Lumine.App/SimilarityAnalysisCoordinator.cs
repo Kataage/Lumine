@@ -199,7 +199,7 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                             current=current with{AfterAssetId=item.AssetId};
                             more=counts.Attempted<counts.Planned||page.HasMore;
                             progress?.Invoke(counts);
-                            if(more)await Task.Delay(25,token).ConfigureAwait(false);
+                            if(counts.Attempted<counts.Planned)await Task.Delay(25,token).ConfigureAwait(false);
                             continue;
                         }
                         catch(IOException)
@@ -219,7 +219,7 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                         current=current with{AfterAssetId=item.AssetId};
                         more=counts.Attempted<counts.Planned||page.HasMore;
                         progress?.Invoke(counts);
-                        if(more)await Task.Delay(25,token).ConfigureAwait(false);
+                        if(counts.Attempted<counts.Planned)await Task.Delay(25,token).ConfigureAwait(false);
                     }
                     return new(SimilarityBatchStatus.Completed,counts,current,more);
                 }

@@ -52,10 +52,37 @@ local; report times, outcomes and redacted evidence.
 - Start one batch explicitly; verify no more than 16 items are attempted.
   Cancel after at least one commit, reopen or resume, and verify committed
   signatures survive while unprocessed eligible entries remain discoverable.
+- Open the dialog and wait without starting any command: no signatures may
+  be created. Start continuous analysis explicitly; pause during an image
+  and between two images. Check accumulated counts, that no new slice starts
+  after pause, and that resume skips already committed signatures. Close while
+  it is running and verify no writes continue after the dialog has drained.
+  Reopen: there is no automatic resume. Starting over skips stored signatures.
+- Modify or replace a fixture just ahead of and just behind the continuous
+  cursor; verify the run stops when the catalog applies the change, and that
+  an old continuation cannot skip the changed entry. Restart explicitly;
+  verify the changed revision is eligible again and previous unaffected
+  signatures remain. Repeat for an unrelated library change as a scope check.
 - Measure the foreground operations actually available during processing,
   including cancel/close and dialog redraw. If the dialog is modal, record
   that grid wheel and density controls are blocked by design; do not report
   them as exercised during processing. Retest grid wheel and density directly
   after cancel/close and record time to usable grid and any visible stalls.
+- Record images processed per minute and pause/close latency with mostly
+  pending, mostly ready and sparse-library data. The current one-image lease
+  and 50 ms inter-slice yield are provisional, not a Windows performance pass.
 - Report measurements, regressions and untested cases separately. Do not raise
   a match threshold or relax a release gate to make this run pass.
+
+### SQL planner preflight, not a Windows gate
+
+Run `python3 tests/research/similarity_pending_keyset_843.py` to compare the
+pending-page SQL with and without its rowid seek on a synthetic catalog with
+no SQLite statistics. On Linux with 400,000 total rows across four libraries
+and sparse pending entries, the fixture returned identical IDs; median / max
+per sampled page went from 33.8 / 129.8 ms to 0.36 / 1.30 ms. A ready
+one-row library among the same rows took 13.5 ms to exhaust with the seek
+versus 0.08 ms on the previous plan. The seek avoids repeated library sorting
+without a startup index write; it can still traverse unrelated IDs for a
+sparse library. These are in-memory SQL measurements, not end-to-end image
+analysis, real library throughput, or a UI performance result.

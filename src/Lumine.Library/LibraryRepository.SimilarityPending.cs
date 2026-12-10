@@ -35,8 +35,13 @@ public sealed partial class LibraryRepository
         }
         await using var cmd=c.CreateCommand();
         cmd.Transaction=tx;
+        // assets.id aliases SQLite rowid. Force the ordered keyset seek:
+        // on fresh catalogs the planner can otherwise scan and sort the
+        // entire library by folder for every one-image slice. This does
+        // not add a startup index build; sparse libraries can still scan
+        // intervening rows in other libraries, which the scope filter excludes.
         cmd.CommandText="""
-            SELECT a.id,a.source_revision FROM assets a
+            SELECT a.id,a.source_revision FROM assets a NOT INDEXED
             WHERE a.library_id=$library AND a.id>$after
               AND NOT EXISTS(
                 SELECT 1 FROM asset_similarity_signature s

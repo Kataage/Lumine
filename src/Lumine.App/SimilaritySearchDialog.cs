@@ -59,7 +59,7 @@ internal sealed class SimilaritySearchDialog
     private SimilarityBatchCursor? _batchCursor;
     private CancellationTokenSource? _batchCancellation;
     private readonly TextBlock _batchStatus=Text("一括解析は手動で開始します。1回最大16件。");
-    private Button _batchStop=null!,_batchContinue=null!;
+    private Button _batchStop=null!,_batchContinue=null!,_continuousResume=null!;
     private bool _batchHasMore;
     private bool _closed,_running,_binding,_disposed;
 
@@ -75,13 +75,22 @@ internal sealed class SimilaritySearchDialog
         body.Children.Add(Text("同じライブラリ内を検索します。未解析画像は類似・派生検索の対象外です。完全重複候補はサイズで抽出し、別途バイト照合します。"));
         body.Children.Add(ButtonFor("検索元の特徴量を取得",AnalyzeAsync));
         var batchActions=new WrapPanel();
-        batchActions.Children.Add(ButtonFor("未解析画像を取得（最大16件）",()=>AnalyzeBatchAsync(false)));
-        _batchContinue=ButtonFor("続きの16件を取得",()=>AnalyzeBatchAsync(true));
+        batchActions.Children.Add(ButtonFor("未解析画像を解析（最大16件）",()=>AnalyzeBatchAsync(false)));
+        _batchContinue=ButtonFor("続きの16件を解析",()=>AnalyzeBatchAsync(true));
         batchActions.Children.Add(_batchContinue);
-        _batchStop=LumineDesign.ConfigureSecondaryButton(new Button{Content="一括解析を中断",Margin=new Thickness(2)});
-        _batchStop.Click+=(_,_)=>_batchCancellation?.Cancel();
+        batchActions.Children.Add(ButtonFor("連続解析を開始",()=>AnalyzeBatchAsync(false,continuous:true)));
+        _continuousResume=ButtonFor("連続解析を再開",()=>AnalyzeBatchAsync(true,continuous:true));
+        batchActions.Children.Add(_continuousResume);
+        _batchStop=LumineDesign.ConfigureSecondaryButton(new Button{Content="解析を一時停止",Margin=new Thickness(2)});
+        _batchStop.Click+=(_,_)=>
+        {
+            if(_batchCancellation is not {IsCancellationRequested:false} running)return;
+            running.Cancel();
+            _batchStatus.Text="停止処理中…";
+            RefreshButtons();
+        };
         batchActions.Children.Add(_batchStop);body.Children.Add(batchActions);body.Children.Add(_batchStatus);
-        body.Children.Add(Text("保存済みの特徴量は再取得しません。再試行や途中で更新された画像の確認には、最初から取得を選んでください。"));
+        body.Children.Add(Text("連続解析は1件ずつ処理し、この画面を閉じると停止します。保存済みの特徴量は再取得しません。未対応・失敗などを再確認するには最初から開始してください。"));
         body.Children.Add(Text("距離の上限（小さいほど厳しい、空欄は無効）。類似・派生検索の推奨値は未確定です。"));
         var fields=new Grid{ColumnDefinitions=new ColumnDefinitions("*,*,*")};
         var d=Field("dHash64",_d);var p=Field("pHash63",_p);var q=Field("pHash255",_q);
@@ -178,6 +187,7 @@ internal sealed class SimilaritySearchDialog
         long version=_sync.CatalogChangeVersion;
         if(version==_seenCatalogVersion)return;
         _seenCatalogVersion=version;
+        _batchCursor=null;_batchHasMore=false;_batchCancellation?.Cancel();
         _session.Invalidate();ClearRows();RefreshButtons();
         _status.Text="画像の状態が更新されたため、比較結果を破棄しました。再検索してください。検索元が更新された場合は画面を開き直してください。";
     }
@@ -229,8 +239,9 @@ internal sealed class SimilaritySearchDialog
         _next.IsEnabled=enabled&&s.ExactPage?.NextAfterAssetId is not null;
         _check.IsEnabled=enabled&&(s.Near?.Observation??s.Geometry?.Observation) is not null;
         _exact.IsEnabled=target;_visual.IsEnabled=target;_geometry.IsEnabled=target;
-        _batchStop.IsEnabled=!_closed&&_batchCancellation is not null;
+        _batchStop.IsEnabled=!_closed&&_batchCancellation is {IsCancellationRequested:false};
         _batchContinue.IsEnabled=enabled&&_batchHasMore&&_batchCursor is not null;
+        _continuousResume.IsEnabled=_batchContinue.IsEnabled;
         _openRelation.IsEnabled=target&&_displayedReview is not null&&!_relationForm.IsVisible;
         _direction.IsEnabled=enabled;_relationType.IsEnabled=enabled;_relationNote.IsEnabled=enabled;
         _saveRelation.IsEnabled=target&&_displayedReview is not null&&_relationForm.IsVisible&&
@@ -274,31 +285,47 @@ internal sealed class SimilaritySearchDialog
             _=>"画像の状態を確認できませんでした。"
         };
     }
-    private async Task AnalyzeBatchAsync(bool continuation)
+    private async Task AnalyzeBatchAsync(bool continuation,bool continuous=false)
     {
+        ObserveCatalogVersion();long startedAt=_seenCatalogVersion;
+        if(continuation&&_batchCursor is null)
+        {
+            _status.Text="前回の続きは無効になりました。最初から開始してください。";
+            return;
+        }
         _session.Invalidate();ClearRows();
         if(!continuation){_batchCursor=null;_batchHasMore=false;}
         using var cancel=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        _batchCancellation=cancel;RefreshButtons();
+        _batchCancellation=cancel;
+        _batchStatus.Text=continuous?"連続解析を開始しています…":"一括解析を開始しています…";
+        RefreshButtons();
         // Progress posts are scoped to this request, not the next batch
         // or a closed dialog. Commits are independent of progress messages.
         var report=new Progress<SimilarityBatchProgress>(p=>
         {
-            if(!_closed&&ReferenceEquals(_batchCancellation,cancel))
-                _batchStatus.Text=BatchCounts(p);
+            if(!_closed&&!cancel.IsCancellationRequested&&ReferenceEquals(_batchCancellation,cancel))
+                _batchStatus.Text=(continuous?"連続解析中（開始からの件数）\n":"")+BatchCounts(p);
         });
         try
         {
-            var result=await _coordinator.AnalyzePendingBatchAsync(_source,_batchCursor,
-                progress:p=>((IProgress<SimilarityBatchProgress>)report).Report(p),token:cancel.Token);
+            Action<SimilarityBatchProgress> onProgress=((IProgress<SimilarityBatchProgress>)report).Report;
+            var result=continuous
+                ?await SimilarityContinuousAnalysis.RunAsync(_batchCursor,()=>_sync.CatalogChangeVersion,startedAt,
+                    (cursor,ct)=>_coordinator.AnalyzePendingBatchAsync(_source,cursor,limit:1,token:ct),onProgress,cancel.Token)
+                :await _coordinator.AnalyzePendingBatchAsync(_source,_batchCursor,progress:onProgress,token:cancel.Token);
             if(_closed)return;
+            if(!AcceptCatalogRead(startedAt)||result.Status==SimilarityBatchStatus.CatalogChanged)
+            {
+                _batchCursor=null;_batchHasMore=false;
+                _batchStatus.Text="画像の状態が更新されたため停止しました。取得済み分は保存されています。検索元が更新された場合は画面を開き直してください。\n"+BatchCounts(result.Progress);
+                return;
+            }
             _batchCursor=result.Cursor;_batchHasMore=result.HasMore;
             string state=result.Status switch
             {
-                SimilarityBatchStatus.Completed=>result.HasMore?"今回の取得完了。続きがあります。":"今回の範囲の取得完了。",
-                SimilarityBatchStatus.Cancelled=>"中断しました。取得済み分は保存されています。",
-                SimilarityBatchStatus.Busy=>"別の画像解析が実行中です。",
-                SimilarityBatchStatus.CatalogChanged=>"ライブラリまたは検索元が変更されました。",
+                SimilarityBatchStatus.Completed=>result.HasMore?"今回の取得完了。続きがあります。":"未解析画像の確認が一巡しました。",
+                SimilarityBatchStatus.Cancelled=>"一時停止しました。取得済み分は保存されています。",
+                SimilarityBatchStatus.Busy=>"別の画像解析が実行中のため停止しました。終わってから再開してください。",
                 _=>"予期しないエラーで停止しました。取得済み分は保存されています。"
             };
             _batchStatus.Text=state+"\n"+BatchCounts(result.Progress)+

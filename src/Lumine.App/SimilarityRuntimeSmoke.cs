@@ -125,9 +125,11 @@ internal static class SimilarityRuntimeSmoke
                     partial.Cursor is not null&&partial.HasMore,"cancel after one durable commit");
                 Require((await repo.LoadSimilaritySnapshotAsync(lib.Id,token).ConfigureAwait(false)).Ready==1,
                     "partial batch commit survives cancellation");
-                var resumed=await service.AnalyzePendingBatchAsync(batchSource,partial.Cursor,limit:2,token:token).ConfigureAwait(false);
+                var resumed=await SimilarityContinuousAnalysis.RunAsync(partial.Cursor,()=>0,0,
+                    (cursor,ct)=>service.AnalyzePendingBatchAsync(batchSource,cursor,limit:1,token:ct),
+                    token:token).ConfigureAwait(false);
                 Require(resumed.Status==SimilarityBatchStatus.Completed&&resumed.Progress is {Stored:2,Attempted:2}&&
-                    !resumed.HasMore,"bounded batch continuation");
+                    !resumed.HasMore,"continuous one-image slices resume the bounded batch");
             }
             var none=await service.AnalyzePendingBatchAsync(batchSource,token:token).ConfigureAwait(false);
             Require(none.Status==SimilarityBatchStatus.Completed&&none.Progress.Planned==0&&!none.HasMore,
@@ -137,6 +139,9 @@ internal static class SimilarityRuntimeSmoke
             Require((await service.AnalyzeAsync(other.Id,outside.Id,token).ConfigureAwait(false)).Status==
                 SimilarityAnalysisStatus.Stored,"foreign explicit analysis");
             log.Write("product-smoke","[similarity-843-batch-aot] PASS partial commit, cancel/resume, skip ready and scope");
+
+            await SimilarityContinuousAnalysisSmoke.RunAsync(token).ConfigureAwait(false);
+            log.Write("product-smoke","[similarity-843-continuous] PASS real resume, cumulative counts, pause, stale catalog and no retry spin");
 
             LibraryDatabase.ClearPools();
             db=new LibraryDatabase(dbPath);await db.InitializeAsync(token).ConfigureAwait(false);
