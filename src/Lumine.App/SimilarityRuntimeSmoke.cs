@@ -86,6 +86,17 @@ internal static class SimilarityRuntimeSmoke
             // Exact pair is separate from zero perceptual-hash distance.
             // Requires the displayed catalog identity and both revisions.
             service=new SimilarityAnalysisCoordinator(repo);
+            var near=await service.FindNearCandidatesAsync(snapshot.CatalogIdentity,lib.Id,a.Id,a.SourceRevision,
+                new(0,0,0,64),token).ConfigureAwait(false);
+            Require(near.Status==SimilarityVisualPairStatus.Compared&&near.Results is {MatchCount:2}&&
+                near.Observation is not null,"actual ordinary near query");
+            var observation=near.Observation??throw new InvalidOperationException("missing observation");
+            Require(await service.CheckObservationAsync(observation,token).ConfigureAwait(false)==
+                SimilarityObservationStatus.MatchesCatalogEvidence,"unchanged observation");
+            var geometryQuery=await service.FindGeometryCandidatesAsync(snapshot.CatalogIdentity,lib.Id,a.Id,a.SourceRevision,
+                new(0,0,64),token).ConfigureAwait(false);
+            Require(geometryQuery.Status==SimilarityVisualPairStatus.Compared&&geometryQuery.Results is {MatchCount:2}&&
+                geometryQuery.Observation==observation,"geometry and near share catalog evidence");
             var pairResult=await service.VerifyExactPairAsync(snapshot.CatalogIdentity,lib.Id,
                 a.Id,a.SourceRevision,b.Id,b.SourceRevision,token).ConfigureAwait(false);
             Require(pairResult.Status==SimilarityExactPairStatus.Identical&&pairResult.Evidence is {Identical:true} exact&&
@@ -132,6 +143,8 @@ internal static class SimilarityRuntimeSmoke
             var stat=new FileInfo(changed);
             await repo.UpsertAssetsAsync(lib.Id,[new AssetUpsert(b.RelativePath,stat.Length,new DateTimeOffset(stat.LastWriteTimeUtc))],token).ConfigureAwait(false);
             var fresh=await repo.LoadSimilaritySnapshotAsync(lib.Id,token).ConfigureAwait(false);
+            Require(await service.CheckObservationAsync(observation,token).ConfigureAwait(false)==
+                SimilarityObservationStatus.RefreshRequired,"candidate update invalidates prior search");
             var remaining=fresh.Search(a.Id,new(0,0,0,64),token);
             Require(fresh.Ready==2&&fresh.Unknown==1&&remaining.MatchCount==1&&
                 remaining.Candidates.Single().AssetId==pending.Id,

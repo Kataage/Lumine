@@ -25,8 +25,13 @@ internal enum SimilarityVisualPairStatus { Compared, Unsupported, BudgetExceeded
 internal sealed record SimilarityVisualPairResult(SimilarityVisualPairStatus Status,SimilarityVisualEvidence? Evidence=null,
     IReadOnlyList<SimilarityGeometryEvidence>? Geometry=null);
 
+internal sealed record SimilarityQueryObservation(SimilaritySourceStamp Source,SimilaritySnapshotEvidence Snapshot);
+internal sealed record SimilarityNearQueryResult(SimilarityVisualPairStatus Status,
+    SimilarityCandidateResult? Results=null,SimilarityQueryObservation? Observation=null);
 internal sealed record SimilarityGeometryQueryResult(SimilarityVisualPairStatus Status,
-    SimilarityGeometrySearchResult? Results=null,long Total=0,long Ready=0,long Unsupported=0,long Invalid=0,long Unknown=0);
+    SimilarityGeometrySearchResult? Results=null,long Total=0,long Ready=0,long Unsupported=0,long Invalid=0,long Unknown=0,
+    SimilarityQueryObservation? Observation=null);
+internal enum SimilarityObservationStatus { MatchesCatalogEvidence, RefreshRequired, SourceUnavailable, Busy }
 
 // Explicit single-asset or pair operation only. No constructor I/O, automatic scan,
 // background worker, global feature cache, user-data writes or UI command yet.
@@ -287,7 +292,8 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                                 await repository.GetSimilaritySourceStampAsync(libraryId,assetId,ct).ConfigureAwait(false)!=stamp)
                                 return new(SimilarityVisualPairStatus.CatalogChanged);
                             return new(SimilarityVisualPairStatus.Compared,found,snapshot.TotalAssets,snapshot.Ready,
-                                snapshot.Unsupported,snapshot.Invalid,snapshot.Unknown);
+                                snapshot.Unsupported,snapshot.Invalid,snapshot.Unknown,
+                                new SimilarityQueryObservation(stamp,snapshot.GetEvidence(ct)));
                         },token,includeDetailedGrid:true).ConfigureAwait(false);
                 }
                 catch(IOException){return new(SimilarityVisualPairStatus.SourceUnavailable);}
@@ -295,6 +301,102 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
             },token).ConfigureAwait(false);
         }
         finally{Owner.Release();}
+    }
+
+    // Ordinary near search: no decoding, candidate file reads or new writes.
+    // Bind query stamp and ready revision; hold the source while reading
+    // the catalog and producing the historical observation.
+    internal async Task<SimilarityNearQueryResult> FindNearCandidatesAsync(
+        string catalogIdentity,long libraryId,long assetId,long revision,
+        SimilarityQueryPolicy policy,CancellationToken token=default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(catalogIdentity);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(assetId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(revision);
+        token.ThrowIfCancellationRequested();
+        if(!await Owner.WaitAsync(0,token).ConfigureAwait(false))
+            return new(SimilarityVisualPairStatus.Busy);
+        try
+        {
+            return await Task.Run(async ()=>
+            {
+                var stamp=await repository.GetSimilaritySourceStampAsync(libraryId,assetId,token).ConfigureAwait(false);
+                if(stamp is null)return new SimilarityNearQueryResult(SimilarityVisualPairStatus.SourceUnavailable);
+                if(stamp.CatalogIdentity!=catalogIdentity||stamp.Revision!=revision)
+                    return new(SimilarityVisualPairStatus.CatalogChanged);
+                if(!TryResolve(stamp,out string path))return new(SimilarityVisualPairStatus.SourceUnavailable);
+                try
+                {
+                    using var guard=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+                    if(!MatchesGuard(guard,path,stamp,token))return new(SimilarityVisualPairStatus.SourceUnavailable);
+                    var snapshot=await repository.LoadSimilaritySnapshotAsync(libraryId,token).ConfigureAwait(false);
+                    if(snapshot.CatalogIdentity!=catalogIdentity||!snapshot.ContainsReadyRevision(assetId,revision))
+                        return new(SimilarityVisualPairStatus.CatalogChanged);
+                    var result=snapshot.Search(assetId,policy,token);
+                    var evidence=snapshot.GetEvidence(token);
+                    if(!MatchesGuard(guard,path,stamp,token)||
+                        await repository.GetSimilaritySourceStampAsync(libraryId,assetId,token).ConfigureAwait(false)!=stamp)
+                        return new(SimilarityVisualPairStatus.CatalogChanged);
+                    return new(SimilarityVisualPairStatus.Compared,result,new(stamp,evidence));
+                }
+                catch(IOException){return new(SimilarityVisualPairStatus.SourceUnavailable);}
+                catch(UnauthorizedAccessException){return new(SimilarityVisualPairStatus.SourceUnavailable);}
+            },token).ConfigureAwait(false);
+        }
+        finally{Owner.Release();}
+    }
+
+    // Explicit refresh check, not a periodic watcher or action permission.
+    // Reload once, compare search evidence, recheck query guard. Does not
+    // certify candidate files which have changed outside catalog sync.
+    internal async Task<SimilarityObservationStatus> CheckObservationAsync(
+        SimilarityQueryObservation observation,CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(observation);
+        token.ThrowIfCancellationRequested();
+        if(!await Owner.WaitAsync(0,token).ConfigureAwait(false))
+            return SimilarityObservationStatus.Busy;
+        try
+        {
+            return await Task.Run(async ()=>
+            {
+                var stamp=observation.Source;
+                if(observation.Snapshot.CatalogIdentity!=stamp.CatalogIdentity||
+                    observation.Snapshot.LibraryId!=stamp.LibraryId||
+                    await repository.GetSimilaritySourceStampAsync(stamp.LibraryId,stamp.AssetId,token).ConfigureAwait(false)!=stamp)
+                    return SimilarityObservationStatus.RefreshRequired;
+                if(!TryResolve(stamp,out string path))return SimilarityObservationStatus.SourceUnavailable;
+                try
+                {
+                    using var guard=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+                    if(!MatchesGuard(guard,path,stamp,token))return SimilarityObservationStatus.SourceUnavailable;
+                    SimilarityCatalogSnapshot snapshot;
+                    try{snapshot=await repository.LoadSimilaritySnapshotAsync(stamp.LibraryId,token).ConfigureAwait(false);}
+                    catch(InvalidOperationException){return SimilarityObservationStatus.RefreshRequired;}
+                    if(!snapshot.ContainsReadyRevision(stamp.AssetId,stamp.Revision)||
+                        snapshot.GetEvidence(token)!=observation.Snapshot)
+                        return SimilarityObservationStatus.RefreshRequired;
+                    if(!MatchesGuard(guard,path,stamp,token)||
+                        await repository.GetSimilaritySourceStampAsync(stamp.LibraryId,stamp.AssetId,token).ConfigureAwait(false)!=stamp)
+                        return SimilarityObservationStatus.RefreshRequired;
+                    return SimilarityObservationStatus.MatchesCatalogEvidence;
+                }
+                catch(IOException){return SimilarityObservationStatus.SourceUnavailable;}
+                catch(UnauthorizedAccessException){return SimilarityObservationStatus.SourceUnavailable;}
+            },token).ConfigureAwait(false);
+        }
+        finally{Owner.Release();}
+    }
+
+    private static bool MatchesGuard(FileStream guard,string path,SimilaritySourceStamp stamp,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(!TryResolve(stamp,out string current)||!string.Equals(path,current,StringComparison.Ordinal))return false;
+        var stat=new FileInfo(path);
+        return stat.Exists&&stat.Length==stamp.Size&&guard.Length==stamp.Size&&
+            stat.LastWriteTimeUtc.Ticks==stamp.ModifiedUtcTicks&&stamp.Identity is not null&&
+            string.Equals(FileSourceIdentityProbe.ReadFast(guard,token)?.Value,stamp.Identity,StringComparison.Ordinal);
     }
 
     // Same conservative local-fixed-drive/reparse policy as existing
