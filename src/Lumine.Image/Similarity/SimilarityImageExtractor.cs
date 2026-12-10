@@ -17,7 +17,7 @@ public sealed record SimilarityExtractionResult(
     string? RasterSha256, int Width, int Height, string Reason);
 
 /// <summary>
-/// Explicit single-source v1 extraction, initially static PNG only. No
+/// Explicit single-source v1 extraction, static PNG and supported Windows BMP. No
 /// automatic scan, queue, native model, disk cache, or user metadata mutation.
 /// The caller must authorize and resolve the catalog path before entry.
 /// A held read guard spans extraction and the awaited publication callback.
@@ -60,15 +60,20 @@ public static class SimilarityImageExtractor
             result=Unavailable(SimilarityExtractionStatus.BudgetExceeded,"encoded-byte-budget");
         else
         {
-            string? reason=CheckStaticPng(guard,token);
+            // The existing BMP fallback validates its Windows DIB, masks,
+            // dimensions and pixel-data range. It supports a single raster.
+            // PNG framing explicitly excludes animation.
+            bool bmp=BmpFallbackDecoder.LooksLikeBmp(guard);
+            string expectedFormat=bmp?"bmp":"png";
+            string? reason=bmp?null:CheckStaticPng(guard,token);
             if(reason is not null)
                 result=Unavailable(SimilarityExtractionStatus.Unsupported,reason);
             else
             {
                 using var prepared=await FullResolutionDecoder.PrepareAsync(source,token).ConfigureAwait(false);
                 var info=prepared.Info;
-                if(!string.Equals(info.Format,"png",StringComparison.OrdinalIgnoreCase))
-                    result=Unavailable(SimilarityExtractionStatus.Unsupported,"not-png");
+                if(!string.Equals(info.Format,expectedFormat,StringComparison.OrdinalIgnoreCase))
+                    result=Unavailable(SimilarityExtractionStatus.Unsupported,"container-format-mismatch");
                 else if(info.Width>MaxDimension||info.Height>MaxDimension||info.EstimatedRgbaBytes>MaxDecodedBytes)
                     result=Unavailable(SimilarityExtractionStatus.BudgetExceeded,"decoded-pixel-budget",info.Width,info.Height);
                 else if(info.Width<Grid||info.Height<Grid)
@@ -195,7 +200,7 @@ public static class SimilarityImageExtractor
         ulong[] p=Bits(16);
         var fingerprint=new SimilarityFingerprint(d64,Bits(8)[0],p[0],p[1],p[2],p[3]);
         return new(SimilarityExtractionStatus.Ready,fingerprint,
-            Convert.ToHexString(digest.GetHashAndReset()),w,h,"static-png-v1");
+            Convert.ToHexString(digest.GetHashAndReset()),w,h,"static-raster-v1");
     }
     private static double[,] BuildCos()
     {

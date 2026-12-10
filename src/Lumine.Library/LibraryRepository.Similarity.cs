@@ -9,7 +9,7 @@ namespace Lumine.Library;
 // compare-and-publish. A persisted stamp never proves current file bytes.
 public sealed record SimilaritySourceStamp(
     string CatalogIdentity, long LibraryId, long AssetId, long Revision,
-    long Size, long ModifiedUtcTicks, string Identity, string RelativePath);
+    long Size, long ModifiedUtcTicks, string Identity, string RelativePath, string RootPath);
 
 public enum SimilaritySignatureStatus { Ready=1, Unsupported=2, Invalid=3 }
 
@@ -114,7 +114,7 @@ public sealed partial class LibraryRepository
         await using var cmd=c.CreateCommand();
         cmd.CommandText="""
             SELECT (SELECT identity FROM saved_search_catalog_identity WHERE singleton=1),
-                a.source_revision,a.file_size,a.modified_at_utc_ticks,t.source_identity,a.relative_path
+                a.source_revision,a.file_size,a.modified_at_utc_ticks,t.source_identity,a.relative_path,l.root_path
             FROM assets a JOIN libraries l ON l.id=a.library_id AND l.is_enabled=1
             JOIN asset_technical_metadata t ON t.asset_id=a.id AND t.source_revision=a.source_revision
             WHERE a.library_id=$library AND a.id=$asset;
@@ -126,7 +126,7 @@ public sealed partial class LibraryRepository
         string identity=rd.GetString(4);
         if(!IsCanonicalFastSimilarityIdentity(identity))return null;
         return new(ValidateSavedSearchCatalogIdentity(rd.GetValue(0)),libraryId,assetId,rd.GetInt64(1),
-            rd.GetInt64(2),rd.GetInt64(3),identity,rd.GetString(5));
+            rd.GetInt64(2),rd.GetInt64(3),identity,rd.GetString(5),rd.GetString(6));
     }
     private static bool IsCanonicalFastSimilarityIdentity(string identity) =>
         FileSourceIdentityProbe.IsValid(identity) &&
@@ -145,6 +145,7 @@ public sealed partial class LibraryRepository
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(stamp.Revision);
         ArgumentOutOfRangeException.ThrowIfNegative(stamp.Size);
         ArgumentException.ThrowIfNullOrWhiteSpace(stamp.RelativePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stamp.RootPath);
         _=ValidateSavedSearchCatalogIdentity(stamp.CatalogIdentity);
         if(!IsCanonicalFastSimilarityIdentity(stamp.Identity))
             throw new ArgumentException("A verified canonical fast identity is required.",nameof(stamp));
@@ -165,7 +166,8 @@ public sealed partial class LibraryRepository
             JOIN asset_technical_metadata t ON t.asset_id=a.id AND t.source_revision=a.source_revision
             WHERE a.library_id=$library AND a.id=$asset AND a.source_revision=$revision
               AND a.file_size=$size AND a.modified_at_utc_ticks=$modified
-              AND a.relative_path=$path COLLATE BINARY AND t.source_identity=$identity COLLATE BINARY
+              AND a.relative_path=$path COLLATE BINARY AND l.root_path=$root COLLATE BINARY
+              AND t.source_identity=$identity COLLATE BINARY
               AND EXISTS(SELECT 1 FROM saved_search_catalog_identity WHERE singleton=1 AND identity=$catalog)
             ON CONFLICT(asset_id) DO UPDATE SET
                 source_revision=excluded.source_revision,source_size=excluded.source_size,
@@ -180,6 +182,7 @@ public sealed partial class LibraryRepository
         cmd.Parameters.AddWithValue("$size",stamp.Size);
         cmd.Parameters.AddWithValue("$modified",stamp.ModifiedUtcTicks);
         cmd.Parameters.AddWithValue("$path",stamp.RelativePath);
+        cmd.Parameters.AddWithValue("$root",stamp.RootPath);
         cmd.Parameters.AddWithValue("$identity",stamp.Identity);
         cmd.Parameters.AddWithValue("$catalog",stamp.CatalogIdentity);
         cmd.Parameters.AddWithValue("$version",SimilarityDescriptorContract.Version);
