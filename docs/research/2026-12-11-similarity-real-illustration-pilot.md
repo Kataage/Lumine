@@ -114,3 +114,18 @@ Then run the same executable with `--similarity-split=holdout`,
 result's fixture, descriptor, executable and exact policy before measuring
 holdout. This does not retroactively legitimize tuning after examining
 holdout, or replace logging which report froze the settings.
+
+### Hosted Windows calibration, separate from holdout and release acceptance
+
+PR #844's same-repository Windows Core job can run one predetermined
+calibration policy through the published NativeAOT executable. Its dormant
+step does not run on other PRs, forks, `develop` pushes, or the release
+workflow. The workflow uses the SHA-256-pinned Pillow Windows wheel,
+downloads only the five pinned public source files, rejects redirected
+downloads or different bytes, and checks the generated oracle against the
+frozen hash before starting the executable. A codec/build mismatch must be
+investigated, not hidden by accepting a new hash. Reports upload only policy,
+result and score JSON; the artwork, catalog and logs containing machine data
+remain temporary. The calibration CI checks completeness and exact-byte
+correctness; near and geometry numbers at K=1, 5, and 10 are diagnostic.
+The holdout is **not** run here and the CI result does not qualify a release.
