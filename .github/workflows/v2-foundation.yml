@@ -75,7 +75,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 10.0.401
+          global-json-file: global.json
       - name: Restore
         run: dotnet restore Lumine.sln
       - name: Publish NativeAOT
@@ -183,6 +183,116 @@ jobs:
             docs/product-settings-portable.md
           if-no-files-found: error
 
+  # One-shot same-repo diagnostic on the transition from the reviewed
+  # hybrid reader. These jobs never run on other PRs, forks or releases.
+  windows-similarity-scale-843:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action == 'synchronize' &&
+      github.event.pull_request.number == 844 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.before == '6c66e419a2a6454efa4a6085a2074f3b8fcbbab3'
+    runs-on: windows-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact diagnostic revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Publish scale probe using the production repository as NativeAOT
+        shell: pwsh
+        run: |
+          dotnet publish tools/Lumine.Similarity.ProductQueryProbe -c Release -r win-x64 --self-contained true -p:PublishAot=true -o artifacts/similarity-scale-publish
+          if ($LASTEXITCODE -ne 0) { throw 'Similarity NativeAOT probe could not be published.' }
+      - name: Measure dense and mixed 400k catalogs with parity checks
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD 'artifacts/similarity-scale-publish/Lumine.Similarity.ProductQueryProbe.exe'
+          $evidence = New-Item -ItemType Directory -Path 'artifacts/similarity-scale-evidence'
+          & $exe 4000 10000 100000 400000 | Tee-Object -FilePath (Join-Path $evidence.FullName 'dense.txt')
+          if ($LASTEXITCODE -ne 0) { throw 'Dense catalog parity or execution failed.' }
+          & $exe --sparse | Tee-Object -FilePath (Join-Path $evidence.FullName 'mixed.txt')
+          if ($LASTEXITCODE -ne 0) { throw 'Mixed catalog parity or execution failed.' }
+          foreach ($spec in @(@{ File='dense.txt'; Rows=8 }, @{ File='mixed.txt'; Rows=10 })) {
+            $log = Get-Content -LiteralPath (Join-Path $evidence.FullName $spec.File)
+            if ($log -notcontains '[similarity-843-scale] mode=nativeaot os=windows arch=X64' -or
+                $log -notcontains '[similarity-843-scale] PASS scoped snapshot, near and geometry ranks against independent oracles' -or
+                @($log | Where-Object { $_ -match '^layout=.+ geometry_ms=' }).Count -ne $spec.Rows) {
+              throw "Incomplete or non-NativeAOT evidence in $($spec.File)."
+            }
+          }
+      - name: Retain only aggregate synthetic scale timings
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: similarity-843-windows-scale-${{ github.run_id }}
+          path: artifacts/similarity-scale-evidence/*.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+  windows-similarity-holdout-843:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action == 'synchronize' &&
+      github.event.pull_request.number == 844 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.before == '7577075ec4cfe309d7dfdc472632f19b5f485cfd'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout exact diagnostic revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Retrieve and verify the frozen archives from run 48609112160
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "similarity-843-frozen-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $calibration = Join-Path $root 'calibration.zip'
+          $product = Join-Path $root 'product.zip'
+          gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/16435909548/zip" > $calibration
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $calibration).Hash -ne '7759db1bf96a7a1f05f5ad9c2c57275fe6d8eb8aac949cd04e4a2551c4d9a01f') { throw 'Frozen calibration archive differs or is unavailable.' }
+          gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/16436986999/zip" > $product
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $product).Hash -ne '66204edea3cc9bd94b7a04cda9bc1279d07413751fb03cb6c7970f68bef08f81') { throw 'Frozen product archive differs or is unavailable.' }
+          Expand-Archive -LiteralPath $product -DestinationPath (Join-Path $root 'product')
+          "SIMILARITY_843_FROZEN_ROOT=$root" >> $env:GITHUB_ENV
+      - name: Run held-out public art at the frozen diagnostic policy
+        shell: pwsh
+        run: |
+          $root = $env:SIMILARITY_843_FROZEN_ROOT
+          $work = Join-Path $env:RUNNER_TEMP "similarity-843-holdout-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          python -m pip install --require-hashes --only-binary :all: -r tests/research/similarity_calibration_requirements_win_843.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned holdout dependency installation failed.' }
+          python tests/research/run_similarity_holdout_843.py --fetch-public-inputs --exe (Join-Path $root 'product/artifacts/native-aot/Lumine.App.exe') --calibration-zip (Join-Path $root 'calibration.zip') --work $work --evidence artifacts/pilot-holdout
+          if ($LASTEXITCODE -ne 0) { throw 'Frozen holdout did not produce complete exact evidence.' }
+      - name: Retain holdout JSON only, without input images or catalogs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: similarity-843-holdout-${{ github.run_id }}
+          path: artifacts/pilot-holdout/*.json
+          if-no-files-found: warn
+          retention-days: 14
+
   windows-core:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -197,7 +307,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 10.0.401
+          global-json-file: global.json
 
       - name: Restore
         run: dotnet restore Lumine.sln
@@ -836,7 +946,7 @@ jobs:
             # The GUI-subsystem executable logs these assertions to disk,
             # not stdout. Require markers produced by this exact launch.
             $runtimeLog = Join-Path $data "logs/runtime.log"
-            foreach ($tag in @('[metadata-821-aot]', '[metadata-823-aot]', '[metadata-825-aot]', '[metadata-825-owner]', '[metadata-827-runtime-handoff]', "[smart-835-native-restart] phase=$smartPhase PASS", 'Clean shutdown commit completed.')) {
+            foreach ($tag in @('[metadata-821-aot]', '[metadata-823-aot]', '[metadata-825-aot]', '[metadata-825-owner]', '[metadata-827-runtime-handoff]', "[smart-835-native-restart] phase=$smartPhase PASS", '[similarity-843-continuous] PASS', '[similarity-843-background] PASS', 'Clean shutdown commit completed.')) {
               $matching = @(Select-String -LiteralPath $runtimeLog -SimpleMatch $tag | Where-Object {
                 [DateTimeOffset]::Parse(($_.Line -split ' ', 2)[0]) -ge $launchStarted
               })
@@ -855,6 +965,32 @@ jobs:
             }
             Write-Host "[metadata-825-lifecycle] launch=$launch PASS"
           }
+
+      - name: "Setup Python for #843 public-art calibration"
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 844 && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Measure pinned public-art calibration on Windows NativeAOT
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 844 && github.event.pull_request.head.repo.full_name == github.repository
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r tests/research/similarity_calibration_requirements_win_843.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned calibration dependency installation failed.' }
+          $work = Join-Path $env:RUNNER_TEMP "lumine-pilot-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          python tests/research/run_similarity_calibration_843.py --fetch-public-inputs --exe artifacts/native-aot/Lumine.App.exe --work "$work" --evidence artifacts/pilot-calibration
+          if ($LASTEXITCODE -ne 0) { throw 'NativeAOT calibration did not produce valid evidence.' }
+
+      - name: Retain calibration JSON (no input images or catalogs)
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.number == 844 && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@v7
+        with:
+          name: similarity-843-calibration-${{ github.run_id }}
+          path: artifacts/pilot-calibration/*.json
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Verify NativeAOT package is portable by default
         shell: pwsh
@@ -1003,6 +1139,8 @@ jobs:
             build/OwnerReviewDecisions.ps1
             docs/viewer-scroll-owner-review.md
             docs/product-acceptance.md
+            docs/acceptance/v2-843-owner-session-ja.md
+            docs/acceptance/v2-843-similarity-windows.md
             docs/core-acceptance.md
             docs/product-settings-portable.md
           if-no-files-found: error

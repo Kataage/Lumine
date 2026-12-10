@@ -81,18 +81,18 @@ internal sealed class GenerationMetadataIngestionWorker : IAsyncDisposable
     internal GenerationMetadataIngestionWorker(
         GenerationMetadataIngestionPump pump, Func<bool> canRun,
         GenerationIngestionLease? ownership = null,
-        LibraryRepository? searchRepository = null, long? searchLibraryId = null)
+        LibraryRepository? searchRepository = null, long? searchLibraryId = null, BackgroundLibraryWorkSlot? backgroundSlot = null)
     {
         ArgumentNullException.ThrowIfNull(pump);
         ArgumentNullException.ThrowIfNull(canRun);
         _ownership = ownership;
         var projection=searchRepository is null?null:new GenerationSearchProjectionPump(searchRepository,searchLibraryId);
-        _loop = Task.Run(() => RunAsync(pump, canRun, projection, searchRepository, _stop.Token));
+        _loop = Task.Run(() => RunAsync(pump, canRun, projection, searchRepository, backgroundSlot, _stop.Token));
     }
 
     private async Task RunAsync(GenerationMetadataIngestionPump pump, Func<bool> canRun,
         GenerationSearchProjectionPump? projection, LibraryRepository? searchRepository,
-        CancellationToken token)
+        BackgroundLibraryWorkSlot? backgroundSlot,CancellationToken token)
     {
         // One owner and one task; no overlapping acquisition/projection/GC.
         // Each lane has its own due time and failure budget. Acquisition-only
@@ -119,6 +119,12 @@ internal sealed class GenerationMetadataIngestionWorker : IAsyncDisposable
                 TimeSpan delay;
                 try
                 {
+                    using var admission=backgroundSlot?.TryEnter();
+                    if(backgroundSlot is not null&&admission is null)
+                    {
+                        due[lane]=Environment.TickCount64+(long)GenerationMetadataIngestionPump.PausedDelay.TotalMilliseconds;
+                        continue;
+                    }
                     if(lane==0)
                     {
                         var slice = await pump.RunSliceAsync(canRun, token).ConfigureAwait(false);

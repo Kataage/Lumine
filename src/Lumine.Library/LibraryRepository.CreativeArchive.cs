@@ -177,6 +177,22 @@ public sealed partial class LibraryRepository
             [create.ParentAssetId, create.ChildAssetId],
             cancellationToken).ConfigureAwait(false);
 
+        var relationId = await InsertAssetRelationOnConnectionAsync(
+            connection, transaction, libraryId, create, relationType, now,
+            false, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("Asset relation insert returned no ID.");
+
+        transaction.Commit();
+        return await GetAssetRelationAsync(
+            libraryId, relationId, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("Created asset relation could not be reloaded.");
+    }
+
+    private static async Task<long?> InsertAssetRelationOnConnectionAsync(
+        SqliteConnection connection, SqliteTransaction transaction, long libraryId,
+        AssetRelationCreate create, string relationType, long now, bool ignoreExisting,
+        CancellationToken cancellationToken)
+    {
         await using var insert = connection.CreateCommand();
         insert.Transaction = transaction;
         insert.CommandText =
@@ -187,22 +203,16 @@ public sealed partial class LibraryRepository
             VALUES(
                 $library_id, $parent, $child,
                 $type, $note, $created)
-            RETURNING id;
-            """;
+            """ + (ignoreExisting ? "\nON CONFLICT(parent_asset_id,child_asset_id,relation_type) DO NOTHING" : string.Empty)
+                + "\nRETURNING id;";
         insert.Parameters.AddWithValue("$library_id", libraryId);
         insert.Parameters.AddWithValue("$parent", create.ParentAssetId);
         insert.Parameters.AddWithValue("$child", create.ChildAssetId);
         insert.Parameters.AddWithValue("$type", relationType);
         insert.Parameters.AddWithValue("$note", create.Note ?? string.Empty);
         insert.Parameters.AddWithValue("$created", now);
-        var relationId = Convert.ToInt64(
-            await insert.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
-            CultureInfo.InvariantCulture);
-
-        transaction.Commit();
-        return await GetAssetRelationAsync(
-            libraryId, relationId, cancellationToken).ConfigureAwait(false)
-            ?? throw new InvalidOperationException("Created asset relation could not be reloaded.");
+        var value = await insert.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        return value is null or DBNull ? null : Convert.ToInt64(value, CultureInfo.InvariantCulture);
     }
 
     public async Task<WorkInfo> AddAssetsToWorkAsync(

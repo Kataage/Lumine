@@ -1,0 +1,53 @@
+name: image-similarity-store-probe
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'tests/Lumine.Similarity.Benchmark/**'
+      - '.github/workflows/image-similarity-store-probe.yml'
+      - 'Directory.*.props'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-similarity-store-probe-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-store:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Publish isolated SQLite NativeAOT diagnostic
+        run: dotnet publish tests/Lumine.Similarity.Benchmark/Lumine.Similarity.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/similarity-benchmark
+      - name: Compare scoped paged reads and packed candidates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $PWD 'artifacts/similarity-store-evidence'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          "revision=$env:GITHUB_SHA" | Set-Content (Join-Path $out 'revision.txt')
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | Out-String | Add-Content (Join-Path $out 'revision.txt')
+          Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory | Out-String | Add-Content (Join-Path $out 'revision.txt')
+          $exe = Join-Path $PWD 'artifacts/similarity-benchmark/Lumine.Similarity.Benchmark.exe'
+          foreach ($n in @(4000,10000,100000,400000)) {
+            $log = Join-Path $out "store-$n.log"
+            & $exe "$n" 2>&1 | Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { throw "Similarity store probe failed ($LASTEXITCODE)" }
+            if (-not (Select-String -Path $log -SimpleMatch "[similarity-843-store-suite] PASS count=$n" -Quiet)) { throw "Missing exact parity evidence for $n" }
+          }
+      - name: Retain diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: similarity-store-${{ github.run_id }}
+          path: artifacts/similarity-store-evidence/
+          if-no-files-found: warn
+          retention-days: 14

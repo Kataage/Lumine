@@ -727,6 +727,26 @@ public sealed class LibraryDatabase
             );
             INSERT INTO saved_search_catalog_identity(singleton,identity)
             VALUES(1,hex(randomblob(16)));
+            """),
+        new(
+            16,
+            "asset-similarity-candidate-signatures",
+            """
+            -- Derived optional evidence only. No asset backfill or startup
+            -- extraction, no writes to user metadata, no per-asset triggers.
+            CREATE TABLE asset_similarity_signature (
+                asset_id INTEGER PRIMARY KEY,
+                source_revision INTEGER NOT NULL CHECK(source_revision > 0),
+                source_size INTEGER NOT NULL CHECK(source_size >= 0),
+                source_modified_utc_ticks INTEGER NOT NULL,
+                source_identity TEXT NOT NULL CHECK(length(source_identity) BETWEEN 18 AND 80),
+                descriptor_version INTEGER NOT NULL CHECK(descriptor_version > 0),
+                status INTEGER NOT NULL CHECK(status IN (1,2,3)),
+                fingerprint BLOB NULL,
+                CHECK((status=1 AND typeof(fingerprint)='blob' AND length(fingerprint)=48)
+                   OR (status IN (2,3) AND fingerprint IS NULL)),
+                FOREIGN KEY(asset_id) REFERENCES assets(id) ON DELETE CASCADE
+            );
             """)
     ];
 

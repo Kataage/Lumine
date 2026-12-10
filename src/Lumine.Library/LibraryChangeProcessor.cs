@@ -34,6 +34,38 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
     private long _maxLatencyBits;
     private int _queueDepth;
     private int _overflowRequested;
+    private readonly object _catalogChangeGate = new();
+    private long _catalogChangeVersion;
+    private TaskCompletionSource<long>? _catalogChangeWaiter;
+
+    internal long CatalogChangeVersion => Interlocked.Read(ref _catalogChangeVersion);
+
+    internal Task<long> WaitForCatalogChangeAsync(long observedVersion, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        Task<long> change;
+        lock (_catalogChangeGate)
+        {
+            long current = CatalogChangeVersion;
+            if (observedVersion != current) return Task.FromResult(current);
+            _catalogChangeWaiter ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            change = _catalogChangeWaiter.Task;
+        }
+        return change.WaitAsync(token);
+    }
+
+    private void SignalCatalogChange()
+    {
+        TaskCompletionSource<long>? waiter;
+        long version;
+        lock (_catalogChangeGate)
+        {
+            version = Interlocked.Increment(ref _catalogChangeVersion);
+            waiter = _catalogChangeWaiter;
+            _catalogChangeWaiter = null;
+        }
+        waiter?.TrySetResult(version);
+    }
 
     public LibraryChangeProcessor(
         long libraryId,
@@ -319,6 +351,7 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
     {
         await _mutationGate.WaitAsync(cancellationToken)
             .ConfigureAwait(false);
+        long before = Interlocked.Read(ref _eventsApplied);
         try
         {
             return await ApplyBatchAsync(
@@ -328,6 +361,9 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
         }
         finally
         {
+            // Wake at most once per applied batch, never one UI item per path.
+            // Signal even when a later item failed after committing an earlier one.
+            if (before != Interlocked.Read(ref _eventsApplied)) SignalCatalogChange();
             _mutationGate.Release();
         }
     }
@@ -786,6 +822,11 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
                     : "Reconciliation failed after watcher overflow or ambiguous directory change.",
                 cancellationToken).ConfigureAwait(false);
             throw;
+        }
+        finally
+        {
+            // Reconciliation can change catalog rows without any event path.
+            SignalCatalogChange();
         }
     }
 
