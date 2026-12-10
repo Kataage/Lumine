@@ -14,7 +14,7 @@ public enum SimilarityExtractionStatus
 // identity. The durable candidate descriptor is the fixed 48-byte fingerprint.
 public sealed record SimilarityExtractionResult(
     SimilarityExtractionStatus Status, SimilarityFingerprint? Fingerprint,
-    string? RasterSha256, int Width, int Height, string Reason);
+    string? RasterSha256, int Width, int Height, string Reason, FullResolutionInfo? TechnicalInfo=null);
 
 /// <summary>
 /// Explicit single-source v1 extraction, supported static PNG/BMP/JPEG/WebP. No
@@ -202,7 +202,7 @@ public static class SimilarityImageExtractor
         ulong[] p=Bits(16);
         var fingerprint=new SimilarityFingerprint(d64,Bits(8)[0],p[0],p[1],p[2],p[3]);
         return new(SimilarityExtractionStatus.Ready,fingerprint,
-            Convert.ToHexString(digest.GetHashAndReset()),w,h,"static-raster-v1");
+            Convert.ToHexString(digest.GetHashAndReset()),w,h,"static-raster-v1",prepared.Info);
     }
     private static double[,] BuildCos()
     {

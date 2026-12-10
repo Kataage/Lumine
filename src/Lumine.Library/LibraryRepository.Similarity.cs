@@ -9,7 +9,7 @@ namespace Lumine.Library;
 // compare-and-publish. A persisted stamp never proves current file bytes.
 public sealed record SimilaritySourceStamp(
     string CatalogIdentity, long LibraryId, long AssetId, long Revision,
-    long Size, long ModifiedUtcTicks, string Identity, string RelativePath, string RootPath);
+    long Size, long ModifiedUtcTicks, string? Identity, string RelativePath, string RootPath);
 
 public enum SimilaritySignatureStatus { Ready=1, Unsupported=2, Invalid=3 }
 
@@ -107,6 +107,15 @@ public sealed partial class LibraryRepository
     public async Task<SimilaritySourceStamp?> GetSimilaritySourceStampAsync(long libraryId,long assetId,
         CancellationToken token=default)
     {
+        var stamp=await GetSimilaritySourceForAnalysisAsync(libraryId,assetId,token).ConfigureAwait(false);
+        return stamp?.Identity is not null?stamp:null;
+    }
+
+    // Missing technical identity is an explicitly incomplete stamp, never
+    // sufficient to publish. Existing non-fast evidence is not replaced.
+    public async Task<SimilaritySourceStamp?> GetSimilaritySourceForAnalysisAsync(long libraryId,long assetId,
+        CancellationToken token=default)
+    {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(assetId);
         token.ThrowIfCancellationRequested();
@@ -116,28 +125,29 @@ public sealed partial class LibraryRepository
             SELECT (SELECT identity FROM saved_search_catalog_identity WHERE singleton=1),
                 a.source_revision,a.file_size,a.modified_at_utc_ticks,t.source_identity,a.relative_path,l.root_path
             FROM assets a JOIN libraries l ON l.id=a.library_id AND l.is_enabled=1
-            JOIN asset_technical_metadata t ON t.asset_id=a.id AND t.source_revision=a.source_revision
+            LEFT JOIN asset_technical_metadata t ON t.asset_id=a.id AND t.source_revision=a.source_revision
             WHERE a.library_id=$library AND a.id=$asset;
             """;
         cmd.Parameters.AddWithValue("$library",libraryId);
         cmd.Parameters.AddWithValue("$asset",assetId);
         await using var rd=await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
         if(!await rd.ReadAsync(token).ConfigureAwait(false))return null;
-        string identity=rd.GetString(4);
-        if(!IsCanonicalFastSimilarityIdentity(identity))return null;
+        string? identity=rd.IsDBNull(4)?null:rd.GetString(4);
+        if(identity is not null&&!IsCanonicalFastSimilarityIdentity(identity))return null;
         return new(ValidateSavedSearchCatalogIdentity(rd.GetValue(0)),libraryId,assetId,rd.GetInt64(1),
             rd.GetInt64(2),rd.GetInt64(3),identity,rd.GetString(5),rd.GetString(6));
     }
-    private static bool IsCanonicalFastSimilarityIdentity(string identity) =>
-        FileSourceIdentityProbe.IsValid(identity) &&
+    private static bool IsCanonicalFastSimilarityIdentity(string? identity) =>
+        identity is not null && FileSourceIdentityProbe.IsValid(identity) &&
         FileSourceIdentityProbe.GetKind(identity)!=FileSourceIdentityKind.Sha256 &&
         string.Equals(identity,FileSourceIdentityProbe.Normalize(identity),StringComparison.Ordinal);
 
-    // Stage 2b intentionally requires already-established current technical
-    // identity. Never fall back to stat-only evidence or scan files here.
-    // The future explicit extractor/coordinator owns source-handle validation.
+    // A caller may supply newly discovered technical metadata only after
+    // obtaining the actual fast identity under a held source guard. Commit
+    // both records atomically or neither. No filesystem access here.
     public async Task<bool> StoreSimilaritySignatureAsync(SimilaritySourceStamp stamp,
-        SimilaritySignatureStatus status,SimilarityFingerprint? fingerprint,CancellationToken token=default)
+        SimilaritySignatureStatus status,SimilarityFingerprint? fingerprint,CancellationToken token=default,
+        AssetTechnicalMetadata? discoveredTechnical=null)
     {
         ArgumentNullException.ThrowIfNull(stamp);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(stamp.LibraryId);
@@ -152,10 +162,54 @@ public sealed partial class LibraryRepository
         if(status is not (SimilaritySignatureStatus.Ready or SimilaritySignatureStatus.Unsupported or SimilaritySignatureStatus.Invalid) ||
             (status==SimilaritySignatureStatus.Ready)!=fingerprint.HasValue)
             throw new ArgumentException("Signature status and payload disagree.",nameof(status));
+        if(discoveredTechnical is { } technical &&
+            (status!=SimilaritySignatureStatus.Ready || technical.Width<=0 || technical.Height<=0 ||
+             technical.RawWidth<=0 || technical.RawHeight<=0 || string.IsNullOrWhiteSpace(technical.Format) ||
+             technical.Format.Length>64 || !string.Equals(technical.SourceIdentity,stamp.Identity,StringComparison.Ordinal)))
+            throw new ArgumentException("Discovered technical evidence must match the verified ready source.",nameof(discoveredTechnical));
         byte[]? payload=fingerprint is { } h?SimilarityDescriptorContract.Encode(h):null;
         token.ThrowIfCancellationRequested();
         await using var c=await _database.OpenConnectionAsync(token).ConfigureAwait(false);
         using var tx=c.BeginTransaction();
+        if(discoveredTechnical is { } discovered)
+        {
+            // Reserve the same transaction before checking the catalog, root,
+            // revision and identity. Existing generation-only evidence may
+            // conflict (including a different identity scheme); do not
+            // overwrite it or invent a new source revision in this operation.
+            await using var preflight=c.CreateCommand();
+            preflight.Transaction=tx;
+            preflight.CommandText="""
+                SELECT EXISTS(
+                    SELECT 1 FROM assets a JOIN libraries l ON l.id=a.library_id AND l.is_enabled=1
+                    WHERE a.library_id=$library AND a.id=$asset AND a.source_revision=$revision
+                      AND a.file_size=$size AND a.modified_at_utc_ticks=$modified
+                      AND a.relative_path=$path COLLATE BINARY AND l.root_path=$root COLLATE BINARY
+                      AND EXISTS(SELECT 1 FROM saved_search_catalog_identity WHERE singleton=1 AND identity=$catalog)
+                      AND NOT EXISTS(SELECT 1 FROM asset_technical_metadata t
+                          WHERE t.asset_id=a.id AND t.source_revision=a.source_revision)
+                      AND NOT EXISTS(SELECT 1 FROM asset_generation_metadata g
+                          WHERE g.asset_id=a.id AND g.source_revision=a.source_revision
+                            AND g.source_size=a.file_size AND g.source_modified_utc_ticks=a.modified_at_utc_ticks
+                            AND (g.source_identity IS NULL OR g.source_identity<>$identity COLLATE BINARY))
+                );
+                """;
+            preflight.Parameters.AddWithValue("$library",stamp.LibraryId);
+            preflight.Parameters.AddWithValue("$asset",stamp.AssetId);
+            preflight.Parameters.AddWithValue("$revision",stamp.Revision);
+            preflight.Parameters.AddWithValue("$size",stamp.Size);
+            preflight.Parameters.AddWithValue("$modified",stamp.ModifiedUtcTicks);
+            preflight.Parameters.AddWithValue("$path",stamp.RelativePath);
+            preflight.Parameters.AddWithValue("$root",stamp.RootPath);
+            preflight.Parameters.AddWithValue("$catalog",stamp.CatalogIdentity);
+            preflight.Parameters.AddWithValue("$identity",stamp.Identity!);
+            if(Convert.ToInt64(await preflight.ExecuteScalarAsync(token).ConfigureAwait(false))!=1)
+            {tx.Rollback();return false;}
+            bool established=await UpdateTechnicalMetadataOnConnectionAsync(c,stamp.LibraryId,stamp.AssetId,
+                stamp.Revision,stamp.Size,stamp.ModifiedUtcTicks,discovered,stamp.Identity!,
+                DateTimeOffset.UtcNow.UtcDateTime.Ticks,token,null,0L,batchTransaction:tx).ConfigureAwait(false);
+            if(!established){tx.Rollback();return false;}
+        }
         await using var cmd=c.CreateCommand();
         cmd.Transaction=tx;
         cmd.CommandText="""
@@ -183,7 +237,7 @@ public sealed partial class LibraryRepository
         cmd.Parameters.AddWithValue("$modified",stamp.ModifiedUtcTicks);
         cmd.Parameters.AddWithValue("$path",stamp.RelativePath);
         cmd.Parameters.AddWithValue("$root",stamp.RootPath);
-        cmd.Parameters.AddWithValue("$identity",stamp.Identity);
+        cmd.Parameters.AddWithValue("$identity",stamp.Identity!);
         cmd.Parameters.AddWithValue("$catalog",stamp.CatalogIdentity);
         cmd.Parameters.AddWithValue("$version",SimilarityDescriptorContract.Version);
         cmd.Parameters.AddWithValue("$status",(int)status);

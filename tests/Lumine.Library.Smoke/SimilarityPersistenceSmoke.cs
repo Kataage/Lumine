@@ -65,7 +65,48 @@ internal static class SimilarityPersistenceSmoke
             try{_ = await repo.LoadSimilaritySnapshotAsync(library.Id,stop.Token);throw new InvalidOperationException("cancel ignored");}
             catch(OperationCanceledException) when(stop.IsCancellationRequested){}
         }
-        // Real v15 upgrade fixture: only remove the new empty-derived table
+        // Unprobed-source technical discovery and signature are one atomic
+        // transaction. Inject a failure after the technical row would be written.
+        var unknown=await repo.GetAssetAsync(library.Id,"6.png")??throw new InvalidOperationException("missing unprobed fixture");
+        var incomplete=await repo.GetSimilaritySourceForAnalysisAsync(library.Id,unknown.Id)
+            ??throw new InvalidOperationException("missing incomplete stamp");
+        Require(incomplete.Identity is null&&await repo.GetSimilaritySourceStampAsync(library.Id,unknown.Id) is null,
+            "incomplete stamp is not publication evidence");
+        var established=incomplete with{Identity=identity};
+        var technical=new AssetTechnicalMetadata(128,128,128,128,false,"png",identity);
+        Require(!await repo.StoreSimilaritySignatureAsync(established with{RootPath=otherImages},
+            SimilaritySignatureStatus.Ready,zero,discoveredTechnical:technical),"discovery root mismatch");
+        async Task Execute(string sql)
+        {
+            await using var conn=await db.OpenConnectionAsync(CancellationToken.None);
+            await using var cmd=conn.CreateCommand();
+            cmd.CommandText=sql;await cmd.ExecuteNonQueryAsync();
+        }
+        await Execute("CREATE TRIGGER reject_similarity_843 BEFORE INSERT ON asset_similarity_signature BEGIN SELECT RAISE(ABORT,'signature fault'); END;");
+        try
+        {
+            try
+            {
+                _=await repo.StoreSimilaritySignatureAsync(established,SimilaritySignatureStatus.Ready,zero,
+                    discoveredTechnical:technical);
+                throw new InvalidOperationException("signature fault ignored");
+            }
+            catch(Microsoft.Data.Sqlite.SqliteException){}
+            Require(await repo.GetSimilaritySourceStampAsync(library.Id,unknown.Id) is null,
+                "technical identity rolled back after signature fault");
+            Require((await repo.GetAssetAsync(library.Id,"6.png"))?.Width is null,
+                "asset dimensions rolled back after signature fault");
+            Require((await repo.LoadSimilaritySnapshotAsync(library.Id)).Ready==fresh.Ready,"no partial signature");
+        }
+        finally{await Execute("DROP TRIGGER reject_similarity_843;");}
+        Require(await repo.StoreSimilaritySignatureAsync(established,SimilaritySignatureStatus.Ready,zero,
+            discoveredTechnical:technical),"discovery retry commits both records");
+        Require(await repo.GetSimilaritySourceStampAsync(library.Id,unknown.Id) is { } saved&&saved.Identity==identity&&
+            (await repo.LoadSimilaritySnapshotAsync(library.Id)).Ready==fresh.Ready+1,"both records visible after commit");
+        Require(!await repo.StoreSimilaritySignatureAsync(established,SimilaritySignatureStatus.Ready,zero,
+            discoveredTechnical:technical),"concurrent/already established identity not replaced");
+        Console.WriteLine("[similarity-843-discovery] PASS incomplete scope, root guard, atomic rollback/retry and no overwrite");
+        // Real v15 upgrade fixture: only remove the new derived table
         // and migration row. Preserve all prior tables, assets and identity.
         await using(var conn=await db.OpenConnectionAsync(CancellationToken.None))
         await using(var cmd=conn.CreateCommand())

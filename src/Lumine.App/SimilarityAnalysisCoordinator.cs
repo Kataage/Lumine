@@ -1,3 +1,4 @@
+using Lumine.Core;
 using Lumine.Image;
 using Lumine.Image.Similarity;
 using Lumine.Library;
@@ -38,10 +39,29 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
     {
         if(SimilarityImageExtractor.DescriptorVersion!=SimilarityDescriptorContract.Version)
             throw new InvalidOperationException("Similarity descriptor version mismatch.");
-        var stamp=await repository.GetSimilaritySourceStampAsync(libraryId,assetId,token).ConfigureAwait(false);
-        if(stamp is null)return new(SimilarityAnalysisStatus.SourceUnavailable,"current-technical-identity-required");
+        var stamp=await repository.GetSimilaritySourceForAnalysisAsync(libraryId,assetId,token).ConfigureAwait(false);
+        if(stamp is null)return new(SimilarityAnalysisStatus.SourceUnavailable,"source-or-fast-identity-unavailable");
         if(!TryResolve(stamp,out string path))
             return new(SimilarityAnalysisStatus.SourceUnavailable,"unsupported-source-path");
+
+        // For a previously unprobed source, hold a separate read guard from
+        // initial identity discovery until the awaited atomic publication.
+        // Never use stat-only evidence or an unbounded full-file hash fallback.
+        bool discovering=stamp.Identity is null;
+        using var discoveryGuard=discovering?new FileStream(path,FileMode.Open,FileAccess.Read,
+            FileShare.Read,64*1024,FileOptions.SequentialScan):null;
+        if(discoveryGuard is not null)
+        {
+            token.ThrowIfCancellationRequested();
+            var stat=new FileInfo(path);
+            if(discoveryGuard.Length!=stamp.Size||stat.Length!=stamp.Size||
+                stat.LastWriteTimeUtc.Ticks!=stamp.ModifiedUtcTicks)
+                throw new IOException("Catalog source changed before identity discovery.");
+            var identity=FileSourceIdentityProbe.ReadFast(discoveryGuard,token);
+            if(identity is null)
+                return new(SimilarityAnalysisStatus.SourceUnavailable,"fast-source-identity-unavailable");
+            stamp=stamp with{Identity=identity.Value};
+        }
 
         // Explicit path comes only from the current catalog stamp, never an
         // untrusted caller's arbitrary absolute filename. The Image module
@@ -63,8 +83,20 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                 }
                 if(result.Status!=SimilarityExtractionStatus.Ready||result.Fingerprint is not { } fingerprint)
                     throw new InvalidDataException("Unexpected extraction result.");
+                AssetTechnicalMetadata? technical=null;
+                if(discovering)
+                {
+                    if(result.TechnicalInfo is not { } info||info.RawWidth is not int rawW||
+                        info.RawHeight is not int rawH||info.Format is not string format||
+                        !string.Equals(info.SourceIdentity,stamp.Identity,StringComparison.Ordinal))
+                        throw new InvalidDataException("Discovered technical evidence missing or inconsistent.");
+                    technical=new(info.Width,info.Height,rawW,rawH,info.HasAlpha,format,stamp.Identity!);
+                    if(discoveryGuard is null||!string.Equals(FileSourceIdentityProbe.ReadFast(discoveryGuard,ct)?.Value,
+                        stamp.Identity,StringComparison.Ordinal))
+                        throw new IOException("Discovered source identity changed before publication.");
+                }
                 bool stored=await repository.StoreSimilaritySignatureAsync(stamp,
-                    SimilaritySignatureStatus.Ready,fingerprint,ct).ConfigureAwait(false);
+                    SimilaritySignatureStatus.Ready,fingerprint,ct,technical).ConfigureAwait(false);
                 return stored?new(SimilarityAnalysisStatus.Stored,result.Reason):
                     new(SimilarityAnalysisStatus.PublishConflict,"catalog-source-changed");
             },token).ConfigureAwait(false);

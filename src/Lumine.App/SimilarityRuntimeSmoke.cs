@@ -52,11 +52,23 @@ internal static class SimilarityRuntimeSmoke
             var service=new SimilarityAnalysisCoordinator(repo);
             var initial=await repo.LoadSimilaritySnapshotAsync(lib.Id,token).ConfigureAwait(false);
             Require(initial.TotalAssets==3&&initial.Ready==0&&initial.Unknown==3,"no implicit extraction");
-            Require((await service.AnalyzeAsync(lib.Id,pending.Id,token).ConfigureAwait(false)).Status==
-                SimilarityAnalysisStatus.SourceUnavailable,"missing technical identity stays unknown");
+            Require(await repo.GetSimilaritySourceStampAsync(lib.Id,pending.Id,token).ConfigureAwait(false) is null,
+                "no implicit technical metadata");
+            using(var stopped=new CancellationTokenSource())
+            {
+                stopped.Cancel();
+                try
+                {
+                    _=await service.AnalyzeAsync(lib.Id,pending.Id,stopped.Token).ConfigureAwait(false);
+                    throw new InvalidOperationException("cancelled discovery accepted");
+                }
+                catch(OperationCanceledException) when(stopped.IsCancellationRequested){}
+            }
+            Require(await repo.GetSimilaritySourceStampAsync(lib.Id,pending.Id,token).ConfigureAwait(false) is null,
+                "cancelled discovery leaves source unprobed");
             Require((await service.AnalyzeAsync(lib.Id,outside.Id,token).ConfigureAwait(false)).Status==
                 SimilarityAnalysisStatus.SourceUnavailable,"foreign asset rejected");
-            foreach(var pair in new[]{(lib.Id,a.Id),(lib.Id,b.Id),(other.Id,outside.Id)})
+            foreach(var pair in new[]{(lib.Id,a.Id),(lib.Id,b.Id),(lib.Id,pending.Id),(other.Id,outside.Id)})
                 Require((await service.AnalyzeAsync(pair.Item1,pair.Item2,token).ConfigureAwait(false)).Status==
                     SimilarityAnalysisStatus.Stored,"real image extraction and durable publish");
 
@@ -65,8 +77,12 @@ internal static class SimilarityRuntimeSmoke
             repo=new LibraryRepository(db);
             var snapshot=await repo.LoadSimilaritySnapshotAsync(lib.Id,token).ConfigureAwait(false);
             var found=snapshot.Search(a.Id,new SimilarityQueryPolicy(0,0,0,64),token);
-            Require(snapshot.TotalAssets==3&&snapshot.Ready==2&&snapshot.Unknown==1&&found.MatchCount==1&&
-                found.Candidates.Single().AssetId==b.Id,"reopen and exact candidate parity; not proof of byte equality");
+            Require(snapshot.TotalAssets==3&&snapshot.Ready==3&&snapshot.Unknown==0&&found.MatchCount==2&&
+                found.Candidates.Select(c=>c.AssetId).SequenceEqual(new[]{b.Id,pending.Id}),"reopen and exact candidate parity; not proof of byte equality");
+            var discovered=await repo.GetAssetAsync(lib.Id,pending.RelativePath,token).ConfigureAwait(false);
+            Require(discovered?.SourceIdentity is not null&&discovered.Width==64&&discovered.Height==64&&
+                discovered.RawWidth==64&&discovered.RawHeight==64&&discovered.Format=="png",
+                "actual unprobed source received durable technical metadata");
             string changed=Path.Combine(images,b.RelativePath);
             Require((await File.ReadAllBytesAsync(changed,token).ConfigureAwait(false)).SequenceEqual(png),"copy unchanged");
             // Actual source mutation before catalog sync must not publish
@@ -81,11 +97,13 @@ internal static class SimilarityRuntimeSmoke
             var stat=new FileInfo(changed);
             await repo.UpsertAssetsAsync(lib.Id,[new AssetUpsert(b.RelativePath,stat.Length,new DateTimeOffset(stat.LastWriteTimeUtc))],token).ConfigureAwait(false);
             var fresh=await repo.LoadSimilaritySnapshotAsync(lib.Id,token).ConfigureAwait(false);
-            Require(fresh.Ready==1&&fresh.Unknown==2&&fresh.Search(a.Id,new(0,0,0,64),token).MatchCount==0,
+            var remaining=fresh.Search(a.Id,new(0,0,0,64),token);
+            Require(fresh.Ready==2&&fresh.Unknown==1&&remaining.MatchCount==1&&
+                remaining.Candidates.Single().AssetId==pending.Id,
                 "catalog update invalidates signature on next snapshot");
             Require((await File.ReadAllBytesAsync(Path.Combine(images,a.RelativePath),token).ConfigureAwait(false)).SequenceEqual(png),
                 "original bytes unchanged");
-            log.Write("product-smoke","[similarity-843-product-aot] PASS actual App/Image/Library/Core extraction, persisted reopen, scope, revision and source preservation");
+            log.Write("product-smoke","[similarity-843-product-aot] PASS actual App/Image/Library/Core extraction including unprobed source, persisted reopen, scope, revision and source preservation");
         }
         finally
         {
