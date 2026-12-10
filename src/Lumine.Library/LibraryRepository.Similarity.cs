@@ -1,0 +1,262 @@
+using System.Buffers.Binary;
+using Lumine.Core;
+using Lumine.Core.Similarity;
+using Microsoft.Data.Sqlite;
+
+namespace Lumine.Library;
+
+// Cache evidence only. Extraction must hold a verified read guard through
+// compare-and-publish. A persisted stamp never proves current file bytes.
+public sealed record SimilaritySourceStamp(
+    string CatalogIdentity, long LibraryId, long AssetId, long Revision,
+    long Size, long ModifiedUtcTicks, string Identity, string RelativePath);
+
+public enum SimilaritySignatureStatus { Ready=1, Unsupported=2, Invalid=3 }
+
+public static class SimilarityDescriptorContract
+{
+    // Provisional v1: the extraction module must honor this exact format.
+    // Any incompatible preprocessing/algorithm requires a new version.
+    public const int Version=1;
+    public const int FingerprintBytes=48;
+
+    internal static byte[] Encode(SimilarityFingerprint h)
+    {
+        if(!h.IsCanonical)throw new ArgumentException("Noncanonical fingerprint padding.",nameof(h));
+        byte[] b=new byte[FingerprintBytes];
+        BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(0,8),h.D64);
+        BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(8,8),h.P63);
+        BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(16,8),h.P255A);
+        BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(24,8),h.P255B);
+        BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(32,8),h.P255C);
+        BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(40,8),h.P255D);
+        return b;
+    }
+    internal static SimilarityFingerprint Decode(ReadOnlySpan<byte> b)
+    {
+        if(b.Length!=FingerprintBytes)throw new InvalidDataException("Invalid similarity fingerprint size.");
+        var h=new SimilarityFingerprint(
+            BinaryPrimitives.ReadUInt64LittleEndian(b.Slice(0,8)),
+            BinaryPrimitives.ReadUInt64LittleEndian(b.Slice(8,8)),
+            BinaryPrimitives.ReadUInt64LittleEndian(b.Slice(16,8)),
+            BinaryPrimitives.ReadUInt64LittleEndian(b.Slice(24,8)),
+            BinaryPrimitives.ReadUInt64LittleEndian(b.Slice(32,8)),
+            BinaryPrimitives.ReadUInt64LittleEndian(b.Slice(40,8)));
+        if(!h.IsCanonical)throw new InvalidDataException("Invalid similarity fingerprint padding.");
+        return h;
+    }
+}
+
+// One explicit bounded read snapshot, detached from SQLite before return.
+// No live read transaction or global cache. Never silently treat unavailable
+// assets or out-of-date snapshots as complete. UI session invalidation and
+// fresh source validation before actions are separate integration work.
+public sealed class SimilarityCatalogSnapshot
+{
+    private readonly SimilarityCandidateRow[] _rows;
+    internal SimilarityCatalogSnapshot(string catalogIdentity,long libraryId,long total,
+        long unsupported,long invalid,SimilarityCandidateRow[] rows)
+    {
+        CatalogIdentity=catalogIdentity;LibraryId=libraryId;TotalAssets=total;
+        Unsupported=unsupported;Invalid=invalid;_rows=rows;
+    }
+    public string CatalogIdentity { get; }
+    public long LibraryId { get; }
+    public long TotalAssets { get; }
+    public long Ready => _rows.LongLength;
+    public long Unsupported { get; }
+    public long Invalid { get; }
+    public long Unknown => TotalAssets-Ready-Unsupported-Invalid;
+    public bool AllReady => Ready==TotalAssets;
+
+    // Query only a ready source from THIS snapshot; callers cannot mix an
+    // external fingerprint or stale query revision into the snapshot.
+    public SimilarityCandidateResult Search(long assetId,SimilarityQueryPolicy policy,
+        CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(assetId);
+        int lo=0,hi=_rows.Length-1;
+        while(lo<=hi)
+        {
+            int m=lo+(hi-lo)/2;
+            if(_rows[m].AssetId==assetId)
+                return SimilarityCandidateSearch.Search(_rows,assetId,_rows[m].Fingerprint,policy,token);
+            if(_rows[m].AssetId<assetId)lo=m+1;else hi=m-1;
+        }
+        throw new InvalidOperationException("Query source is not ready in this snapshot.");
+    }
+}
+
+public sealed partial class LibraryRepository
+{
+    private const int SimilarityPageSize=1024;
+    private const string SimilarityEligibleJoin="""
+        FROM assets a
+        JOIN libraries l ON l.id=a.library_id AND l.is_enabled=1
+        JOIN asset_technical_metadata t ON t.asset_id=a.id AND t.source_revision=a.source_revision
+        JOIN asset_similarity_signature s ON s.asset_id=a.id
+            AND s.source_revision=a.source_revision
+            AND s.source_size=a.file_size
+            AND s.source_modified_utc_ticks=a.modified_at_utc_ticks
+            AND s.source_identity=t.source_identity
+            AND s.descriptor_version=$version
+        WHERE a.library_id=$library
+        """;
+
+    public async Task<SimilaritySourceStamp?> GetSimilaritySourceStampAsync(long libraryId,long assetId,
+        CancellationToken token=default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(assetId);
+        token.ThrowIfCancellationRequested();
+        await using var c=await _database.OpenConnectionAsync(token).ConfigureAwait(false);
+        await using var cmd=c.CreateCommand();
+        cmd.CommandText="""
+            SELECT (SELECT identity FROM saved_search_catalog_identity WHERE singleton=1),
+                a.source_revision,a.file_size,a.modified_at_utc_ticks,t.source_identity,a.relative_path
+            FROM assets a JOIN libraries l ON l.id=a.library_id AND l.is_enabled=1
+            JOIN asset_technical_metadata t ON t.asset_id=a.id AND t.source_revision=a.source_revision
+            WHERE a.library_id=$library AND a.id=$asset;
+            """;
+        cmd.Parameters.AddWithValue("$library",libraryId);
+        cmd.Parameters.AddWithValue("$asset",assetId);
+        await using var rd=await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+        if(!await rd.ReadAsync(token).ConfigureAwait(false))return null;
+        string identity=rd.GetString(4);
+        if(!IsCanonicalFastSimilarityIdentity(identity))return null;
+        return new(ValidateSavedSearchCatalogIdentity(rd.GetValue(0)),libraryId,assetId,rd.GetInt64(1),
+            rd.GetInt64(2),rd.GetInt64(3),identity,rd.GetString(5));
+    }
+    private static bool IsCanonicalFastSimilarityIdentity(string identity) =>
+        FileSourceIdentityProbe.IsValid(identity) &&
+        FileSourceIdentityProbe.GetKind(identity)!=FileSourceIdentityKind.Sha256 &&
+        string.Equals(identity,FileSourceIdentityProbe.Normalize(identity),StringComparison.Ordinal);
+
+    // Stage 2b intentionally requires already-established current technical
+    // identity. Never fall back to stat-only evidence or scan files here.
+    // The future explicit extractor/coordinator owns source-handle validation.
+    public async Task<bool> StoreSimilaritySignatureAsync(SimilaritySourceStamp stamp,
+        SimilaritySignatureStatus status,SimilarityFingerprint? fingerprint,CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(stamp);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(stamp.LibraryId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(stamp.AssetId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(stamp.Revision);
+        ArgumentOutOfRangeException.ThrowIfNegative(stamp.Size);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stamp.RelativePath);
+        _=ValidateSavedSearchCatalogIdentity(stamp.CatalogIdentity);
+        if(!IsCanonicalFastSimilarityIdentity(stamp.Identity))
+            throw new ArgumentException("A verified canonical fast identity is required.",nameof(stamp));
+        if(status is not (SimilaritySignatureStatus.Ready or SimilaritySignatureStatus.Unsupported or SimilaritySignatureStatus.Invalid) ||
+            (status==SimilaritySignatureStatus.Ready)!=fingerprint.HasValue)
+            throw new ArgumentException("Signature status and payload disagree.",nameof(status));
+        byte[]? payload=fingerprint is { } h?SimilarityDescriptorContract.Encode(h):null;
+        token.ThrowIfCancellationRequested();
+        await using var c=await _database.OpenConnectionAsync(token).ConfigureAwait(false);
+        using var tx=c.BeginTransaction();
+        await using var cmd=c.CreateCommand();
+        cmd.Transaction=tx;
+        cmd.CommandText="""
+            INSERT INTO asset_similarity_signature(asset_id,source_revision,source_size,
+                source_modified_utc_ticks,source_identity,descriptor_version,status,fingerprint)
+            SELECT a.id,a.source_revision,a.file_size,a.modified_at_utc_ticks,t.source_identity,$version,$status,$fingerprint
+            FROM assets a JOIN libraries l ON l.id=a.library_id AND l.is_enabled=1
+            JOIN asset_technical_metadata t ON t.asset_id=a.id AND t.source_revision=a.source_revision
+            WHERE a.library_id=$library AND a.id=$asset AND a.source_revision=$revision
+              AND a.file_size=$size AND a.modified_at_utc_ticks=$modified
+              AND a.relative_path=$path COLLATE BINARY AND t.source_identity=$identity COLLATE BINARY
+              AND EXISTS(SELECT 1 FROM saved_search_catalog_identity WHERE singleton=1 AND identity=$catalog)
+            ON CONFLICT(asset_id) DO UPDATE SET
+                source_revision=excluded.source_revision,source_size=excluded.source_size,
+                source_modified_utc_ticks=excluded.source_modified_utc_ticks,source_identity=excluded.source_identity,
+                descriptor_version=excluded.descriptor_version,status=excluded.status,fingerprint=excluded.fingerprint
+            WHERE asset_similarity_signature.source_revision<=excluded.source_revision
+              AND asset_similarity_signature.descriptor_version<=excluded.descriptor_version;
+            """;
+        cmd.Parameters.AddWithValue("$library",stamp.LibraryId);
+        cmd.Parameters.AddWithValue("$asset",stamp.AssetId);
+        cmd.Parameters.AddWithValue("$revision",stamp.Revision);
+        cmd.Parameters.AddWithValue("$size",stamp.Size);
+        cmd.Parameters.AddWithValue("$modified",stamp.ModifiedUtcTicks);
+        cmd.Parameters.AddWithValue("$path",stamp.RelativePath);
+        cmd.Parameters.AddWithValue("$identity",stamp.Identity);
+        cmd.Parameters.AddWithValue("$catalog",stamp.CatalogIdentity);
+        cmd.Parameters.AddWithValue("$version",SimilarityDescriptorContract.Version);
+        cmd.Parameters.AddWithValue("$status",(int)status);
+        cmd.Parameters.Add("$fingerprint",SqliteType.Blob).Value=(object?)payload??DBNull.Value;
+        int written=await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if(written!=1){tx.Rollback();return false;}
+        tx.Commit();return true;
+    }
+
+    public async Task<SimilarityCatalogSnapshot> LoadSimilaritySnapshotAsync(long libraryId,
+        CancellationToken token=default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
+        token.ThrowIfCancellationRequested();
+        await using var c=await _database.OpenConnectionAsync(token).ConfigureAwait(false);
+        using var tx=c.BeginTransaction(deferred:true);
+        string catalog=await ReadSavedSearchCatalogIdentityAsync(c,tx,token).ConfigureAwait(false);
+        long total,ready,unsupported,invalid;
+        await using(var counts=c.CreateCommand())
+        {
+            counts.Transaction=tx;
+            counts.CommandText="""
+                SELECT (SELECT count(*) FROM assets WHERE library_id=$library),
+                       EXISTS(SELECT 1 FROM libraries WHERE id=$library AND is_enabled=1),
+                       count(CASE WHEN s.status=1 THEN 1 END),
+                       count(CASE WHEN s.status=2 THEN 1 END),
+                       count(CASE WHEN s.status=3 THEN 1 END)
+                """+" "+SimilarityEligibleJoin;
+            counts.Parameters.AddWithValue("$library",libraryId);
+            counts.Parameters.AddWithValue("$version",SimilarityDescriptorContract.Version);
+            await using var rd=await counts.ExecuteReaderAsync(token).ConfigureAwait(false);
+            if(!await rd.ReadAsync(token).ConfigureAwait(false)||rd.GetInt64(1)!=1)
+                throw new InvalidOperationException("Library is unavailable or disabled.");
+            total=rd.GetInt64(0);ready=rd.GetInt64(2);unsupported=rd.GetInt64(3);invalid=rd.GetInt64(4);
+        }
+        if(ready>SimilarityCandidateSearch.MaxRows)
+            throw new InvalidOperationException("Explicit ready-row session budget exceeded; no partial result is returned.");
+        var rows=new SimilarityCandidateRow[checked((int)ready)];
+        await using(var cmd=c.CreateCommand())
+        {
+            cmd.Transaction=tx;
+            cmd.CommandText="SELECT a.id,a.source_revision,s.fingerprint "+SimilarityEligibleJoin+
+                " AND s.status=1 AND a.id>$after ORDER BY a.id LIMIT $limit";
+            cmd.Parameters.AddWithValue("$library",libraryId);
+            cmd.Parameters.AddWithValue("$version",SimilarityDescriptorContract.Version);
+            cmd.Parameters.AddWithValue("$after",0L);
+            cmd.Parameters.AddWithValue("$limit",SimilarityPageSize);
+            long after=0;int loaded=0;
+            while(true)
+            {
+                token.ThrowIfCancellationRequested();
+                cmd.Parameters["$after"].Value=after;
+                int page=0;
+                await using(var rd=await cmd.ExecuteReaderAsync(token).ConfigureAwait(false))
+                {
+                    while(await rd.ReadAsync(token).ConfigureAwait(false))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        long id=rd.GetInt64(0),revision=rd.GetInt64(1);
+                        if(id<=after||revision<=0||loaded>=rows.Length)
+                            throw new InvalidDataException("Similarity snapshot row invariant failed.");
+                        // The SQL schema enforces length; never materialize an
+                        // oversized/corrupt blob if constraints were bypassed.
+                        if(rd.GetBytes(2,0,null,0,0)!=SimilarityDescriptorContract.FingerprintBytes)
+                            throw new InvalidDataException("Similarity snapshot blob length mismatch.");
+                        rows[loaded++]=new(id,revision,SimilarityDescriptorContract.Decode((byte[])rd.GetValue(2)));
+                        after=id;page++;
+                    }
+                }
+                if(page<SimilarityPageSize)break;
+            }
+            if(loaded!=rows.Length)throw new InvalidDataException("Similarity snapshot count mismatch.");
+        }
+        token.ThrowIfCancellationRequested();
+        tx.Commit();
+        return new(catalog,libraryId,total,unsupported,invalid,rows);
+    }
+}

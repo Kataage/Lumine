@@ -43,6 +43,7 @@ internal static class SavedSearchPersistenceSmoke
         // Recreate actual v13 shape and inject late DDL conflict. Existing
         // source/user data and migration history must be unchanged on failure.
         await Execute(db, """
+            DROP TABLE asset_similarity_signature;
             DROP TABLE saved_search_catalog_identity;
             DROP TABLE saved_search_override;
             DROP TABLE saved_search;
@@ -55,7 +56,7 @@ internal static class SavedSearchPersistenceSmoke
         Require(await Scalar(db, "SELECT count(*) FROM sqlite_master WHERE name='saved_search'") == "0", "rollback DDL");
         await Execute(db, "DROP TABLE saved_search_override;");
         await db.InitializeAsync(); await db.InitializeAsync();
-        Require(await Scalar(db, "SELECT max(version) FROM schema_migrations") == "15", "v14-v15 migration");
+        Require(await Scalar(db, "SELECT max(version) FROM schema_migrations") == "16", "v14-v16 migration");
         Require(await Scalar(db, "SELECT count(*) FROM saved_search") == "0" &&
             await Scalar(db, "SELECT count(*) FROM saved_search_override") == "0", "no backfill");
         Require(await repo.GetUserMetadataAsync(library.Id, asset.Id) is {Rating:4, Favorite:true, Notes:"keep"}, "user data preserved");
