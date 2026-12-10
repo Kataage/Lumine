@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 10.0.401
+          global-json-file: global.json
       - name: Publish isolated SQLite NativeAOT diagnostic
         run: dotnet publish tests/Lumine.Similarity.Benchmark/Lumine.Similarity.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/similarity-benchmark
       - name: Compare scoped paged reads and packed candidates

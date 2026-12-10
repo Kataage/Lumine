@@ -75,7 +75,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 10.0.401
+          global-json-file: global.json
       - name: Restore
         run: dotnet restore Lumine.sln
       - name: Publish NativeAOT
@@ -197,7 +197,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 10.0.401
+          global-json-file: global.json
 
       - name: Restore
         run: dotnet restore Lumine.sln
