@@ -194,6 +194,15 @@ public static class SimilarityImageExtractor
         ulong d64=0;
         for(int y=0;y<8;y++)for(int x=0;x<8;x++)
             if(dh[y*9+x+1]>dh[y*9+x])d64|=1UL<<(y*8+x);
+        var fingerprint=DescribeFrequency(gray,d64);
+        return new(SimilarityExtractionStatus.Ready,fingerprint,
+            Convert.ToHexString(digest.GetHashAndReset()),w,h,"static-raster-v1",prepared.Info,
+            detailed is null?null:new SimilarityRasterGrid(detailed));
+    }
+
+    internal static SimilarityFingerprint DescribeFrequency(double[] gray,ulong d64=0)
+    {
+        if(gray.Length!=Grid*Grid)throw new ArgumentException("Invalid luma grid.",nameof(gray));
         double[,] temp=new double[Grid,16],freq=new double[16,16];
         for(int y=0;y<Grid;y++)for(int k=0;k<16;k++)for(int x=0;x<Grid;x++)
             temp[y,k]+=gray[y*Grid+x]*Cos[k,x];
@@ -211,10 +220,7 @@ public static class SimilarityImageExtractor
             return bits;
         }
         ulong[] p=Bits(16);
-        var fingerprint=new SimilarityFingerprint(d64,Bits(8)[0],p[0],p[1],p[2],p[3]);
-        return new(SimilarityExtractionStatus.Ready,fingerprint,
-            Convert.ToHexString(digest.GetHashAndReset()),w,h,"static-raster-v1",prepared.Info,
-            detailed is null?null:new SimilarityRasterGrid(detailed));
+        return new SimilarityFingerprint(d64,Bits(8)[0],p[0],p[1],p[2],p[3]);
     }
     private static double[,] BuildCos()
     {

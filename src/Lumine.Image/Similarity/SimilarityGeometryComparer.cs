@@ -1,3 +1,5 @@
+using Lumine.Core.Similarity;
+
 namespace Lumine.Image.Similarity;
 
 // Hypotheses compare geometry, not provenance. "Left" and "Right" are
@@ -55,6 +57,35 @@ public static class SimilarityGeometryComparer
         }
         token.ThrowIfCancellationRequested();
         return rows.AsReadOnly();
+    }
+
+    // ID 0 = exact original frequency descriptor. IDs 1..7 = D4
+    // alternatives (turn*2+mirror), IDs 8..16 = 75% crop, row-major
+    // offsets 0/4/8. Only query-side variants; no reverse crop guarantee.
+    // The D64 fields of variants are unused, never compared.
+    public static IReadOnlyList<SimilarityFingerprint> BuildQueryVariants(
+        SimilarityExtractionResult source,CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        token.ThrowIfCancellationRequested();
+        if(source.Status!=SimilarityExtractionStatus.Ready||source.DetailedGrid is not { } grid||
+            source.Fingerprint is not { } original)
+            throw new ArgumentException("Detailed query extraction required.",nameof(source));
+        var variants=new List<SimilarityFingerprint>(17){original};
+        SimilarityFingerprint Describe(SimilarityRasterGrid g)
+        {
+            token.ThrowIfCancellationRequested();
+            double[] gray=new double[Side*Side];
+            for(int y=0;y<Side;y++)for(int x=0;x<Side;x++)
+                gray[y*Side+x]=.2126*g.At(x,y,0)+.7152*g.At(x,y,1)+.0722*g.At(x,y,2);
+            return SimilarityImageExtractor.DescribeFrequency(gray);
+        }
+        for(int turn=0;turn<4;turn++)for(int mirror=0;mirror<2;mirror++)
+            if(turn!=0||mirror!=0)variants.Add(Describe(Transform(grid,turn,mirror!=0,token)));
+        for(int y=0;y<=8;y+=4)for(int x=0;x<=8;x+=4)
+            variants.Add(Describe(Crop(grid,x,y,24,token)));
+        token.ThrowIfCancellationRequested();
+        return variants.AsReadOnly();
     }
 
     private static double AspectError(double a,double b)=>1-Math.Min(a,b)/Math.Max(a,b);

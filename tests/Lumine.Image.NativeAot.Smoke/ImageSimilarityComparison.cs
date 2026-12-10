@@ -293,6 +293,7 @@ internal static class ImageSimilarityComparison
         await CompareProductExtractor(dir);
         await CompareProductLocalDifferences(dir);
         await CompareProductGeometry(dir);
+        await CompareGeometrySearch(dir);
         CompareIndex();
         Console.WriteLine("[similarity-843-suite] PASS stable decoder fixtures, byte/pixel distinction, deterministic features, cancellation and exact Hamming parity");
     }
@@ -806,6 +807,64 @@ internal static class ImageSimilarityComparison
             catch(OperationCanceledException) when(stop.IsCancellationRequested){}
         }
         Console.WriteLine(FormattableString.Invariant($"[similarity-843-product-geometry] PASS rotations={rotations} crops={crops} hypotheses=26 independent crop parity, both directions, alpha and cancellation; elapsed_ms={watch.Elapsed.TotalMilliseconds:F3} includes_decode_and_reference=true"));
+    }
+
+    private static async Task CompareGeometrySearch(string dir)
+    {
+        async Task<Lumine.Image.Similarity.SimilarityExtractionResult> Detailed(string name)
+        {
+            string path=Path.Combine(dir,name);var f=new FileInfo(path);
+            return await Lumine.Image.Similarity.SimilarityImageExtractor.ExtractAndPublishAsync(
+                new FullResolutionSource(path,f.Length,f.LastWriteTimeUtc.Ticks,Lumine.Core.FileSourceIdentityProbe.Read(path).Value),
+                (value,_)=>Task.FromResult(value),includeDetailedGrid:true);
+        }
+        var source=await Detailed("derivative-0.png");
+        var variants=Lumine.Image.Similarity.SimilarityGeometryComparer.BuildQueryVariants(source).ToArray();
+        Require(variants.Length==17&&variants[0]==source.Fingerprint,"original and bounded hypotheses");
+        int rotations=0;
+        for(int turn=0;turn<4;turn++)foreach(bool mirror in new[]{false,true})
+        {
+            var transformed=await Detailed($"derivative-0-r{turn}-{mirror}.png");
+            var f=transformed.Fingerprint!.Value;
+            var row=new Lumine.Core.Similarity.SimilarityCandidateRow(2,1,f);
+            var result=Lumine.Core.Similarity.SimilarityGeometrySearch.Search([row],1,variants,new(0,0,64));
+            Require(result.MatchCount==1&&result.Candidates[0].NormalizedRank==0,"actual D4 retrieval");
+            rotations++;
+        }
+        // Large mixed keys, independent full-sort oracle built by grouping
+        // all matched hypotheses for each row, then distinct asset ranking.
+        const int n=400000;
+        var random=new Random(843);byte[] bytes=new byte[8];
+        ulong Next(){random.NextBytes(bytes);return BinaryPrimitives.ReadUInt64LittleEndian(bytes);}
+        var rows=new Lumine.Core.Similarity.SimilarityCandidateRow[n];
+        for(int i=0;i<n;i++)
+        {
+            var f=i%4==0?variants[i%17] with {P63=variants[i%17].P63^(1UL<<(i%63))}:
+                new Lumine.Core.Similarity.SimilarityFingerprint(Next(),Next()>>1,Next(),Next(),Next(),Next()>>1);
+            rows[i]=new(i+1,1,f);
+        }
+        var expected=new List<Lumine.Core.Similarity.SimilarityGeometryCandidate>();
+        foreach(var row in rows)
+        {
+            if(row.AssetId==1)continue;
+            var matches=new List<Lumine.Core.Similarity.SimilarityGeometryCandidate>();
+            for(int j=0;j<variants.Length;j++)
+            {
+                var d=Lumine.Core.Similarity.SimilarityCandidateSearch.Distances(row.Fingerprint,variants[j]);
+                int mask=(d.P63<=6?1:0)|(d.P255<=10?2:0);
+                if(mask!=0)matches.Add(new(row.AssetId,row.SourceRevision,j,d.P63,d.P255,
+                    Math.Min((mask&1)!=0?d.P63*255:int.MaxValue,(mask&2)!=0?d.P255*63:int.MaxValue),mask));
+            }
+            if(matches.Count!=0)expected.Add(matches.OrderBy(x=>x.NormalizedRank).ThenBy(x=>x.P255Distance)
+                .ThenBy(x=>x.P63Distance).ThenBy(x=>x.HypothesisId).First());
+        }
+        var top=expected.OrderBy(x=>x.NormalizedRank).ThenBy(x=>x.P255Distance)
+            .ThenBy(x=>x.P63Distance).ThenBy(x=>x.HypothesisId).ThenBy(x=>x.AssetId).Take(64).ToArray();
+        var watch=Stopwatch.StartNew();
+        var actual=Lumine.Core.Similarity.SimilarityGeometrySearch.Search(rows,1,variants,new(6,10,64));
+        double ms=watch.Elapsed.TotalMilliseconds;
+        Require(actual.MatchCount==expected.Count&&actual.Candidates.SequenceEqual(top),"400k distinct union and topK oracle");
+        Console.WriteLine(FormattableString.Invariant($"[similarity-843-geometry-search] PASS rotations={rotations} rows={n} hypotheses=17 matches={actual.MatchCount} scan_ms={ms:F3} excludes_decode_and_oracle=true"));
     }
 
     // Eight disjoint 8-bit slices: any <=6-bit neighbor has at least two

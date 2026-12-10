@@ -1,4 +1,5 @@
 using Lumine.Core;
+using Lumine.Core.Similarity;
 using Lumine.Image;
 using Lumine.Image.Similarity;
 using Lumine.Library;
@@ -23,6 +24,9 @@ internal sealed record SimilarityExactPairResult(SimilarityExactPairStatus Statu
 internal enum SimilarityVisualPairStatus { Compared, Unsupported, BudgetExceeded, Busy, SourceUnavailable, CatalogChanged }
 internal sealed record SimilarityVisualPairResult(SimilarityVisualPairStatus Status,SimilarityVisualEvidence? Evidence=null,
     IReadOnlyList<SimilarityGeometryEvidence>? Geometry=null);
+
+internal sealed record SimilarityGeometryQueryResult(SimilarityVisualPairStatus Status,
+    SimilarityGeometrySearchResult? Results=null,long Total=0,long Ready=0,long Unsupported=0,long Invalid=0,long Unknown=0);
 
 // Explicit single-asset or pair operation only. No constructor I/O, automatic scan,
 // background worker, global feature cache, user-data writes or UI command yet.
@@ -232,6 +236,58 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                                         return new(SimilarityVisualPairStatus.CatalogChanged);
                                     return new(SimilarityVisualPairStatus.Compared,evidence,geometry);
                                 },ct,includeDetailedGrid:true).ConfigureAwait(false);
+                        },token,includeDetailedGrid:true).ConfigureAwait(false);
+                }
+                catch(IOException){return new(SimilarityVisualPairStatus.SourceUnavailable);}
+                catch(UnauthorizedAccessException){return new(SimilarityVisualPairStatus.SourceUnavailable);}
+            },token).ConfigureAwait(false);
+        }
+        finally{Owner.Release();}
+    }
+
+    // Explicit query-side variant scan. No candidate file IO, no stored
+    // transformed index, no reverse-crop or complete-recall claim.
+    internal async Task<SimilarityGeometryQueryResult> FindGeometryCandidatesAsync(
+        string catalogIdentity,long libraryId,long assetId,long revision,
+        SimilarityGeometryQueryPolicy policy,CancellationToken token=default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(catalogIdentity);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(assetId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(revision);
+        token.ThrowIfCancellationRequested();
+        if(!await Owner.WaitAsync(0,token).ConfigureAwait(false))
+            return new(SimilarityVisualPairStatus.Busy);
+        try
+        {
+            return await Task.Run(async ()=>
+            {
+                var stamp=await repository.GetSimilaritySourceStampAsync(libraryId,assetId,token).ConfigureAwait(false);
+                if(stamp is null)return new SimilarityGeometryQueryResult(SimilarityVisualPairStatus.SourceUnavailable);
+                if(stamp.CatalogIdentity!=catalogIdentity||stamp.Revision!=revision)
+                    return new(SimilarityVisualPairStatus.CatalogChanged);
+                if(!TryResolve(stamp,out string path))return new(SimilarityVisualPairStatus.SourceUnavailable);
+                try
+                {
+                    return await SimilarityImageExtractor.ExtractAndPublishAsync<SimilarityGeometryQueryResult>(
+                        new FullResolutionSource(path,stamp.Size,stamp.ModifiedUtcTicks,stamp.Identity),
+                        async (extracted,ct)=>
+                        {
+                            if(extracted.Status!=SimilarityExtractionStatus.Ready)
+                                return new(extracted.Status==SimilarityExtractionStatus.BudgetExceeded?
+                                    SimilarityVisualPairStatus.BudgetExceeded:SimilarityVisualPairStatus.Unsupported);
+                            var variants=SimilarityGeometryComparer.BuildQueryVariants(extracted,ct);
+                            var snapshot=await repository.LoadSimilaritySnapshotAsync(libraryId,ct).ConfigureAwait(false);
+                            if(snapshot.CatalogIdentity!=catalogIdentity)
+                                return new(SimilarityVisualPairStatus.CatalogChanged);
+                            SimilarityGeometrySearchResult found;
+                            try{found=snapshot.SearchGeometry(assetId,revision,variants,policy,ct);}
+                            catch(InvalidOperationException){return new(SimilarityVisualPairStatus.CatalogChanged);}
+                            if(!TryResolve(stamp,out string current)||!string.Equals(path,current,StringComparison.Ordinal)||
+                                await repository.GetSimilaritySourceStampAsync(libraryId,assetId,ct).ConfigureAwait(false)!=stamp)
+                                return new(SimilarityVisualPairStatus.CatalogChanged);
+                            return new(SimilarityVisualPairStatus.Compared,found,snapshot.TotalAssets,snapshot.Ready,
+                                snapshot.Unsupported,snapshot.Invalid,snapshot.Unknown);
                         },token,includeDetailedGrid:true).ConfigureAwait(false);
                 }
                 catch(IOException){return new(SimilarityVisualPairStatus.SourceUnavailable);}

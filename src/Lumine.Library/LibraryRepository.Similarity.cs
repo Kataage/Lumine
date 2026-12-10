@@ -69,6 +69,33 @@ public sealed class SimilarityCatalogSnapshot
     public long Unknown => TotalAssets-Ready-Unsupported-Invalid;
     public bool AllReady => Ready==TotalAssets;
 
+    // Caller holds the verified source guard during query extraction.
+    // Original descriptor and displayed revision must match this snapshot.
+    public SimilarityGeometrySearchResult SearchGeometry(long assetId,long revision,
+        IReadOnlyList<SimilarityFingerprint> variants,SimilarityGeometryQueryPolicy policy,
+        CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(variants);
+        token.ThrowIfCancellationRequested();
+        if(variants.Count is <1 or >SimilarityGeometrySearch.MaxHypotheses)
+            throw new ArgumentOutOfRangeException(nameof(variants));
+        var keys=variants.ToArray();
+        int lo=0,hi=_rows.Length-1;
+        while(lo<=hi)
+        {
+            int m=lo+(hi-lo)/2;
+            var row=_rows[m];
+            if(row.AssetId==assetId)
+            {
+                if(row.SourceRevision!=revision||row.Fingerprint!=keys[0])
+                    throw new InvalidOperationException("Query source differs from snapshot.");
+                return SimilarityGeometrySearch.Search(_rows,assetId,keys,policy,token);
+            }
+            if(row.AssetId<assetId)lo=m+1;else hi=m-1;
+        }
+        throw new InvalidOperationException("Query source is not ready in this snapshot.");
+    }
+
     // Query only a ready source from THIS snapshot; callers cannot mix an
     // external fingerprint or stale query revision into the snapshot.
     public SimilarityCandidateResult Search(long assetId,SimilarityQueryPolicy policy,
