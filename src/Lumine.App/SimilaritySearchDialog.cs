@@ -35,6 +35,11 @@ internal sealed class SimilaritySearchDialog
     private readonly TextBox _q=Radius("0～255");
     private Button _next=null!,_exact=null!,_visual=null!,_geometry=null!,_check=null!;
     private Task _operation=Task.CompletedTask;
+    private SimilarityBatchCursor? _batchCursor;
+    private CancellationTokenSource? _batchCancellation;
+    private readonly TextBlock _batchStatus=Text("一括解析は手動で開始します。1回最大16件。");
+    private Button _batchStop=null!,_batchContinue=null!;
+    private bool _batchHasMore;
     private bool _closed,_running,_binding,_disposed;
 
     internal SimilaritySearchDialog(Window owner,LibraryRepository repository,SimilarityReviewSource source,string displayName)
@@ -46,6 +51,14 @@ internal sealed class SimilaritySearchDialog
         body.Children.Add(Text("検索元： "+displayName));
         body.Children.Add(Text("同じライブラリ内を検索します。未解析画像は類似・派生検索の対象外です。完全重複候補はサイズで抽出し、別途バイト照合します。"));
         body.Children.Add(ButtonFor("検索元の特徴量を取得",AnalyzeAsync));
+        var batchActions=new WrapPanel();
+        batchActions.Children.Add(ButtonFor("未解析画像を取得（最大16件）",()=>AnalyzeBatchAsync(false)));
+        _batchContinue=ButtonFor("続きの16件を取得",()=>AnalyzeBatchAsync(true));
+        batchActions.Children.Add(_batchContinue);
+        _batchStop=LumineDesign.ConfigureSecondaryButton(new Button{Content="一括解析を中断",Margin=new Thickness(2)});
+        _batchStop.Click+=(_,_)=>_batchCancellation?.Cancel();
+        batchActions.Children.Add(_batchStop);body.Children.Add(batchActions);body.Children.Add(_batchStatus);
+        body.Children.Add(Text("保存済みの特徴量は再取得しません。再試行や途中で更新された画像の確認には、最初から取得を選んでください。"));
         body.Children.Add(Text("距離の上限（小さいほど厳しい、空欄は無効）。類似・派生検索の推奨値は未確定です。"));
         var fields=new Grid{ColumnDefinitions=new ColumnDefinitions("*,*,*")};
         var d=Field("dHash64",_d);var p=Field("pHash63",_p);var q=Field("pHash255",_q);
@@ -132,6 +145,8 @@ internal sealed class SimilaritySearchDialog
         _next.IsEnabled=enabled&&s.ExactPage?.NextAfterAssetId is not null;
         _check.IsEnabled=enabled&&(s.Near?.Observation??s.Geometry?.Observation) is not null;
         _exact.IsEnabled=target;_visual.IsEnabled=target;_geometry.IsEnabled=target;
+        _batchStop.IsEnabled=!_closed&&_batchCancellation is not null;
+        _batchContinue.IsEnabled=enabled&&_batchHasMore&&_batchCursor is not null;
     }
     private static int? ReadRadius(TextBox input,int max)
     {
@@ -162,6 +177,44 @@ internal sealed class SimilaritySearchDialog
             _=>"画像の状態を確認できませんでした。"
         };
     }
+    private async Task AnalyzeBatchAsync(bool continuation)
+    {
+        _session.Invalidate();ClearRows();
+        if(!continuation){_batchCursor=null;_batchHasMore=false;}
+        using var cancel=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _batchCancellation=cancel;RefreshButtons();
+        // Progress posts are scoped to this request, not the next batch
+        // or a closed dialog. Commits are independent of progress messages.
+        var report=new Progress<SimilarityBatchProgress>(p=>
+        {
+            if(!_closed&&ReferenceEquals(_batchCancellation,cancel))
+                _batchStatus.Text=BatchCounts(p);
+        });
+        try
+        {
+            var result=await _coordinator.AnalyzePendingBatchAsync(_source,_batchCursor,
+                progress:p=>((IProgress<SimilarityBatchProgress>)report).Report(p),token:cancel.Token);
+            if(_closed)return;
+            _batchCursor=result.Cursor;_batchHasMore=result.HasMore;
+            string state=result.Status switch
+            {
+                SimilarityBatchStatus.Completed=>result.HasMore?"今回の取得完了。続きがあります。":"今回の範囲の取得完了。",
+                SimilarityBatchStatus.Cancelled=>"中断しました。取得済み分は保存されています。",
+                SimilarityBatchStatus.Busy=>"別の画像解析が実行中です。",
+                SimilarityBatchStatus.CatalogChanged=>"ライブラリまたは検索元が変更されました。",
+                _=>"予期しないエラーで停止しました。取得済み分は保存されています。"
+            };
+            _batchStatus.Text=state+"\n"+BatchCounts(result.Progress)+
+                "\n未対応・失敗・途中更新の画像は最初から取得すると再確認できます。";
+            _status.Text="検索結果を更新するには検索を実行してください。";
+        }
+        finally{_batchCancellation=null;if(!_closed)RefreshButtons();}
+    }
+
+    private static string BatchCounts(SimilarityBatchProgress p)=>
+        $"今回 {p.Attempted}/{p.Planned}件、保存 {p.Stored}、非対応 {p.Unsupported}、予算超過 {p.BudgetExceeded}、"+
+        $"取得不能 {p.Unavailable}、更新競合 {p.Conflict}、失敗 {p.Failed}";
+
     private async Task SearchAsync(int mode)
     {
         SimilarityQueryPolicy near=default;SimilarityGeometryQueryPolicy geometry=default;

@@ -116,9 +116,27 @@ internal static class SimilarityRuntimeSmoke
                 "cancelled discovery leaves source unprobed");
             Require((await service.AnalyzeAsync(lib.Id,outside.Id,token).ConfigureAwait(false)).Status==
                 SimilarityAnalysisStatus.SourceUnavailable,"foreign asset rejected");
-            foreach(var pair in new[]{(lib.Id,a.Id),(lib.Id,b.Id),(lib.Id,pending.Id),(other.Id,outside.Id)})
-                Require((await service.AnalyzeAsync(pair.Item1,pair.Item2,token).ConfigureAwait(false)).Status==
-                    SimilarityAnalysisStatus.Stored,"real image extraction and durable publish");
+            var batchSource=new SimilarityReviewSource(initial.CatalogIdentity,lib.Id,a.Id,a.SourceRevision);
+            using(var batchStop=CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                var partial=await service.AnalyzePendingBatchAsync(batchSource,limit:2,
+                    progress:p=>{if(p.Stored==1)batchStop.Cancel();},token:batchStop.Token).ConfigureAwait(false);
+                Require(partial.Status==SimilarityBatchStatus.Cancelled&&partial.Progress is {Stored:1,Attempted:1}&&
+                    partial.Cursor is not null&&partial.HasMore,"cancel after one durable commit");
+                Require((await repo.LoadSimilaritySnapshotAsync(lib.Id,token).ConfigureAwait(false)).Ready==1,
+                    "partial batch commit survives cancellation");
+                var resumed=await service.AnalyzePendingBatchAsync(batchSource,partial.Cursor,limit:2,token:token).ConfigureAwait(false);
+                Require(resumed.Status==SimilarityBatchStatus.Completed&&resumed.Progress is {Stored:2,Attempted:2}&&
+                    !resumed.HasMore,"bounded batch continuation");
+            }
+            var none=await service.AnalyzePendingBatchAsync(batchSource,token:token).ConfigureAwait(false);
+            Require(none.Status==SimilarityBatchStatus.Completed&&none.Progress.Planned==0&&!none.HasMore,
+                "restart skips stored signatures");
+            Require((await repo.LoadSimilaritySnapshotAsync(other.Id,token).ConfigureAwait(false)).Ready==0,
+                "batch scope isolation");
+            Require((await service.AnalyzeAsync(other.Id,outside.Id,token).ConfigureAwait(false)).Status==
+                SimilarityAnalysisStatus.Stored,"foreign explicit analysis");
+            log.Write("product-smoke","[similarity-843-batch-aot] PASS partial commit, cancel/resume, skip ready and scope");
 
             LibraryDatabase.ClearPools();
             db=new LibraryDatabase(dbPath);await db.InitializeAsync(token).ConfigureAwait(false);

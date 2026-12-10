@@ -12,6 +12,12 @@ internal enum SimilarityAnalysisStatus
 }
 
 internal sealed record SimilarityAnalysisResult(SimilarityAnalysisStatus Status, string Reason);
+internal enum SimilarityBatchStatus { Completed, Cancelled, Busy, CatalogChanged, Faulted }
+internal sealed record SimilarityBatchCursor(string CatalogIdentity,long LibraryId,string RootPath,long AfterAssetId);
+internal sealed record SimilarityBatchProgress(int Planned,int Attempted,int Stored,int Unsupported,int BudgetExceeded,
+    int Unavailable,int Conflict,int Failed);
+internal sealed record SimilarityBatchResult(SimilarityBatchStatus Status,SimilarityBatchProgress Progress,
+    SimilarityBatchCursor? Cursor,bool HasMore);
 
 internal enum SimilarityExactPairStatus
 {
@@ -56,19 +62,20 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
         try
         {
             // SQLite async methods can block. No catalog or source I/O on UI.
-            return await Task.Run(()=>AnalyzeCoreAsync(libraryId,assetId,token,expectedCatalog,expectedRevision),token).ConfigureAwait(false);
+            return await Task.Run(()=>AnalyzeCoreAsync(libraryId,assetId,token,expectedCatalog,expectedRevision,null),token).ConfigureAwait(false);
         }
         finally {Owner.Release();}
     }
 
-    private async Task<SimilarityAnalysisResult> AnalyzeCoreAsync(long libraryId,long assetId,CancellationToken token,string? expectedCatalog,long? expectedRevision)
+    private async Task<SimilarityAnalysisResult> AnalyzeCoreAsync(long libraryId,long assetId,CancellationToken token,string? expectedCatalog,long? expectedRevision,string? expectedRoot)
     {
         if(SimilarityImageExtractor.DescriptorVersion!=SimilarityDescriptorContract.Version)
             throw new InvalidOperationException("Similarity descriptor version mismatch.");
         var stamp=await repository.GetSimilaritySourceForAnalysisAsync(libraryId,assetId,token).ConfigureAwait(false);
         if(stamp is null)return new(SimilarityAnalysisStatus.SourceUnavailable,"source-or-fast-identity-unavailable");
         if((expectedCatalog is not null&&stamp.CatalogIdentity!=expectedCatalog)||
-            (expectedRevision is not null&&stamp.Revision!=expectedRevision))
+            (expectedRevision is not null&&stamp.Revision!=expectedRevision)||
+            (expectedRoot is not null&&!string.Equals(stamp.RootPath,expectedRoot,StringComparison.Ordinal)))
             return new(SimilarityAnalysisStatus.PublishConflict,"displayed-source-changed");
         if(!TryResolve(stamp,out string path))
             return new(SimilarityAnalysisStatus.SourceUnavailable,"unsupported-source-path");
@@ -129,6 +136,105 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                 return stored?new(SimilarityAnalysisStatus.Stored,result.Reason):
                     new(SimilarityAnalysisStatus.PublishConflict,"catalog-source-changed");
             },token).ConfigureAwait(false);
+    }
+
+    // One user-requested bounded batch, sequential and under the existing
+    // process-wide lease. Every successful image commits independently.
+    // No implicit loop over the entire library, no retry spin or permanent
+    // negative cache. The continuation is historical and can be reset.
+    internal async Task<SimilarityBatchResult> AnalyzePendingBatchAsync(SimilarityReviewSource source,
+        SimilarityBatchCursor? cursor=null,int limit=LibraryRepository.MaxSimilarityAnalysisBatch,
+        Action<SimilarityBatchProgress>? progress=null,CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if(limit is <1 or >LibraryRepository.MaxSimilarityAnalysisBatch)throw new ArgumentOutOfRangeException(nameof(limit));
+        var empty=new SimilarityBatchProgress(0,0,0,0,0,0,0,0);
+        if(token.IsCancellationRequested)return new(SimilarityBatchStatus.Cancelled,empty,cursor,true);
+        if(cursor is not null&&(cursor.CatalogIdentity!=source.CatalogIdentity||cursor.LibraryId!=source.LibraryId))
+            return new(SimilarityBatchStatus.CatalogChanged,empty,null,false);
+        try
+        {
+            if(!await Owner.WaitAsync(0,token).ConfigureAwait(false))
+                return new(SimilarityBatchStatus.Busy,empty,cursor,true);
+        }
+        catch(OperationCanceledException) when(token.IsCancellationRequested)
+        {return new(SimilarityBatchStatus.Cancelled,empty,cursor,true);}
+        try
+        {
+            // Do not pass a scheduler cancellation token: even pre-start
+            // cancellation should produce a partial-progress receipt.
+            return await Task.Run(async ()=>
+            {
+                var current=cursor;
+                var counts=empty;
+                bool more=true;
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    var anchor=await repository.GetSimilaritySourceForAnalysisAsync(source.LibraryId,source.AssetId,token).ConfigureAwait(false);
+                    if(anchor is null||anchor.CatalogIdentity!=source.CatalogIdentity||anchor.Revision!=source.Revision||
+                        (cursor is not null&&!string.Equals(cursor.RootPath,anchor.RootPath,StringComparison.Ordinal)))
+                        return new SimilarityBatchResult(SimilarityBatchStatus.CatalogChanged,counts,null,false);
+                    current??=new(source.CatalogIdentity,source.LibraryId,anchor.RootPath,0);
+                    var page=await repository.GetSimilarityPendingPageAsync(current.CatalogIdentity,current.LibraryId,
+                        current.RootPath,current.AfterAssetId,limit,token).ConfigureAwait(false);
+                    if(page is null)return new(SimilarityBatchStatus.CatalogChanged,counts,null,false);
+                    counts=counts with{Planned=page.Assets.Count};
+                    more=page.Assets.Count!=0||page.HasMore;
+                    foreach(var item in page.Assets)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        SimilarityAnalysisResult result;
+                        try
+                        {
+                            result=await AnalyzeCoreAsync(source.LibraryId,item.AssetId,token,source.CatalogIdentity,
+                                item.Revision,current.RootPath).ConfigureAwait(false);
+                        }
+                        catch(UnauthorizedAccessException)
+                        {result=new(SimilarityAnalysisStatus.SourceUnavailable,"source-access-denied");}
+                        catch(InvalidDataException)
+                        {
+                            // Malformed input is not a permanent cache entry.
+                            counts=counts with{Attempted=counts.Attempted+1,Failed=counts.Failed+1};
+                            current=current with{AfterAssetId=item.AssetId};
+                            more=counts.Attempted<counts.Planned||page.HasMore;
+                            progress?.Invoke(counts);
+                            if(more)await Task.Delay(25,token).ConfigureAwait(false);
+                            continue;
+                        }
+                        catch(IOException)
+                        {result=new(SimilarityAnalysisStatus.SourceUnavailable,"source-io-failed");}
+                        // A commit may have completed just before cancellation.
+                        // Account for it before checking token or notifying UI.
+                        counts=counts with{Attempted=counts.Attempted+1};
+                        counts=result.Status switch
+                        {
+                            SimilarityAnalysisStatus.Stored=>counts with{Stored=counts.Stored+1},
+                            SimilarityAnalysisStatus.Unsupported=>counts with{Unsupported=counts.Unsupported+1},
+                            SimilarityAnalysisStatus.BudgetExceeded=>counts with{BudgetExceeded=counts.BudgetExceeded+1},
+                            SimilarityAnalysisStatus.SourceUnavailable=>counts with{Unavailable=counts.Unavailable+1},
+                            SimilarityAnalysisStatus.PublishConflict=>counts with{Conflict=counts.Conflict+1},
+                            _=>counts with{Failed=counts.Failed+1}
+                        };
+                        current=current with{AfterAssetId=item.AssetId};
+                        more=counts.Attempted<counts.Planned||page.HasMore;
+                        progress?.Invoke(counts);
+                        if(more)await Task.Delay(25,token).ConfigureAwait(false);
+                    }
+                    return new(SimilarityBatchStatus.Completed,counts,current,more);
+                }
+                catch(OperationCanceledException) when(token.IsCancellationRequested)
+                {return new(SimilarityBatchStatus.Cancelled,counts,current,more);}
+                catch(Exception ex)
+                {
+                    // Unexpected native/DB faults stop, retaining completed
+                    // work and cursor. Do not silently skip an unknown error.
+                    System.Diagnostics.Trace.TraceError(ex.ToString());
+                    return new(SimilarityBatchStatus.Faulted,counts,current,more);
+                }
+            }).ConfigureAwait(false);
+        }
+        finally{Owner.Release();}
     }
 
     // A read-only catalog query, no decode or byte verification. No

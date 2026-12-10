@@ -226,6 +226,21 @@ internal static class SimilarityPersistenceSmoke
             {TotalCandidates:1,HasMore:false},"updated source size");
         Console.WriteLine("[similarity-843-exact-size] PASS unprobed source, 299 candidates, five keyset pages, exact count, scope/revision, cancellation");
 
+        var workPage=await repo.GetSimilarityPendingPageAsync(a.CatalogIdentity,library.Id,images,limit:1)
+            ??throw new InvalidOperationException("missing pending page");
+        Require(workPage.Assets.Count==1&&workPage.Assets[0].AssetId==b.AssetId&&
+            workPage.Assets[0].Revision>b.Revision&&!workPage.HasMore,"only stale signature selected, current statuses excluded");
+        var firstWork=await repo.GetSimilarityPendingPageAsync(a.CatalogIdentity,sized.Id,sizedRoot,limit:16)
+            ??throw new InvalidOperationException("missing bounded page");
+        Require(firstWork.Assets.Count==16&&firstWork.HasMore,"bounded pending lookahead");
+        var nextWork=await repo.GetSimilarityPendingPageAsync(a.CatalogIdentity,sized.Id,sizedRoot,
+            firstWork.Assets[^1].AssetId,16)??throw new InvalidOperationException("missing pending continuation");
+        Require(nextWork.Assets.Count==16&&nextWork.Assets[0].AssetId>firstWork.Assets[^1].AssetId,"ordered continuation");
+        Require(await repo.GetSimilarityPendingPageAsync(a.CatalogIdentity,sized.Id,images) is null&&
+            await repo.GetSimilarityPendingPageAsync(new string('F',32),sized.Id,sizedRoot) is null,
+            "pending scope guards");
+        Console.WriteLine("[similarity-843-pending-page] PASS stale/current distinction, bounded page, cursor, catalog/root guard");
+
         // Real v15 upgrade fixture: only remove the new derived table
         // and migration row. Preserve all prior tables, assets and identity.
         await using(var conn=await db.OpenConnectionAsync(CancellationToken.None))
