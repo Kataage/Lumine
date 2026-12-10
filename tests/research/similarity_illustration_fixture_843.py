@@ -4,10 +4,13 @@ No networking, archives are never extracted wholesale, and output must be new.
 Publish only the script and provenance, not the image corpus or score inputs.
 """
 import argparse
+import binascii
 import hashlib
 import io
 import itertools
 import json
+import struct
+import zlib
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -49,23 +52,50 @@ def valid_png(data):
         return image.convert("RGBA")
 
 
+def portable_png(image):
+    # Canonical RGBA8 PNG: filter None, fixed-size raw DEFLATE blocks, no
+    # ancillary chunks. Neither Pillow's compression defaults nor the OS's
+    # zlib build get to choose any encoded byte. Bounds apply before allocation.
+    width, height = image.size
+    pixels = image.tobytes()
+    stride = width * 4
+    scanlines = b"".join(b"\x00" + pixels[offset:offset + stride]
+                         for offset in range(0, len(pixels), stride))
+    data = bytearray(b"\x78\x01")
+    for offset in range(0, len(scanlines), 65535):
+        block = scanlines[offset:offset + 65535]
+        data += bytes([offset + len(block) == len(scanlines)])
+        data += struct.pack("<HH", len(block), len(block) ^ 65535)
+        data += block
+    data += struct.pack(">I", zlib.adler32(scanlines))
+
+    def chunk(name, contents):
+        return (struct.pack(">I", len(contents)) + name + contents
+                + struct.pack(">I", binascii.crc32(name + contents)))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", bytes(data)) + chunk(b"IEND", b""))
+
+
 def transform(original, operator):
     width, height = original.size
     match operator:
         case "reencode":
-            return original, "png", {"compress_level": 0}
+            return original
         case "resize":
-            return original.resize((width // 2, height // 2), Image.Resampling.LANCZOS), "png", {}
-        case "jpeg":
-            matte = Image.new("RGBA", original.size, "white")
-            matte.alpha_composite(original)
-            return matte.convert("RGB"), "jpeg", {"quality": 65, "subsampling": 2}
+            return original.resize((width // 2, height // 2), Image.Resampling.NEAREST)
+        case "quantized":
+            # Controlled lossy rendition, with unchanged alpha. This is a
+            # PNG, not a claim to test JPEG or platform JPEG determinism.
+            r, g, b, a = original.split()
+            quantize = [min(255, ((n + 8) // 16) * 16) for n in range(256)]
+            return Image.merge("RGBA", (r.point(quantize), g.point(quantize), b.point(quantize), a))
         case "crop":
-            return original.crop((width//8, height//8, width-width//8, height-height//8)), "png", {}
+            return original.crop((width//8, height//8, width-width//8, height-height//8))
         case "rotate":
-            return original.transpose(Image.Transpose.ROTATE_90), "png", {}
+            return original.transpose(Image.Transpose.ROTATE_90)
         case "mirror":
-            return ImageOps.mirror(original), "png", {}
+            return ImageOps.mirror(original)
         case _:
             raise ValueError(operator)
 
@@ -121,16 +151,15 @@ def build(raw, out):
         copy = f"{base}-copy"
         put(copy, split, data, "png", source, member, base, style)
         pair(base, copy, "byte_exact")
-        for op in ("reencode", "resize", "jpeg", "crop", "rotate", "mirror"):
-            im, kind, opts = transform(original, op)
-            buf = io.BytesIO()
-            im.save(buf, format=kind.upper(), **opts)
-            # For these sources, same bytes are expected only of the explicit copy.
-            changed = buf.getvalue()
-            if op == "reencode" and valid_png(changed).tobytes() != original.tobytes():
-                raise ValueError("lossless re-encoding changed decoded pixels")
+        for op in ("reencode", "resize", "quantized", "crop", "rotate", "mirror"):
+            expected = transform(original, op)
+            changed = portable_png(expected)
+            # Verify decoded pixels and geometry, not just PNG's CRC/headers.
+            decoded = valid_png(changed)
+            if decoded.size != expected.size or decoded.tobytes() != expected.tobytes():
+                raise ValueError(f"portable PNG encoder changed pixels: {op}")
             target = f"{base}-{op}"
-            put(target, split, changed, "jpg" if kind == "jpeg" else kind, source, member, base, style)
+            put(target, split, changed, "png", source, member, base, style)
             pair(base, target, "geometry_derivative" if op in ("crop", "rotate", "mirror") else
                  "lossless_reencode" if op == "reencode" else "rendition")
 
@@ -143,7 +172,7 @@ def build(raw, out):
         pair(a, b, "different_subject")
 
     manifest = {
-        "version": "843-cc0-pilot-v1",
+        "version": "843-cc0-pilot-v2",
         "pillow": PIL.__version__,
         "sources": {sid: dict(split=split, author=author, page=page, file=name,
                               archive_sha256=digest, license=LICENSE)
@@ -152,7 +181,8 @@ def build(raw, out):
         "pairs": [dict(query=a if a in WORKS else b, candidate=b if a in WORKS else a, label=label)
                   for (a, b), label in sorted(pairs.items())],
     }
-    (out / "oracle.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    # The SHA is a product input: never let Windows text-mode CRLF alter it.
+    (out / "oracle.json").write_bytes((json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     print(f"{len(images)} files, {len(pairs)} judged pairs; two publisher-disjoint splits")
 
 

@@ -8,8 +8,8 @@ namespace Lumine.App;
 internal static class SimilarityPilotInput
 {
     internal const string RootFlag="--similarity-pilot=";
-    internal const string Version="843-cc0-pilot-v1";
-    internal const string OracleSha256="5ad55a076d4f2bf57db9d1229b839ad29437e07d534650a28176a7cb33fdc070";
+    internal const string Version="843-cc0-pilot-v2";
+    internal const string OracleSha256="1aad99a21cf242fa116fe44eed1188dbc22236fa6e8949afb0336602feb6a69c";
     internal const int MaxImageBytes=6_000_000;
     internal sealed record Image(string Name,string Sha256);
     internal sealed record Policy(int? NearD,int? NearP,int? NearQ,int? GeometryP,int? GeometryQ,int Limit);

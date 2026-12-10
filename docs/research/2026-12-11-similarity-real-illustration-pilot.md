@@ -31,8 +31,14 @@ or create any relation.
   distinct libraries; the raw files and oracle must not be inside an imported
   folder. Preserve the originals and transforms without normalizing
   them beforehand; tests need the original alpha channel and encoded bytes.
-  Record the oracle SHA-256 and platform/codec versions. Pillow is pinned but
-  JPEG bytes can vary with a different codec build; compare the emitted hashes.
+  Record the oracle SHA-256 and platform/codec versions. Version 2 uses
+  PNGs with explicit RGBA8, fixed raw DEFLATE blocks, no filters and no
+  ancillary chunks, plus UTF-8 JSON with LF. The PNG writer does not call
+  a platform encoder. A quantized PNG supplies a controlled lossy case
+  without relying on platform JPEG output. The independent
+  `Lumine.Image.NativeAot.Smoke/ImageSimilarityComparison.cs` suite
+  still covers JPEG transformations and orientation; the v2 public-art
+  calibration does not establish real-illustration JPEG accuracy.
 - Verified pilot: **112 files, 108 judged pairs**, stored only in the test
   workspace. Calibration: 64 files, 60 judged pairs. Holdout: 48 files,
   48 judged pairs. Split by author, not by random files or transformations.
@@ -80,10 +86,14 @@ or create any relation.
 ### Opt-in NativeAOT runner (Windows, local fixed drive)
 
 Run only against the frozen fixture. The exact assembled fixture has oracle
-SHA-256 `5ad55a076d4f2bf57db9d1229b839ad29437e07d534650a28176a7cb33fdc070`.
-Use the same fixture bytes and NativeAOT executable for both splits. If a
-different Pillow/JPEG build re-encodes different bytes, use the original
-pinned generated fixture instead of refreshing the hash.
+SHA-256 `1aad99a21cf242fa116fe44eed1188dbc22236fa6e8949afb0336602feb6a69c`.
+Use the same fixture bytes and NativeAOT executable for both splits.
+In the first Windows run, v1 failed before measurement: its manifest digest
+matched neither the pinned Linux LF bytes nor a local CRLF-only translation.
+V2 was prepared from the same reviewed, pinned source images using the
+portable transform encoding described above. It is a new fixture revision,
+not a repin of the unexpected Windows files. No v1 measurements were ranked.
+If the bytes still differ, investigate; do not refresh the hash from CI.
 Create a policy JSON with explicit radii and limit 1–64, for example a
 **calibration-only starting point**, not recommended defaults:
 

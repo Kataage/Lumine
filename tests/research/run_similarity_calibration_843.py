@@ -23,7 +23,7 @@ URLS = {
     "03_7.png": "https://opengameart.org/sites/default/files/03_7.png",
     "04_7.png": "https://opengameart.org/sites/default/files/04_7.png",
 }
-ORACLE_SHA256 = "5ad55a076d4f2bf57db9d1229b839ad29437e07d534650a28176a7cb33fdc070"
+ORACLE_SHA256 = "1aad99a21cf242fa116fe44eed1188dbc22236fa6e8949afb0336602feb6a69c"
 MAX_DOWNLOAD = 5_000_000
 POLICY = {"near_d64": 8, "near_p63": 8, "near_p255": 24, "geometry_p63": 8, "geometry_p255": 24, "limit": 64}
 
