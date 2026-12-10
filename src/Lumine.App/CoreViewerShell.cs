@@ -63,6 +63,8 @@ internal sealed class CoreViewerShell : UserControl
     // for that restore event, not subsequent user selection changes.
     private bool _preserveInspectorDraftDuringQueryRestore;
     private bool _detached;
+    private SimilaritySearchDialog? _similarityDialog;
+    private Task _similarityOperation=Task.CompletedTask;
     private long _selectionEventVersion;
     private long _contextDetailLoadVersion;
     private long _contextDetailLoadIndex = -1;
@@ -1401,6 +1403,10 @@ internal sealed class CoreViewerShell : UserControl
                 }));
         menu.Items.Add(new Separator());
 
+        var similaritySession=_runtime.ViewerSession;
+        menu.Items.Add(CreateContextMenuItem("類似画像を探す…",
+            ()=>ShowSimilaritySearchAsync(request.Index,similaritySession)));
+
         var rating =
             new MenuItem
             {
@@ -1504,6 +1510,39 @@ internal sealed class CoreViewerShell : UserControl
                 }
             };
         return item;
+    }
+
+    private async Task ShowSimilaritySearchAsync(long index,ViewerSession displayedSession)
+    {
+        if(_detached||_similarityDialog is not null||!_similarityOperation.IsCompleted||
+            !ReferenceEquals(displayedSession,_runtime.ViewerSession))return;
+        var operation=ShowSimilaritySearchCoreAsync(index,displayedSession);
+        _similarityOperation=operation;
+        await operation;
+    }
+
+    private async Task ShowSimilaritySearchCoreAsync(long index,ViewerSession displayedSession)
+    {
+        var asset=await displayedSession.GetAssetAsync(index);
+        if(_detached||!ReferenceEquals(displayedSession,_runtime.ViewerSession))return;
+        var repo=_runtime.CreateSavedSearchRepository();
+        var stamp=await Task.Run(()=>repo.GetSimilaritySourceForAnalysisAsync(_runtime.Library.Id,asset.Id));
+        if(_detached||!ReferenceEquals(displayedSession,_runtime.ViewerSession))return;
+        if(stamp is null||stamp.Revision!=asset.SourceRevision)
+        {
+            _bulkStatus.Text="画像の状態が変わりました。表示を更新してください。";
+            return;
+        }
+        if(TopLevel.GetTopLevel(this) is not Window owner)return;
+        var dialog=new SimilaritySearchDialog(owner,repo,
+            new(stamp.CatalogIdentity,stamp.LibraryId,stamp.AssetId,stamp.Revision),asset.DisplayName);
+        _similarityDialog=dialog;
+        try{await dialog.ShowAsync(owner);}
+        finally
+        {
+            await dialog.CloseAndDrainAsync();
+            _similarityDialog=null;
+        }
     }
 
     private async Task ToggleFavoriteFromAssetAsync(
@@ -3917,6 +3956,8 @@ internal sealed class CoreViewerShell : UserControl
         }
 
         _detached = true;
+        _similarityDialog?.RequestClose();
+        await _similarityOperation;
         _selectionEventVersion++;
         InvalidateContextDetailLoad();
         if (_focusedSurface.IsVisible)

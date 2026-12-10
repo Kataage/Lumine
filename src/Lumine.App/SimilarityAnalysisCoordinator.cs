@@ -44,7 +44,7 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
     private static readonly SemaphoreSlim Owner=new(1,1);
 
     internal async Task<SimilarityAnalysisResult> AnalyzeAsync(long libraryId,long assetId,
-        CancellationToken token=default)
+        CancellationToken token=default,string? expectedCatalog=null,long? expectedRevision=null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(assetId);
@@ -54,17 +54,20 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
         try
         {
             // SQLite async methods can block. No catalog or source I/O on UI.
-            return await Task.Run(()=>AnalyzeCoreAsync(libraryId,assetId,token),token).ConfigureAwait(false);
+            return await Task.Run(()=>AnalyzeCoreAsync(libraryId,assetId,token,expectedCatalog,expectedRevision),token).ConfigureAwait(false);
         }
         finally {Owner.Release();}
     }
 
-    private async Task<SimilarityAnalysisResult> AnalyzeCoreAsync(long libraryId,long assetId,CancellationToken token)
+    private async Task<SimilarityAnalysisResult> AnalyzeCoreAsync(long libraryId,long assetId,CancellationToken token,string? expectedCatalog,long? expectedRevision)
     {
         if(SimilarityImageExtractor.DescriptorVersion!=SimilarityDescriptorContract.Version)
             throw new InvalidOperationException("Similarity descriptor version mismatch.");
         var stamp=await repository.GetSimilaritySourceForAnalysisAsync(libraryId,assetId,token).ConfigureAwait(false);
         if(stamp is null)return new(SimilarityAnalysisStatus.SourceUnavailable,"source-or-fast-identity-unavailable");
+        if((expectedCatalog is not null&&stamp.CatalogIdentity!=expectedCatalog)||
+            (expectedRevision is not null&&stamp.Revision!=expectedRevision))
+            return new(SimilarityAnalysisStatus.PublishConflict,"displayed-source-changed");
         if(!TryResolve(stamp,out string path))
             return new(SimilarityAnalysisStatus.SourceUnavailable,"unsupported-source-path");
 
