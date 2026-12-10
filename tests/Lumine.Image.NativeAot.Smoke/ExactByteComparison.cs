@@ -208,6 +208,44 @@ internal static class ExactByteComparison
         catch (IOException) { }
         Require(!EqualBytes(sa, Capture(b), FixtureBudget), "fresh changed source not equal");
         Require(File.ReadAllBytes(a).SequenceEqual(bytes), "original bytes unchanged");
+        // Direct production verifier, not just the retained research code.
+        Lumine.Image.FullResolutionSource Source(Stamp s)=>new(s.Path,s.Size,s.Modified,s.Identity);
+        var verified=Lumine.Image.Similarity.SimilarityByteVerifier.CompareAndObserveAsync(
+            Source(sa),Source(Capture(a)),FixtureBudget,async (evidence,ct)=>
+            {
+                await Task.Yield();
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    using var writer=new FileStream(a,FileMode.Open,FileAccess.Write,FileShare.ReadWrite);
+                    throw new InvalidOperationException("product observation guard released");
+                }
+                catch(IOException){}
+                return evidence;
+            }).GetAwaiter().GetResult();
+        Require(verified.Identical&&verified.Sha256==ha.Hex&&verified.ComparedBytesPerSource==bytes.Length,
+            "product byte equality and SHA independent oracle");
+        var rejected=Lumine.Image.Similarity.SimilarityByteVerifier.CompareAndObserveAsync(
+            Source(sa),Source(sc),FixtureBudget,(value,_)=>Task.FromResult(value)).GetAwaiter().GetResult();
+        Require(!rejected.Identical&&rejected.Sha256 is null&&rejected.ComparedBytesPerSource==bytes.Length,
+            "product last-byte mismatch");
+        try
+        {
+            _=Lumine.Image.Similarity.SimilarityByteVerifier.CompareAndObserveAsync(
+                Source(sa),Source(sc),sa.Size+sc.Size-1,(value,_)=>Task.FromResult(value)).GetAwaiter().GetResult();
+            throw new InvalidOperationException("product combined budget ignored");
+        }
+        catch(ArgumentOutOfRangeException){}
+        bool observed=false;
+        try
+        {
+            _=Lumine.Image.Similarity.SimilarityByteVerifier.CompareAndObserveAsync(
+                Source(sa),Source(sb),FixtureBudget,(value,_)=>{observed=true;return Task.FromResult(value);})
+                .GetAwaiter().GetResult();
+            throw new InvalidOperationException("product stale source accepted");
+        }
+        catch(IOException){Require(!observed,"product stale result not observed");}
+        Console.WriteLine("[similarity-843-product-exact-bytes] PASS actual product verifier, dual guard, SHA, mismatch, budget and stale rejection");
         Console.WriteLine("[similarity-843-exact-bytes] PASS streaming SHA, dual guard byte verification, combined budgets, cancellation/retry, stale rejection and original preservation");
     }
 }

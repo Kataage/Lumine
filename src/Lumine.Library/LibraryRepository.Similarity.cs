@@ -120,7 +120,14 @@ public sealed partial class LibraryRepository
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(assetId);
         token.ThrowIfCancellationRequested();
         await using var c=await _database.OpenConnectionAsync(token).ConfigureAwait(false);
+        return await ReadSimilaritySourceAsync(c,null,libraryId,assetId,token).ConfigureAwait(false);
+    }
+
+    private static async Task<SimilaritySourceStamp?> ReadSimilaritySourceAsync(SqliteConnection c,
+        SqliteTransaction? tx,long libraryId,long assetId,CancellationToken token)
+    {
         await using var cmd=c.CreateCommand();
+        cmd.Transaction=tx;
         cmd.CommandText="""
             SELECT (SELECT identity FROM saved_search_catalog_identity WHERE singleton=1),
                 a.source_revision,a.file_size,a.modified_at_utc_ticks,t.source_identity,a.relative_path,l.root_path
@@ -137,6 +144,30 @@ public sealed partial class LibraryRepository
         return new(ValidateSavedSearchCatalogIdentity(rd.GetValue(0)),libraryId,assetId,rd.GetInt64(1),
             rd.GetInt64(2),rd.GetInt64(3),identity,rd.GetString(5),rd.GetString(6));
     }
+    // A single short catalog read snapshot for the two sources, including
+    // catalog identity, root, paths, revisions, stats and technical identity.
+    // Called while both source handles remain read-guarded. Historical
+    // evidence only; subsequent user actions require their own fresh guard.
+    public async Task<bool> AreSimilarityPairSourcesCurrentAsync(SimilaritySourceStamp left,
+        SimilaritySourceStamp right,CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(left);
+        ArgumentNullException.ThrowIfNull(right);
+        token.ThrowIfCancellationRequested();
+        if(left.AssetId==right.AssetId||left.LibraryId!=right.LibraryId||
+            !string.Equals(left.CatalogIdentity,right.CatalogIdentity,StringComparison.Ordinal)||
+            !IsCanonicalFastSimilarityIdentity(left.Identity)||!IsCanonicalFastSimilarityIdentity(right.Identity))
+            return false;
+        await using var c=await _database.OpenConnectionAsync(token).ConfigureAwait(false);
+        using var tx=c.BeginTransaction(deferred:true);
+        var a=await ReadSimilaritySourceAsync(c,tx,left.LibraryId,left.AssetId,token).ConfigureAwait(false);
+        var b=await ReadSimilaritySourceAsync(c,tx,right.LibraryId,right.AssetId,token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        bool current=a==left&&b==right;
+        tx.Commit();
+        return current;
+    }
+
     private static bool IsCanonicalFastSimilarityIdentity(string? identity) =>
         identity is not null && FileSourceIdentityProbe.IsValid(identity) &&
         FileSourceIdentityProbe.GetKind(identity)!=FileSourceIdentityKind.Sha256 &&

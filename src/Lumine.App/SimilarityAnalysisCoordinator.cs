@@ -12,6 +12,14 @@ internal enum SimilarityAnalysisStatus
 
 internal sealed record SimilarityAnalysisResult(SimilarityAnalysisStatus Status, string Reason);
 
+internal enum SimilarityExactPairStatus
+{
+    Identical, Different, BudgetExceeded, Busy, SourceUnavailable, CatalogChanged
+}
+
+internal sealed record SimilarityExactPairResult(SimilarityExactPairStatus Status,
+    SimilarityByteEvidence? Evidence=null);
+
 // Explicit single-asset operation only. No constructor I/O, automatic scan,
 // background worker, global feature cache, user-data writes or UI command yet.
 // One process-wide extraction lease across owners; busy calls never queue.
@@ -100,6 +108,62 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                 return stored?new(SimilarityAnalysisStatus.Stored,result.Reason):
                     new(SimilarityAnalysisStatus.PublishConflict,"catalog-source-changed");
             },token).ConfigureAwait(false);
+    }
+
+    // Explicit pair from a displayed catalog snapshot. No automatic file
+    // action, exact-duplicate discovery across the library, or persisted hash.
+    // Shared process-wide lease with analysis; no unbounded queued work.
+    internal async Task<SimilarityExactPairResult> VerifyExactPairAsync(
+        string catalogIdentity,long libraryId,long leftId,long leftRevision,
+        long rightId,long rightRevision,CancellationToken token=default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(catalogIdentity);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(leftId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(rightId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(leftRevision);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(rightRevision);
+        if(leftId==rightId)throw new ArgumentException("Select distinct catalog assets.",nameof(rightId));
+        token.ThrowIfCancellationRequested();
+        if(!await Owner.WaitAsync(0,token).ConfigureAwait(false))
+            return new(SimilarityExactPairStatus.Busy);
+        try
+        {
+            return await Task.Run(async ()=>
+            {
+                var a=await repository.GetSimilaritySourceStampAsync(libraryId,leftId,token).ConfigureAwait(false);
+                var b=await repository.GetSimilaritySourceStampAsync(libraryId,rightId,token).ConfigureAwait(false);
+                if(a is null||b is null)return new SimilarityExactPairResult(SimilarityExactPairStatus.SourceUnavailable);
+                if(a.CatalogIdentity!=catalogIdentity||b.CatalogIdentity!=catalogIdentity||
+                    a.Revision!=leftRevision||b.Revision!=rightRevision)
+                    return new(SimilarityExactPairStatus.CatalogChanged);
+                if(!TryResolve(a,out string left)||!TryResolve(b,out string right))
+                    return new(SimilarityExactPairStatus.SourceUnavailable);
+                long budget=SimilarityByteVerifier.MaxCombinedBytes;
+                if(a.Size>budget||b.Size>budget-a.Size)
+                    return new(SimilarityExactPairStatus.BudgetExceeded);
+                try
+                {
+                    return await SimilarityByteVerifier.CompareAndObserveAsync(
+                        new FullResolutionSource(left,a.Size,a.ModifiedUtcTicks,a.Identity),
+                        new FullResolutionSource(right,b.Size,b.ModifiedUtcTicks,b.Identity),budget,
+                        async (evidence,ct)=>
+                        {
+                            if(!TryResolve(a,out string currentLeft)||!TryResolve(b,out string currentRight)||
+                                !string.Equals(left,currentLeft,StringComparison.Ordinal)||
+                                !string.Equals(right,currentRight,StringComparison.Ordinal))
+                                return new SimilarityExactPairResult(SimilarityExactPairStatus.SourceUnavailable);
+                            if(!await repository.AreSimilarityPairSourcesCurrentAsync(a,b,ct).ConfigureAwait(false))
+                                return new(SimilarityExactPairStatus.CatalogChanged);
+                            return new(evidence.Identical?SimilarityExactPairStatus.Identical:
+                                SimilarityExactPairStatus.Different,evidence);
+                        },token).ConfigureAwait(false);
+                }
+                catch(IOException){return new(SimilarityExactPairStatus.SourceUnavailable);}
+                catch(UnauthorizedAccessException){return new(SimilarityExactPairStatus.SourceUnavailable);}
+            },token).ConfigureAwait(false);
+        }
+        finally{Owner.Release();}
     }
 
     // Same conservative local-fixed-drive/reparse policy as existing

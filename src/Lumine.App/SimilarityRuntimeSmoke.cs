@@ -83,11 +83,31 @@ internal static class SimilarityRuntimeSmoke
             Require(discovered?.SourceIdentity is not null&&discovered.Width==64&&discovered.Height==64&&
                 discovered.RawWidth==64&&discovered.RawHeight==64&&discovered.Format=="png",
                 "actual unprobed source received durable technical metadata");
+            // Exact pair is separate from zero perceptual-hash distance.
+            // Requires the displayed catalog identity and both revisions.
+            service=new SimilarityAnalysisCoordinator(repo);
+            var pairResult=await service.VerifyExactPairAsync(snapshot.CatalogIdentity,lib.Id,
+                a.Id,a.SourceRevision,b.Id,b.SourceRevision,token).ConfigureAwait(false);
+            Require(pairResult.Status==SimilarityExactPairStatus.Identical&&pairResult.Evidence is {Identical:true} exact&&
+                exact.Sha256==Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(png)),
+                "actual byte confirmation and independent SHA");
+            Require((await service.VerifyExactPairAsync(new string('F',32),lib.Id,
+                a.Id,a.SourceRevision,b.Id,b.SourceRevision,token).ConfigureAwait(false)).Status==
+                SimilarityExactPairStatus.CatalogChanged,"foreign catalog evidence rejected");
+            Require((await service.VerifyExactPairAsync(snapshot.CatalogIdentity,lib.Id,
+                a.Id,a.SourceRevision,outside.Id,outside.SourceRevision,token).ConfigureAwait(false)).Status==
+                SimilarityExactPairStatus.SourceUnavailable,"foreign asset evidence rejected");
+            Require((await service.VerifyExactPairAsync(snapshot.CatalogIdentity,lib.Id,
+                a.Id,a.SourceRevision,b.Id,b.SourceRevision+1,token).ConfigureAwait(false)).Status==
+                SimilarityExactPairStatus.CatalogChanged,"wrong displayed revision rejected");
             string changed=Path.Combine(images,b.RelativePath);
             Require((await File.ReadAllBytesAsync(changed,token).ConfigureAwait(false)).SequenceEqual(png),"copy unchanged");
             // Actual source mutation before catalog sync must not publish
             // under the old stamp. I/O failure remains distinct from invalid.
             await File.AppendAllTextAsync(changed,"changed",token).ConfigureAwait(false);
+            Require((await service.VerifyExactPairAsync(snapshot.CatalogIdentity,lib.Id,
+                a.Id,a.SourceRevision,b.Id,b.SourceRevision,token).ConfigureAwait(false)).Status==
+                SimilarityExactPairStatus.SourceUnavailable,"unsynced source change is unknown, not different");
             try
             {
                 _=await new SimilarityAnalysisCoordinator(repo).AnalyzeAsync(lib.Id,b.Id,token).ConfigureAwait(false);
@@ -103,6 +123,27 @@ internal static class SimilarityRuntimeSmoke
                 "catalog update invalidates signature on next snapshot");
             Require((await File.ReadAllBytesAsync(Path.Combine(images,a.RelativePath),token).ConfigureAwait(false)).SequenceEqual(png),
                 "original bytes unchanged");
+            // A fresh revision with different bytes can be checked without
+            // claiming visual similarity. This source is intentionally not
+            // decoded; the byte test covers a raw encoded-file comparison.
+            var changedAsset=await repo.GetAssetAsync(lib.Id,b.RelativePath,token).ConfigureAwait(false)
+                ??throw new InvalidOperationException("updated fixture missing");
+            using(var guard=new FileStream(changed,FileMode.Open,FileAccess.Read,FileShare.Read))
+            {
+                var identity=FileSourceIdentityProbe.ReadFast(guard,token)??throw new InvalidOperationException("missing fast identity");
+                Require(await repo.UpdateTechnicalMetadataAsync(lib.Id,changedAsset.Id,changedAsset.SourceRevision,
+                    changedAsset.FileSize,changedAsset.ModifiedAtUtc.UtcDateTime.Ticks,
+                    new AssetTechnicalMetadata(64,64,64,64,false,"png",identity.Value),token).ConfigureAwait(false),
+                    "explicit byte comparison fixture stamp");
+            }
+            Require((await service.VerifyExactPairAsync(snapshot.CatalogIdentity,lib.Id,
+                a.Id,a.SourceRevision,b.Id,b.SourceRevision,token).ConfigureAwait(false)).Status==
+                SimilarityExactPairStatus.CatalogChanged,"old displayed revision rejected after sync");
+            var different=await service.VerifyExactPairAsync(snapshot.CatalogIdentity,lib.Id,
+                a.Id,a.SourceRevision,changedAsset.Id,changedAsset.SourceRevision,token).ConfigureAwait(false);
+            Require(different.Status==SimilarityExactPairStatus.Different&&different.Evidence is {Identical:false,Sha256:null},
+                "fresh different encoded source");
+            log.Write("product-smoke","[similarity-843-exact-pair-aot] PASS actual byte equality, scope/catalog/revision guards, unsynced change unknown, fresh mismatch");
             log.Write("product-smoke","[similarity-843-product-aot] PASS actual App/Image/Library/Core extraction including unprobed source, persisted reopen, scope, revision and source preservation");
         }
         finally
