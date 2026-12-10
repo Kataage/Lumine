@@ -166,14 +166,18 @@ public sealed partial class LibraryRepository
     private const string SimilarityEligibleJoin="""
         FROM assets a
         JOIN libraries l ON l.id=a.library_id AND l.is_enabled=1
-        JOIN asset_technical_metadata t ON t.asset_id=a.id AND t.source_revision=a.source_revision
+        JOIN asset_technical_metadata t ON t.asset_id=a.id
         JOIN asset_similarity_signature s ON s.asset_id=a.id
+        """;
+
+    private const string SimilarityCurrentRowsWhere="""
+        WHERE a.library_id=$library
+            AND t.source_revision=a.source_revision
             AND s.source_revision=a.source_revision
             AND s.source_size=a.file_size
             AND s.source_modified_utc_ticks=a.modified_at_utc_ticks
             AND s.source_identity=t.source_identity
             AND s.descriptor_version=$version
-        WHERE a.library_id=$library
         """;
 
     public async Task<SimilaritySourceStamp?> GetSimilaritySourceStampAsync(long libraryId,long assetId,
@@ -384,7 +388,7 @@ public sealed partial class LibraryRepository
                        count(CASE WHEN s.status=1 THEN 1 END),
                        count(CASE WHEN s.status=2 THEN 1 END),
                        count(CASE WHEN s.status=3 THEN 1 END)
-                """+" "+SimilarityEligibleJoin;
+                """+" "+SimilarityEligibleJoin+" "+SimilarityCurrentRowsWhere;
             counts.Parameters.AddWithValue("$library",libraryId);
             counts.Parameters.AddWithValue("$version",SimilarityDescriptorContract.Version);
             await using var rd=await counts.ExecuteReaderAsync(token).ConfigureAwait(false);
@@ -398,8 +402,15 @@ public sealed partial class LibraryRepository
         await using(var cmd=c.CreateCommand())
         {
             cmd.Transaction=tx;
-            cmd.CommandText="SELECT a.id,a.source_revision,s.fingerprint "+SimilarityEligibleJoin+
-                " AND s.status=1 AND a.id>$after ORDER BY a.id LIMIT $limit";
+            // This reader runs after scope and counts were checked in the
+            // same transaction. Force assets to drive the keyset scan;
+            // the planner otherwise can sort the whole library on every page.
+            cmd.CommandText="""
+                SELECT a.id,a.source_revision,s.fingerprint
+                FROM assets a NOT INDEXED
+                CROSS JOIN asset_technical_metadata t ON t.asset_id=a.id
+                CROSS JOIN asset_similarity_signature s ON s.asset_id=a.id
+                """+" "+SimilarityCurrentRowsWhere+" AND s.status=1 AND a.id>$after ORDER BY a.id LIMIT $limit";
             cmd.Parameters.AddWithValue("$library",libraryId);
             cmd.Parameters.AddWithValue("$version",SimilarityDescriptorContract.Version);
             cmd.Parameters.AddWithValue("$after",0L);
