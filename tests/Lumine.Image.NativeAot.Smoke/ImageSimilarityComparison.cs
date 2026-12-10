@@ -251,7 +251,7 @@ internal static class ImageSimilarityComparison
             var flip=Make(Name("flip"),Side,Side,(x,y)=>Pixel(source,Side-1-x,y));
             Add("flip",a,await Extract(flip.Path));
             string jpeg=Name("reencode",".jpg");
-            using(var image=NetVips.Image.NewFromFile(source.Path))image.Jpegsave(jpeg,Q:55);
+            using(var image=NetVips.Image.NewFromFile(source.Path))image.Jpegsave(jpeg,q:55);
             Add("jpeg55",a,await Extract(jpeg));
         }
         for(int i=0;i<originals.Count;i++)for(int j=0;j<i;j++)Add("same_composition_other_scene",originals[i],originals[j]);
