@@ -87,7 +87,15 @@ internal static class SimilarityPersistenceSmoke
             ??throw new InvalidOperationException("missing incomplete stamp");
         Require(incomplete.Identity is null&&await repo.GetSimilaritySourceStampAsync(library.Id,unknown.Id) is null,
             "incomplete stamp is not publication evidence");
+        Require(!await repo.AreSimilarityPairSourcesCurrentAsync(a,incomplete),
+            "strict visual pair rejects missing identity");
+        Require(await repo.AreExactPairCatalogStampsCurrentAsync(a,incomplete),
+            "read-only encoded pair accepts original incomplete stamp");
+        Require(!await repo.AreExactPairCatalogStampsCurrentAsync(a,incomplete with{RootPath=otherImages}),
+            "incomplete pair root mismatch");
         var established=incomplete with{Identity=identity};
+        Require(!await repo.AreExactPairCatalogStampsCurrentAsync(a,established),
+            "transient observed identity cannot masquerade as persisted identity");
         var technical=new AssetTechnicalMetadata(128,128,128,128,false,"png",identity);
         Require(!await repo.StoreSimilaritySignatureAsync(established with{RootPath=otherImages},
             SimilaritySignatureStatus.Ready,zero,discoveredTechnical:technical),"discovery root mismatch");
@@ -120,6 +128,9 @@ internal static class SimilarityPersistenceSmoke
             (await repo.LoadSimilaritySnapshotAsync(library.Id)).Ready==fresh.Ready+1,"both records visible after commit");
         Require(!await repo.StoreSimilaritySignatureAsync(established,SimilaritySignatureStatus.Ready,zero,
             discoveredTechnical:technical),"concurrent/already established identity not replaced");
+        Require(!await repo.AreExactPairCatalogStampsCurrentAsync(a,incomplete)&&
+            await repo.AreExactPairCatalogStampsCurrentAsync(a,established),
+            "concurrent technical publication invalidates incomplete observation");
         Console.WriteLine("[similarity-843-discovery] PASS incomplete scope, root guard, atomic rollback/retry and no overwrite");
 
         // Exact-size enumeration is independent of decoded signatures.

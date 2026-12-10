@@ -223,12 +223,27 @@ public sealed partial class LibraryRepository
     public async Task<bool> AreSimilarityPairSourcesCurrentAsync(SimilaritySourceStamp left,
         SimilaritySourceStamp right,CancellationToken token=default)
     {
+        return await CheckSimilarityPairCatalogAsync(left,right,false,token).ConfigureAwait(false);
+    }
+
+    // Only for read-only observation of explicitly selected encoded files.
+    // An incomplete stamp must still be incomplete in the final snapshot.
+    // Caller independently verifies fresh identities under held guards.
+    // This does not authorize signature publication or a user-data mutation.
+    public Task<bool> AreExactPairCatalogStampsCurrentAsync(SimilaritySourceStamp left,
+        SimilaritySourceStamp right,CancellationToken token=default)
+        =>CheckSimilarityPairCatalogAsync(left,right,true,token);
+
+    private async Task<bool> CheckSimilarityPairCatalogAsync(SimilaritySourceStamp left,
+        SimilaritySourceStamp right,bool allowMissingIdentity,CancellationToken token)
+    {
         ArgumentNullException.ThrowIfNull(left);
         ArgumentNullException.ThrowIfNull(right);
         token.ThrowIfCancellationRequested();
         if(left.AssetId==right.AssetId||left.LibraryId!=right.LibraryId||
             !string.Equals(left.CatalogIdentity,right.CatalogIdentity,StringComparison.Ordinal)||
-            !IsCanonicalFastSimilarityIdentity(left.Identity)||!IsCanonicalFastSimilarityIdentity(right.Identity))
+            !(allowMissingIdentity&&left.Identity is null||IsCanonicalFastSimilarityIdentity(left.Identity))||
+            !(allowMissingIdentity&&right.Identity is null||IsCanonicalFastSimilarityIdentity(right.Identity)))
             return false;
         await using var c=await _database.OpenConnectionAsync(token).ConfigureAwait(false);
         using var tx=c.BeginTransaction(deferred:true);

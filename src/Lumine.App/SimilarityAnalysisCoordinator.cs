@@ -152,8 +152,8 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
         {
             return await Task.Run(async ()=>
             {
-                var a=await repository.GetSimilaritySourceStampAsync(libraryId,leftId,token).ConfigureAwait(false);
-                var b=await repository.GetSimilaritySourceStampAsync(libraryId,rightId,token).ConfigureAwait(false);
+                var a=await repository.GetSimilaritySourceForAnalysisAsync(libraryId,leftId,token).ConfigureAwait(false);
+                var b=await repository.GetSimilaritySourceForAnalysisAsync(libraryId,rightId,token).ConfigureAwait(false);
                 if(a is null||b is null)return new SimilarityExactPairResult(SimilarityExactPairStatus.SourceUnavailable);
                 if(a.CatalogIdentity!=catalogIdentity||b.CatalogIdentity!=catalogIdentity||
                     a.Revision!=leftRevision||b.Revision!=rightRevision)
@@ -165,16 +165,27 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                     return new(SimilarityExactPairStatus.BudgetExceeded);
                 try
                 {
+                    // Keep the original catalog stamps separate from freshly
+                    // observed identities. No decode, metadata write, or cache.
+                    using var leftGuard=a.Identity is null?OpenExactDiscoveryGuard(left):null;
+                    using var rightGuard=b.Identity is null?OpenExactDiscoveryGuard(right):null;
+                    var actualA=BindExactIdentity(a,left,leftGuard,token);
+                    var actualB=BindExactIdentity(b,right,rightGuard,token);
+                    if(actualA is null||actualB is null)
+                        return new(SimilarityExactPairStatus.SourceUnavailable);
                     return await SimilarityByteVerifier.CompareAndObserveAsync(
-                        new FullResolutionSource(left,a.Size,a.ModifiedUtcTicks,a.Identity),
-                        new FullResolutionSource(right,b.Size,b.ModifiedUtcTicks,b.Identity),budget,
+                        new FullResolutionSource(left,actualA.Size,actualA.ModifiedUtcTicks,actualA.Identity),
+                        new FullResolutionSource(right,actualB.Size,actualB.ModifiedUtcTicks,actualB.Identity),budget,
                         async (evidence,ct)=>
                         {
                             if(!TryResolve(a,out string currentLeft)||!TryResolve(b,out string currentRight)||
                                 !string.Equals(left,currentLeft,StringComparison.Ordinal)||
                                 !string.Equals(right,currentRight,StringComparison.Ordinal))
                                 return new SimilarityExactPairResult(SimilarityExactPairStatus.SourceUnavailable);
-                            if(!await repository.AreSimilarityPairSourcesCurrentAsync(a,b,ct).ConfigureAwait(false))
+                            if(leftGuard is not null&&!MatchesGuard(leftGuard,left,actualA,ct)||
+                                rightGuard is not null&&!MatchesGuard(rightGuard,right,actualB,ct))
+                                return new(SimilarityExactPairStatus.SourceUnavailable);
+                            if(!await repository.AreExactPairCatalogStampsCurrentAsync(a,b,ct).ConfigureAwait(false))
                                 return new(SimilarityExactPairStatus.CatalogChanged);
                             return new(evidence.Identical?SimilarityExactPairStatus.Identical:
                                 SimilarityExactPairStatus.Different,evidence);
@@ -185,6 +196,24 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
             },token).ConfigureAwait(false);
         }
         finally{Owner.Release();}
+    }
+
+    private static FileStream OpenExactDiscoveryGuard(string path)=>
+        new(path,FileMode.Open,FileAccess.Read,FileShare.Read,64*1024,FileOptions.SequentialScan);
+
+    private static SimilaritySourceStamp? BindExactIdentity(SimilaritySourceStamp stamp,string path,
+        FileStream? guard,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(stamp.Identity is not null)return stamp;
+        if(guard is null)return null;
+        var stat=new FileInfo(path);
+        if(!stat.Exists||stat.Length!=stamp.Size||guard.Length!=stamp.Size||
+            stat.LastWriteTimeUtc.Ticks!=stamp.ModifiedUtcTicks)return null;
+        var identity=FileSourceIdentityProbe.ReadFast(guard,token);
+        if(identity is null||!identity.IsFastIdentity)return null;
+        var bound=stamp with{Identity=identity.Value};
+        return MatchesGuard(guard,path,bound,token)?bound:null;
     }
 
     // On-demand diagnostic comparison only. Nested extraction callbacks

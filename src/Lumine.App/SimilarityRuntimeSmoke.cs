@@ -54,6 +54,54 @@ internal static class SimilarityRuntimeSmoke
             Require(initial.TotalAssets==3&&initial.Ready==0&&initial.Unknown==3,"no implicit extraction");
             Require(await repo.GetSimilaritySourceStampAsync(lib.Id,pending.Id,token).ConfigureAwait(false) is null,
                 "no implicit technical metadata");
+            // Exact encoded comparison does not require successful image
+            // decoding or pre-existing technical data. It must not publish
+            // the transiently observed identity into either catalog record.
+            var beforeExact=await repo.GetSimilaritySourceForAnalysisAsync(lib.Id,pending.Id,token).ConfigureAwait(false)
+                ??throw new InvalidOperationException("missing unprobed stamp");
+            var exactUnprobed=await service.VerifyExactPairAsync(initial.CatalogIdentity,lib.Id,
+                a.Id,a.SourceRevision,pending.Id,pending.SourceRevision,token).ConfigureAwait(false);
+            Require(exactUnprobed.Status==SimilarityExactPairStatus.Identical&&exactUnprobed.Evidence is {Identical:true},
+                "unprobed source direct byte equality");
+            Require(await repo.GetSimilaritySourceForAnalysisAsync(lib.Id,pending.Id,token).ConfigureAwait(false)==beforeExact&&
+                (await repo.LoadSimilaritySnapshotAsync(lib.Id,token).ConfigureAwait(false)).Ready==0,
+                "exact comparison publishes neither technical identity nor signature");
+            // Separate isolated library with two intentionally undecodable
+            // sources; exercise both missing identities without affecting
+            // the existing three-image visual fixture.
+            string rawRoot=Path.Combine(root,"raw");Directory.CreateDirectory(rawRoot);
+            var rawLib=await repo.RegisterLibraryAsync("Raw byte comparison",rawRoot,token).ConfigureAwait(false);
+            async Task<AssetInfo> Raw(string name,byte[] data)
+            {
+                string path=Path.Combine(rawRoot,name);
+                await File.WriteAllBytesAsync(path,data,token).ConfigureAwait(false);
+                var f=new FileInfo(path);
+                await repo.UpsertAssetsAsync(rawLib.Id,[new AssetUpsert(name,f.Length,new DateTimeOffset(f.LastWriteTimeUtc))],token)
+                    .ConfigureAwait(false);
+                return await repo.GetAssetAsync(rawLib.Id,name,token).ConfigureAwait(false)
+                    ??throw new InvalidOperationException("raw fixture missing");
+            }
+            byte[] rawBytes=[1,2,3,4,5];
+            var rawA=await Raw("a.png",rawBytes);var rawB=await Raw("b.png",rawBytes);
+            var rawC=await Raw("c.png",[1,2,3,4,6]);
+            var rawMatch=await service.VerifyExactPairAsync(initial.CatalogIdentity,rawLib.Id,
+                rawA.Id,rawA.SourceRevision,rawB.Id,rawB.SourceRevision,token).ConfigureAwait(false);
+            Require(rawMatch.Status==SimilarityExactPairStatus.Identical&&rawMatch.Evidence is {Identical:true,ComparedBytesPerSource:5},
+                "two undecodable unprobed files equal as bytes");
+            var rawMismatch=await service.VerifyExactPairAsync(initial.CatalogIdentity,rawLib.Id,
+                rawA.Id,rawA.SourceRevision,rawC.Id,rawC.SourceRevision,token).ConfigureAwait(false);
+            Require(rawMismatch.Status==SimilarityExactPairStatus.Different&&rawMismatch.Evidence is {Identical:false},
+                "two unprobed equal-length files differ");
+            await File.AppendAllTextAsync(Path.Combine(rawRoot,rawB.RelativePath),"changed",token).ConfigureAwait(false);
+            Require((await service.VerifyExactPairAsync(initial.CatalogIdentity,rawLib.Id,
+                rawA.Id,rawA.SourceRevision,rawB.Id,rawB.SourceRevision,token).ConfigureAwait(false)).Status==
+                SimilarityExactPairStatus.SourceUnavailable,"unprobed unsynced stat change rejected");
+            Require(await repo.GetSimilaritySourceStampAsync(rawLib.Id,rawA.Id,token).ConfigureAwait(false) is null&&
+                await repo.GetSimilaritySourceStampAsync(rawLib.Id,rawB.Id,token).ConfigureAwait(false) is null&&
+                await repo.GetSimilaritySourceStampAsync(rawLib.Id,rawC.Id,token).ConfigureAwait(false) is null&&
+                (await repo.LoadSimilaritySnapshotAsync(rawLib.Id,token).ConfigureAwait(false)).Unknown==3,
+                "raw comparison leaves catalog untouched");
+            log.Write("product-smoke","[similarity-843-unprobed-exact] PASS no decode/no writes, same bytes, same-size mismatch, stale stat");
             using(var stopped=new CancellationTokenSource())
             {
                 stopped.Cancel();
