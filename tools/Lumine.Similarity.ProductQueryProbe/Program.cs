@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
@@ -6,6 +7,8 @@ using Lumine.Library;
 using Microsoft.Data.Sqlite;
 
 CultureInfo.CurrentCulture=CultureInfo.InvariantCulture;
+string runtimeMode=System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported?"jit":"nativeaot";
+Console.WriteLine($"[similarity-843-scale] mode={runtimeMode} os={(OperatingSystem.IsWindows()?"windows":OperatingSystem.IsLinux()?"linux":"other")} arch={System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}");
 var cases=new List<(string Label,int Scope,int Catalog,int Layout)>();
 if(args is ["--sparse"])
 {
@@ -46,6 +49,7 @@ foreach(var (label,n,allRows,layout) in cases)
             x^=x>>31;
             return i%4==0?x&65535:x;
         }
+        ulong Key63(long i)=>Key(i)&0x7fffffffffffffffUL;
         long ScopeAssetId(int logicalId)=>layout switch
         {
             0=>logicalId,
@@ -95,7 +99,8 @@ foreach(var (label,n,allRows,layout) in cases)
                 };
                 al.Value=logicalId!=0?library.Id:other.Id;
                 an.Value=i.ToString(CultureInfo.InvariantCulture)+".png";
-                System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(blob,logicalId!=0?Key(logicalId):0);
+                BinaryPrimitives.WriteUInt64LittleEndian(blob,logicalId!=0?Key(logicalId):0);
+                BinaryPrimitives.WriteUInt64LittleEndian(blob.AsSpan(8),logicalId!=0?Key63(logicalId):0);
                 sk.Value=blob;
                 asset.ExecuteNonQuery();tech.ExecuteNonQuery();sig.ExecuteNonQuery();
             }
@@ -105,6 +110,22 @@ foreach(var (label,n,allRows,layout) in cases)
         Console.WriteLine($"seed layout={label} scoped={n} catalog={allRows} ms={seed.Elapsed.TotalMilliseconds:F1}");
         var oracle=Enumerable.Range(2,n-1).Select(i=>(Id:ScopeAssetId(i),D:BitOperations.PopCount(Key(i))))
             .Where(x=>x.D<=3).OrderBy(x=>x.D).ThenBy(x=>x.Id).ToArray();
+        const int geometryRadius=3;
+        var geometryKeys=new ulong[]{0,1,3,7,15,31,63,127,255,511,1023,2047,4095,8191,16383,32767,65535};
+        var variants=geometryKeys.Select(k=>new SimilarityFingerprint(0,k,0,0,0,0)).ToArray();
+        var geometryOracle=new List<(long AssetId,int Distance,int Hypothesis)>();
+        for(int i=2;i<=n;i++)
+        {
+            int best=64,hypothesis=-1;
+            for(int j=0;j<geometryKeys.Length;j++)
+            {
+                int d=BitOperations.PopCount(Key63(i)^geometryKeys[j]);
+                if(d<best){best=d;hypothesis=j;}
+            }
+            if(best<=geometryRadius)geometryOracle.Add((ScopeAssetId(i),best,hypothesis));
+        }
+        var topGeometry=geometryOracle.OrderBy(x=>x.Distance).ThenBy(x=>x.Hypothesis)
+            .ThenBy(x=>x.AssetId).Take(64).ToArray();
         for(int iteration=0;iteration<2;iteration++)
         {
             var t=Stopwatch.StartNew();
@@ -115,11 +136,18 @@ foreach(var (label,n,allRows,layout) in cases)
             double search=t.Elapsed.TotalMilliseconds;
             if(result.MatchCount!=oracle.Length||!result.Candidates.Select(x=>x.AssetId).SequenceEqual(oracle.Take(64).Select(x=>x.Id)))
                 throw new InvalidDataException("Result count or top 64 differs from the oracle.");
+            t.Restart();
+            var geo=snapshot.SearchGeometry(ScopeAssetId(1),1,variants,new(geometryRadius,null,64));
+            double geometry=t.Elapsed.TotalMilliseconds;
+            if(geo.MatchCount!=geometryOracle.Count||!geo.Candidates.Select(x=>(x.AssetId,x.P63Distance,x.HypothesisId))
+                    .SequenceEqual(topGeometry))
+                throw new InvalidDataException("Geometry count, distance, hypothesis or top 64 differs from the oracle.");
             t.Restart();var evidence=snapshot.GetEvidence();double hash=t.Elapsed.TotalMilliseconds;
             if(evidence.Ready!=n||evidence.ReadyRowsSha256.Length!=64)throw new InvalidDataException("Evidence has the wrong coverage or digest length.");
             using var proc=Process.GetCurrentProcess();
-            Console.WriteLine($"layout={label} scoped={n} catalog={allRows} run={iteration+1} load_ms={load:F2} search_ms={search:F2} evidence_ms={hash:F2} hits={oracle.Length} db_plus_wal_mb={(new FileInfo(path).Length+(File.Exists(path+"-wal")?new FileInfo(path+"-wal").Length:0))/1048576.0:F1} rss_mb={proc.WorkingSet64/1048576.0:F1}");
+            Console.WriteLine($"layout={label} scoped={n} catalog={allRows} run={iteration+1} load_ms={load:F2} search_ms={search:F2} geometry_ms={geometry:F2} evidence_ms={hash:F2} hits={oracle.Length} geometry_hits={geometryOracle.Count} db_plus_wal_mb={(new FileInfo(path).Length+(File.Exists(path+"-wal")?new FileInfo(path+"-wal").Length:0))/1048576.0:F1} rss_mb={proc.WorkingSet64/1048576.0:F1}");
         }
     }
     finally{LibraryDatabase.ClearPools();Directory.Delete(root,true);}
 }
+Console.WriteLine("[similarity-843-scale] PASS scoped snapshot, near and geometry ranks against independent oracles");

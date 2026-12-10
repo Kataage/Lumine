@@ -139,3 +139,67 @@ result and score JSON; the artwork, catalog and logs containing machine data
 remain temporary. The calibration CI checks completeness and exact-byte
 correctness; near and geometry numbers at K=1, 5, and 10 are diagnostic.
 The holdout is **not** run here and the CI result does not qualify a release.
+
+### First valid hosted calibration: v2, Windows NativeAOT
+
+[Windows Core run 48609112160](https://github.com/Kataage/Lumine/actions/runs/48609112160/job/149376244472)
+published and executed the NativeAOT product, then measured just the
+calibration split at revision `7643c557b643758cd84502103f1c9c69bb52c98a`.
+[Verified JSON artifact](https://github.com/Kataage/Lumine/actions/runs/48609112160/artifacts/16435909548):
+archive SHA-256 `7759db1bf96a7a1f05f5ad9c2c57275fe6d8eb8aac949cd04e4a2551c4d9a01f`;
+product executable SHA-256 `430ed7fb8d1b1100ef4ff790dd1201bb4065138cb5f3c87b106c4cbad93e769e`,
+descriptor v1, policy bytes SHA-256
+`131f34555f6db6ce595b085acd79286a32e8076c75e64fbc065dce6cdd185273`.
+
+All 64 images were ready, all eight queries completed in both modes,
+and all 60 judged byte comparisons were determinate and correct (8
+byte copies and 52 nonidentical pairs). Ranking is a separate result:
+
+| Cutoff | Near known positives | Near unjudged returned | Geometry known derivatives | Geometry unjudged returned |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 8/32 | 0 | 0/24 | 0 |
+| 5 | 32/32 | 7 | 16/24 | 0 |
+| 10 | 32/32 | 46 | 24/24 | 19 |
+
+All eight geometry crops were ranked sixth or seventh; the 16 mirrors
+and rotations were in the top five. Exact and re-encoded pairs can
+legitimately rank ahead of crops in the geometry query, but the crop
+ranking is relevant to what a person actually sees without scrolling.
+Two labeled meaningful variants entered the near top 10; neither was
+called byte-identical. Unjudged results are **not** treated as
+negatives, and neither table nor the exact matrix establishes product
+precision. All eight calibration queries came from one public-art
+author. Keep the held-out images and their ranking results unseen
+during further tuning; the first policy is a fixed diagnostic
+baseline, not a release threshold or a reason to exclude real JPEGs.
+
+For a one-shot measurement of this frozen baseline only, retrieve the
+calibration ZIP and extract the [NativeAOT product package](https://github.com/Kataage/Lumine/actions/runs/48609112160/artifacts/16436986999)
+from the **same** Windows run. Package ZIP SHA-256:
+`66204edea3cc9bd94b7a04cda9bc1279d07413751fb03cb6c7970f68bef08f81`;
+the executable inside was verified against the calibration report. Use the
+pinned public originals described above:
+
+```powershell
+python tests/research/run_similarity_holdout_843.py `
+  --exe C:\pilot\build\Lumine.App.exe `
+  --calibration-zip C:\pilot\calibration.zip `
+  --raw C:\pilot\raw --work C:\pilot\new-work --evidence C:\pilot\new-evidence
+```
+
+The wrapper refuses a different artifact or executable, checks the prior
+calibration's coverage and exact-byte matrix, and writes reports in a separate
+new folder. It does not select radii, publish the fixture, or start an existing
+catalog. This does not reserve the current holdout for evaluating a later
+threshold *after* the held-out scores have been examined; keep this run for
+the independently frozen diagnostic baseline, and collect a fresh set if
+the ranking algorithm or threshold is later tuned on it.
+
+A separate hosted Windows diagnostic job can run the pinned baseline once,
+on the reviewed same-repository draft #844 transition. It takes read-only
+access to the two immutable GitHub artifacts, verifies both archive hashes
+before unpacking or running code, and fetches only the five pinned upstream
+art files. It uploads the same three JSON outputs as the local wrapper and
+runs neither on forks nor on develop, release, or unrelated PRs. It uses
+the **older calibrated binary** for this diagnostic; it does not certify
+whichever newer binary happens to be built by the normal Windows Core job.

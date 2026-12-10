@@ -78,3 +78,17 @@ The hybrid rerun's dense first reads at 4k/10k/100k/400k were 38 ms,
 69 ms, 392 ms and 1.60 s; the second 400k read was 2.00 s. The repeated
 read was not always faster. Every dense and mixed sample kept the
 expected scope, matching count and top-64 order.
+
+### Hosted Windows scale probe (one-shot, not a product UI test)
+
+For the exact reviewed diagnostic transition on draft #844, a separate
+Windows job publishes the probe as NativeAOT and asserts the executable
+reports that runtime. Its Windows results do not claim a Windows speedup
+without an unmodified Windows baseline. The program evaluates the real
+repository's snapshot, near and geometry APIs against separately computed
+counts and ordered top-64s. The geometry fixture uses 17 deterministic
+query-side hypotheses and verifies distance and winning hypothesis as well
+as asset ID; this tests ranking and load, not geometry extraction or
+real-illustration accuracy. Dense and mixed catalogs retain aggregate
+latency logs only. They do not exercise first-window paint, physical
+scrolling, density changes, or native image contention on a user's device.
