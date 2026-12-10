@@ -236,15 +236,15 @@ internal static class ExactByteComparison
             throw new InvalidOperationException("product combined budget ignored");
         }
         catch(ArgumentOutOfRangeException){}
-        bool observed=false;
+        bool productCallbackObserved=false;
         try
         {
             _=Lumine.Image.Similarity.SimilarityByteVerifier.CompareAndObserveAsync(
-                Source(sa),Source(sb),FixtureBudget,(value,_)=>{observed=true;return Task.FromResult(value);})
+                Source(sa),Source(sb),FixtureBudget,(value,_)=>{productCallbackObserved=true;return Task.FromResult(value);})
                 .GetAwaiter().GetResult();
             throw new InvalidOperationException("product stale source accepted");
         }
-        catch(IOException){Require(!observed,"product stale result not observed");}
+        catch(IOException){Require(!productCallbackObserved,"product stale result not productCallbackObserved");}
         Console.WriteLine("[similarity-843-product-exact-bytes] PASS actual product verifier, dual guard, SHA, mismatch, budget and stale rejection");
         Console.WriteLine("[similarity-843-exact-bytes] PASS streaming SHA, dual guard byte verification, combined budgets, cancellation/retry, stale rejection and original preservation");
     }
