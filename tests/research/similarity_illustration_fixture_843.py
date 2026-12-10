@@ -152,7 +152,8 @@ def build(raw, out):
         "pairs": [dict(query=a if a in WORKS else b, candidate=b if a in WORKS else a, label=label)
                   for (a, b), label in sorted(pairs.items())],
     }
-    (out / "oracle.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    # The SHA is a product input: never let Windows text-mode CRLF alter it.
+    (out / "oracle.json").write_bytes((json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     print(f"{len(images)} files, {len(pairs)} judged pairs; two publisher-disjoint splits")
 
 
