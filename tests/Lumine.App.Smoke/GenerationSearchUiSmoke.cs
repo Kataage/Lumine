@@ -509,6 +509,14 @@ internal static class GenerationSearchUiSmoke
             // The same mounted dialog must keep its footer usable at the
             // compact geometry already required for generation search.
             window.Width = 900; window.Height = 600;
+            // The owner SizeChanged handler refits the child. Settle that
+            // notification first; otherwise the prior capture was 620x576
+            // despite setting 500x400 before the deferred owner resize.
+            for (int pass = 0; pass < 3; pass++)
+            {
+                Dispatcher.UIThread.RunJobs();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            }
             tagDialog.Width = 500; tagDialog.Height = 400;
             void CheckTagFooter841()
             {
@@ -517,6 +525,9 @@ internal static class GenerationSearchUiSmoke
                     Dispatcher.UIThread.RunJobs();
                     AvaloniaHeadlessPlatform.ForceRenderTimerTick();
                 }
+                Require(Math.Abs(tagDialog.Bounds.Width-500) <= 1 &&
+                    Math.Abs(tagDialog.Bounds.Height-400) <= 1,
+                    $"assigned tag actual compact client={tagDialog.Bounds.Width}x{tagDialog.Bounds.Height}");
                 foreach (string label in new[] { "タグ検索を適用", "キャンセル", "タグ複合条件を解除" })
                 {
                     var action = FindButton(tagDialog, label);
@@ -619,6 +630,18 @@ internal static class GenerationSearchUiSmoke
             CheckTagFooter841();
             CaptureReuseCommands(tagDialog, capture, "tag-dictionary-candidates-narrow",
                 candidates, FindButton(tagDialog, "選択した正式タグを条件に使用"));
+            var renderedLabel841 = candidates.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(t =>
+                t.Text?.StartsWith("white_shirt /", StringComparison.Ordinal) == true)
+                ?? throw new InvalidOperationException("Dictionary candidate label not realized.");
+            var candidateViewport841 = renderedLabel841.GetVisualAncestors().OfType<ScrollContentPresenter>().First();
+            var labelPos841 = renderedLabel841.TranslatePoint(new Point(0,0),candidateViewport841);
+            Require(renderedLabel841.TextWrapping == Avalonia.Media.TextWrapping.Wrap &&
+                renderedLabel841.Bounds.Height > 30 &&
+                labelPos841 is { } lp && lp.X >= -1 &&
+                lp.X + renderedLabel841.Bounds.Width <= candidateViewport841.Bounds.Width + 1 &&
+                renderedLabel841.Text!.Contains("申告別名: shirt",StringComparison.Ordinal) &&
+                renderedLabel841.Text.Contains("一致:",StringComparison.Ordinal),
+                "rendered candidate full label wraps within list viewport");
             Named<TextBox>(tagDialog, "辞書検索語").Text = "not_saved";
             Require(candidates.Items.Count == 0 &&
                 !FindButton(tagDialog, "選択した正式タグを条件に使用").IsEnabled &&

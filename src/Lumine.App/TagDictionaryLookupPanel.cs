@@ -1,5 +1,8 @@
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Lumine.Core.Tags;
@@ -58,7 +61,24 @@ internal sealed class TagDictionaryLookupPanel : StackPanel
         AutomationProperties.SetName(_status, "辞書検索状態");
         _provenance = Text("");
         AutomationProperties.SetName(_provenance, "辞書出典");
-        _results = new ListBox { MaxHeight = 200, MinHeight = 48 };
+        // A default string ListBox presenter measures an unwrapped label:
+        // in the actual narrow CI image the matching term was clipped on
+        // the right. Keep one bounded, vertically scrolling list and give
+        // the complete label a finite wrap width, including long Latin tags.
+        _results = new ListBox
+        {
+            MaxHeight = 200, MinHeight = 48,
+            ItemTemplate = new FuncDataTemplate<Candidate>((candidate, _) =>
+                new TextBlock
+                {
+                    Text = candidate?.Label ?? "",
+                    TextWrapping = TextWrapping.Wrap,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    Margin = new Thickness(0, 0, 12, 0)
+                })
+        };
+        ScrollViewer.SetHorizontalScrollBarVisibility(_results, ScrollBarVisibility.Disabled);
+        ScrollViewer.SetVerticalScrollBarVisibility(_results, ScrollBarVisibility.Auto);
         AutomationProperties.SetName(_results, "辞書の正式タグ候補");
         _use = Button(forManagedTagDraft ? "選択した正式タグを入力欄に使用" : "選択した正式タグを条件に使用");
         _use.IsEnabled = false;
@@ -137,7 +157,7 @@ internal sealed class TagDictionaryLookupPanel : StackPanel
                     if (first.ReportedAliases is { } shown && first.ReportedAliasCount > shown.Count)
                         aliases += $"（ほか {first.ReportedAliasCount - shown.Count} 件）";
                     string display = $"{first.CanonicalKey} / {Category(first.Category)} / 日本語: {japanese}" +
-                        $" / 申告別名: {aliases} / 投稿数: {first.PostCount:N0} / 一致: {string.Join("、", terms)}";
+                        $"\n申告別名: {aliases} / 投稿数: {first.PostCount:N0}\n一致: {string.Join("、", terms)}";
                     if (first.CanonicalKey.Length > 128) display += "（付与タグ検索の文字数上限を超過）";
                     return new Candidate(first.CanonicalKey, display);
                 }).ToArray();

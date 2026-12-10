@@ -61,3 +61,7 @@ For now:
 A golden/tolerance gate can be added later if repeated CI captures demonstrate stable raster output across runner updates.
 
 Design-system review must confirm the shared primary/secondary/danger grammar, keyboard navigation, non-color selection cues, and the 100/125/150/200/225% evidence matrix.
+
+## #841 dictionary visual evidence (2026-12-10)
+
+The strict manifest also requires `assigned-tag-editor-narrow.png`, `tag-dictionary-review-narrow.png`, and `tag-dictionary-candidates-narrow.png`. On [CI 48439639404](https://github.com/Kataage/Lumine/actions/runs/48439639404), manual inspection of the downloaded artifact found visible footer and reviewed activation but horizontally clipped candidate detail, and actual 620x576 captures despite a nominal 500x400 request. The follow-up fixes candidate wrapping and adds actual 500x400 client and realized text containment assertions; it requires new CI evidence before declaring the defect fixed. These headless screenshots do not replace physical owner acceptance.
