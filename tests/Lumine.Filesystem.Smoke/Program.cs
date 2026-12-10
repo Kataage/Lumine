@@ -479,6 +479,47 @@ try
         static asset => asset.FileSize == 7,
         "Cancelling the completed StartAsync token incorrectly stopped the sync session.");
 
+    // A dialog consumes one coalesced signal and can detach without
+    // cancelling the watcher or leaking its callback into a new dialog.
+    using (var catalogDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+    {
+        var observed = concurrentShutdown.CatalogChangeVersion;
+        var changed = concurrentShutdown.WaitForCatalogChangeAsync(
+            observed, catalogDeadline.Token);
+        await File.AppendAllTextAsync(startupTokenPath, "catalog signal");
+        var newer = await changed;
+        Require(newer > observed, "Catalog watcher version did not advance.");
+        _ = await WaitForAsync(
+            () => repository.GetAssetAsync(library.Id,"startup-token-survives.jpg"),
+            static asset => asset.FileSize > 7,
+            "Modified file was not reflected in the catalog.");
+        Require(await concurrentShutdown.WaitForCatalogChangeAsync(
+            observed,catalogDeadline.Token) >= newer,
+            "Late catalog reader did not observe already-published evidence.");
+        using(var detached = new CancellationTokenSource())
+        {
+            detached.Cancel();
+            try
+            {
+                await concurrentShutdown.WaitForCatalogChangeAsync(
+                    concurrentShutdown.CatalogChangeVersion,detached.Token);
+                throw new InvalidOperationException("Cancelled catalog wait succeeded.");
+            }
+            catch(OperationCanceledException) when(detached.IsCancellationRequested){}
+        }
+        observed=concurrentShutdown.CatalogChangeVersion;
+        changed=concurrentShutdown.WaitForCatalogChangeAsync(observed,catalogDeadline.Token);
+        File.Delete(startupTokenPath);
+        Require(await changed>observed,
+            "Watcher did not signal after a file was deleted.");
+        var deleted=await WaitForAsync(
+            async () => new { Asset=await repository.GetAssetAsync(library.Id,"startup-token-survives.jpg") },
+            static row=>row.Asset is null,
+            "Deletion was not reflected in the catalog.");
+        Require(deleted.Asset is null,"Deleted file remained visible.");
+    }
+    Console.WriteLine("[similarity-843-catalog-signal] PASS modify/delete, version replay and cancellation");
+
     var sessionDisposeA =
         concurrentShutdown.DisposeAsync().AsTask();
     var sessionDisposeB =

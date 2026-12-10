@@ -29,6 +29,12 @@ local; report times, outcomes and redacted evidence.
   For a stale-source case, change a disposable fixture after comparison, then
   verify save requires a new comparison and adds no row. Check reinstating the
   selected item does not restore stale permissions to save.
+- With a comparison and relation draft open, edit, replace or remove a
+  disposable image through Explorer. After the catalog applies the change,
+  the old preview, selection and draft must disappear without an automatic
+  search. Repeat while a comparison is running; a late result must not
+  reappear. Confirm that a previously committed undo is still available and
+  that changing library does not carry drafts or undo actions into its scope.
 - Try closing during save and during undo. Confirm there is no unacknowledged
   second mutation and, after reopening, the relation state matches the completed
   database transaction. Undo in the search dialog covers only the last relation

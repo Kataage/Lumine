@@ -46,6 +46,13 @@ public sealed class WindowsLibrarySyncSession : IAsyncDisposable
 
     public Task Completion => _watcherMonitor;
 
+    // Changes are a scope-wide invalidation hint, not a path list or a
+    // transaction fence. Existing source-stamp guards still protect writes.
+    public long CatalogChangeVersion => _processor.CatalogChangeVersion;
+
+    public Task<long> WaitForCatalogChangeAsync(long observedVersion, CancellationToken token) =>
+        _processor.WaitForCatalogChangeAsync(observedVersion, token);
+
     // Optional observability for the actual NativeAOT product lifecycle.
     // Normal production callers leave it null; no extra background work.
     public Action<string>? ShutdownProgress { get; set; }

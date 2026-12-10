@@ -23,6 +23,9 @@ internal sealed class SimilaritySearchDialog
     private readonly SimilarityAnalysisCoordinator _coordinator;
     private readonly SimilarityReviewSession _session;
     private readonly SimilarityReviewSource _source;
+    private readonly WindowsLibrarySyncSession _sync;
+    private long _seenCatalogVersion;
+    private Task _catalogObserver=Task.CompletedTask;
     private readonly string _sourceName;
     private readonly ComboBox _direction=new();
     private readonly ComboBox _relationType=new()
@@ -60,9 +63,11 @@ internal sealed class SimilaritySearchDialog
     private bool _batchHasMore;
     private bool _closed,_running,_binding,_disposed;
 
-    internal SimilaritySearchDialog(Window owner,LibraryRepository repository,SimilarityReviewSource source,string displayName)
+    internal SimilaritySearchDialog(Window owner,LibraryRepository repository,SimilarityReviewSource source,string displayName,
+        WindowsLibrarySyncSession sync,long catalogVersion)
     {
         _repository=repository;_source=source;_sourceName=displayName;
+        _sync=sync;_seenCatalogVersion=catalogVersion;
         _coordinator=new(repository);_session=new(_coordinator);_session.SetSource(source);
         _window=CreativeArchiveDialogs.CreateDialog(owner,"類似画像を探す",820,720);
         var body=new StackPanel{Spacing=8};
@@ -150,7 +155,37 @@ internal sealed class SimilaritySearchDialog
         button.Click+=async (_,_)=>await ExecuteAsync(work);
         _commands.Add(button);return button;
     }
-    internal async Task ShowAsync(Window owner)=>await _window.ShowDialog(owner);
+    internal async Task ShowAsync(Window owner)
+    {
+        _catalogObserver=ObserveCatalogAsync();
+        await _window.ShowDialog(owner);
+    }
+    private async Task ObserveCatalogAsync()
+    {
+        try
+        {
+            while(!_closed)
+            {
+                await _sync.WaitForCatalogChangeAsync(_seenCatalogVersion,_lifetime.Token);
+                ObserveCatalogVersion();
+            }
+        }
+        catch(OperationCanceledException) when(_lifetime.IsCancellationRequested){}
+    }
+    private void ObserveCatalogVersion()
+    {
+        if(_closed)return;
+        long version=_sync.CatalogChangeVersion;
+        if(version==_seenCatalogVersion)return;
+        _seenCatalogVersion=version;
+        _session.Invalidate();ClearRows();RefreshButtons();
+        _status.Text="画像の状態が更新されたため、比較結果を破棄しました。再検索してください。検索元が更新された場合は画面を開き直してください。";
+    }
+    private bool AcceptCatalogRead(long startedAt)
+    {
+        ObserveCatalogVersion();
+        return !_closed&&_seenCatalogVersion==startedAt;
+    }
     private void MarkClosed()
     {
         if(_closed)return;_closed=true;_session.Close();_lifetime.Cancel();_preview.Clear();
@@ -164,7 +199,7 @@ internal sealed class SimilaritySearchDialog
     internal async Task CloseAndDrainAsync()
     {
         MarkClosed();
-        try{await _operation;await _preview.DrainAsync();}
+        try{await Task.WhenAll(_operation,_catalogObserver);await _preview.DrainAsync();}
         finally{if(!_disposed){_disposed=true;_lifetime.Dispose();}}
     }
     private async Task ExecuteAsync(Func<Task> work)
@@ -225,10 +260,11 @@ internal sealed class SimilaritySearchDialog
     }
     private async Task AnalyzeAsync()
     {
+        ObserveCatalogVersion();long startedAt=_seenCatalogVersion;
         _session.Invalidate();ClearRows();
         var result=await _coordinator.AnalyzeAsync(_source.LibraryId,_source.AssetId,_lifetime.Token,
             expectedCatalog:_source.CatalogIdentity,expectedRevision:_source.Revision);
-        if(_closed)return;
+        if(!AcceptCatalogRead(startedAt))return;
         _status.Text=result.Status switch
         {
             SimilarityAnalysisStatus.Stored=>"特徴量を取得しました。検索を実行してください。",
@@ -278,6 +314,7 @@ internal sealed class SimilaritySearchDialog
 
     private async Task SearchAsync(int mode)
     {
+        ObserveCatalogVersion();long startedAt=_seenCatalogVersion;
         SimilarityQueryPolicy near=default;SimilarityGeometryQueryPolicy geometry=default;
         if(mode<2)
         {
@@ -296,7 +333,7 @@ internal sealed class SimilaritySearchDialog
             1=>await _session.SearchGeometryAsync(geometry,_lifetime.Token),
             _=>await _session.SearchExactAsync(nextPage:mode==3,token:_lifetime.Token)
         };
-        if(_closed)return;
+        if(!AcceptCatalogRead(startedAt))return;
         if(completion!=SimilarityRequestCompletion.Applied)
         {_status.Text="検索できませんでした。";return;}
         var s=_session.State;
@@ -325,7 +362,7 @@ internal sealed class SimilaritySearchDialog
         }
         var labels=await Task.Run(()=>_repository.GetSimilarityCandidateLabelsAsync(_source.CatalogIdentity,
             _source.LibraryId,rows.Select(x=>x.Target.AssetId).ToArray(),_lifetime.Token),_lifetime.Token);
-        if(_closed)return;
+        if(!AcceptCatalogRead(startedAt))return;
         var byId=labels.ToDictionary(x=>x.AssetId);
         if(rows.Any(x=>!byId.TryGetValue(x.Target.AssetId,out var label)||label.Revision!=x.Target.Revision))
         {_session.Invalidate();ClearRows();_status.Text="候補が更新されました。再検索してください。";return;}
@@ -355,9 +392,10 @@ internal sealed class SimilaritySearchDialog
     }
     private async Task CheckAsync()
     {
+        ObserveCatalogVersion();long startedAt=_seenCatalogVersion;
         ClearRelationReview();_preview.Clear();
         var completion=await _session.CheckObservationAsync(_lifetime.Token);
-        if(_closed)return;
+        if(!AcceptCatalogRead(startedAt))return;
         _details.Text="";
         if(completion!=SimilarityRequestCompletion.Applied||(_session.State.Near?.Observation??_session.State.Geometry?.Observation) is null)
         {ClearRows();_status.Text="検索結果を更新してください。";}
@@ -365,10 +403,11 @@ internal sealed class SimilaritySearchDialog
     }
     private async Task CompareAsync(int mode)
     {
+        ObserveCatalogVersion();long startedAt=_seenCatalogVersion;
         ClearRelationReview();_preview.Clear();_details.Text="";
         var completion=mode==0?await _session.VerifyExactAsync(_lifetime.Token):
             await _session.CompareVisualAsync(mode==2,_lifetime.Token,includePreview:true);
-        if(_closed)return;
+        if(!AcceptCatalogRead(startedAt))return;
         if(completion!=SimilarityRequestCompletion.Applied){_status.Text="比較できませんでした。";return;}
         var s=_session.State;
         if(mode==0&&s.ExactPair is { } exact)
@@ -385,7 +424,7 @@ internal sealed class SimilaritySearchDialog
             var pair=_session.TakePreviews();
             if(pair is null)throw new InvalidOperationException("Comparison preview unavailable.");
             await _preview.ShowAsync(pair,_lifetime.Token);
-            if(_closed)return;
+            if(!AcceptCatalogRead(startedAt)){_preview.Clear();return;}
             var l=visual.Local;
             _details.Text=FormattableString.Invariant($"局所差分（0～255） 平均 {l.MeanWhiteRgb:F2} / 最大 {l.MaxWhiteRgb:F2} / 上位4平均 {l.TopFourMeanWhiteRgb:F2}\n透過 {l.MaxAlpha:F2} / 黒背景 {l.MaxBlackRgb:F2}。画素ダイジェスト一致: {visual.NormalizedRasterDigestMatches}。同一性の確定ではありません。");
             if(s.Visual.Geometry is { } hypotheses)
@@ -416,6 +455,7 @@ internal sealed class SimilaritySearchDialog
 
     private Task OpenRelationAsync()
     {
+        ObserveCatalogVersion();
         if(_displayedReview is null||_list.SelectedItem is not Candidate row)return Task.CompletedTask;
         ResetRelationForm();
         _direction.ItemsSource=new[]{$"{_sourceName} → {row.Name}",$"{row.Name} → {_sourceName}"};
@@ -427,6 +467,7 @@ internal sealed class SimilaritySearchDialog
 
     private async Task SaveRelationAsync()
     {
+        ObserveCatalogVersion();
         if(!_relationForm.IsVisible||_displayedReview is not { } reviewed||
             !ReferenceEquals(reviewed,_session.State.Visual)||_list.SelectedItem is not Candidate row||
             _session.State.Target!=row.Target||_direction.SelectedIndex is not (0 or 1)||

@@ -1525,6 +1525,8 @@ internal sealed class CoreViewerShell : UserControl
     {
         var asset=await displayedSession.GetAssetAsync(index);
         if(_detached||!ReferenceEquals(displayedSession,_runtime.ViewerSession))return;
+        var sync=_runtime.SyncSession;
+        long catalogVersion=sync.CatalogChangeVersion;
         var repo=_runtime.CreateSavedSearchRepository();
         var stamp=await Task.Run(()=>repo.GetSimilaritySourceForAnalysisAsync(_runtime.Library.Id,asset.Id));
         if(_detached||!ReferenceEquals(displayedSession,_runtime.ViewerSession))return;
@@ -1535,7 +1537,7 @@ internal sealed class CoreViewerShell : UserControl
         }
         if(TopLevel.GetTopLevel(this) is not Window owner)return;
         var dialog=new SimilaritySearchDialog(owner,repo,
-            new(stamp.CatalogIdentity,stamp.LibraryId,stamp.AssetId,stamp.Revision),asset.DisplayName);
+            new(stamp.CatalogIdentity,stamp.LibraryId,stamp.AssetId,stamp.Revision),asset.DisplayName,sync,catalogVersion);
         _similarityDialog=dialog;
         try{await dialog.ShowAsync(owner);}
         finally
