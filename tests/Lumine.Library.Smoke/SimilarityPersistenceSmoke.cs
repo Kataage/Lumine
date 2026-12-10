@@ -42,6 +42,7 @@ internal static class SimilarityPersistenceSmoke
         Require(!await repo.StoreSimilaritySignatureAsync(b with{LibraryId=foreign.Id},SimilaritySignatureStatus.Ready,zero),"foreign write rejected");
         Require(!await repo.StoreSimilaritySignatureAsync(b with{CatalogIdentity=new string('A',32)},SimilaritySignatureStatus.Ready,zero),"catalog write rejected");
         Require(!await repo.StoreSimilaritySignatureAsync(b with{RelativePath="wrong.png"},SimilaritySignatureStatus.Ready,zero),"path write rejected");
+        Require(!await repo.StoreSimilaritySignatureAsync(b with{RootPath=otherImages},SimilaritySignatureStatus.Ready,zero),"root write rejected");
         var high=new SimilarityFingerprint(ulong.MaxValue,ulong.MaxValue>>1,ulong.MaxValue,ulong.MaxValue,ulong.MaxValue,ulong.MaxValue>>1);
         Require(await repo.StoreSimilaritySignatureAsync(e,SimilaritySignatureStatus.Ready,high),"unsigned high bits");
         var snapshot=await repo.LoadSimilaritySnapshotAsync(library.Id);

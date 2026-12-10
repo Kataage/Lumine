@@ -602,6 +602,21 @@ internal static class ImageSimilarityComparison
                 result.RasterSha256==reference.Pixels&&result.Width==reference.Width&&result.Height==reference.Height,
                 "production descriptor and raster digest parity");
         }
+        // The supported BMP fallback must produce identical descriptors
+        // and normalized raster digest for the same source pixels.
+        string bmpPath=Path.Combine(dir,"product-extractor-bmp.bmp");
+        var bmpFixture=Make(Path.Combine(dir,"product-extractor-bmp-source.png"),Side,Side,(x,y)=>Scene(3,x,y));
+        WriteBmp(bmpPath,bmpFixture);
+        var bmpRef=await Extract(bmpFixture.Path);
+        var bmpStat=new FileInfo(bmpPath);
+        var bmpSource=new FullResolutionSource(bmpPath,bmpStat.Length,bmpStat.LastWriteTimeUtc.Ticks,
+            Lumine.Core.FileSourceIdentityProbe.Read(bmpPath).Value);
+        var bmpResult=await Lumine.Image.Similarity.SimilarityImageExtractor.ExtractAndPublishAsync(
+            bmpSource,(x,_)=>Task.FromResult(x));
+        Require(bmpResult.Status==Lumine.Image.Similarity.SimilarityExtractionStatus.Ready&&
+            bmpResult.Fingerprint is { } bmpFp&&bmpFp.D64==bmpRef.DHash&&bmpFp.P63==bmpRef.P63&&
+            new[]{bmpFp.P255A,bmpFp.P255B,bmpFp.P255C,bmpFp.P255D}.SequenceEqual(bmpRef.P255)&&
+            bmpResult.RasterSha256==bmpRef.Pixels,"product BMP/PNG raster and descriptor parity");
         string apng=Path.Combine(dir,"product-extractor-apng.png");
         byte[] original=File.ReadAllBytes(Path.Combine(dir,"product-extractor-0.png"));
         using(var stream=File.Create(apng))
@@ -645,7 +660,7 @@ internal static class ImageSimilarityComparison
             catch(OperationCanceledException) when(stop.IsCancellationRequested){Require(!called,"no cancelled publication");}
         }
         Require(File.ReadAllBytes(stale.SourcePath).SequenceEqual(original),"source bytes unchanged");
-        Console.WriteLine("[similarity-843-product-extractor] PASS static PNG parity, publication guard, APNG/non-PNG rejection, stale/cancel and source preservation");
+        Console.WriteLine("[similarity-843-product-extractor] PASS static PNG/BMP parity, publication guard, APNG/non-supported-format rejection, stale/cancel and source preservation");
     }
 
     // Eight disjoint 8-bit slices: any <=6-bit neighbor has at least two

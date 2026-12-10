@@ -107,6 +107,7 @@ internal static class ProductRuntimeSmoke
         }
 
         await GenerationMetadataRuntimeSmoke.RunAsync(host.Log, host.ResourcePolicy, cancellationToken).ConfigureAwait(false);
+        await SimilarityRuntimeSmoke.RunAsync(host.Log, cancellationToken).ConfigureAwait(false);
 
         // Only explicit smoke invocations opt into persistent cross-process
         // fixtures. Never create smart folders in the supplied user library.
