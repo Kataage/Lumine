@@ -134,6 +134,9 @@ internal static class SimilarityRuntimeSmoke
             // Exact pair is separate from zero perceptual-hash distance.
             // Requires the displayed catalog identity and both revisions.
             service=new SimilarityAnalysisCoordinator(repo);
+            await SimilarityReviewSessionSmoke.RunAsync(service,
+                new(snapshot.CatalogIdentity,lib.Id,a.Id,a.SourceRevision),new(b.Id,b.SourceRevision),token).ConfigureAwait(false);
+            log.Write("product-smoke","[similarity-843-review-session] PASS actual query/pair, candidate revision, cancellation, stale completion and close");
             var near=await service.FindNearCandidatesAsync(snapshot.CatalogIdentity,lib.Id,a.Id,a.SourceRevision,
                 new(0,0,0,64),token).ConfigureAwait(false);
             Require(near.Status==SimilarityVisualPairStatus.Compared&&near.Results is {MatchCount:2}&&
