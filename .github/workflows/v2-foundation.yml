@@ -486,6 +486,7 @@ jobs:
       # This is an EXTRA, opt-in 10k run; capturing the frame may affect
       # timing, so do not feed it into performance acceptance.
       - name: Capture Skia-rendered first-scroll frame
+        id: viewer-skia-frame
         shell: pwsh
         run: |
           dotnet run --project tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj -c Release --no-build -- --count 10000 --prefetch-rows 2 --output "artifacts/viewer-rendered/diagnostic-10000.json" --frame-output "artifacts/viewer-rendered/settled-first-offset-10000.png"
@@ -520,6 +521,7 @@ jobs:
         run: ./build/Test-ViewerSkiaRasterComparison.ps1
 
       - name: Upload Skia-rendered Viewer scroll evidence
+        if: always() && steps.viewer-skia-frame.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: lumine-viewer-skia-frame-${{ github.run_id }}

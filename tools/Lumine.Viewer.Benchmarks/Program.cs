@@ -127,6 +127,10 @@ internal static class Program
         var maxDecodedBitmapEntries = 0;
         long maxDecodedBitmapBytes = 0;
         RenderedFrameTileAudit? renderedFrameAudit = null;
+        RenderedFrameTileAudit? readyFrameAudit = null;
+        int? firstOffsetVisible = null;
+        int? firstOffsetUnready = null;
+        int? firstOffsetDirection = null;
         RenderedFrameTileAudit? firstWheelAudit = null;
         RenderedFrameTileAudit? fourthWheelAudit = null;
         long routedWheelEventCount = 0;
@@ -357,35 +361,41 @@ internal static class Program
                                 // opt-in: rendering may advance the timing
                                 // being measured, so this separate diagnostic
                                 // run must NEVER replace acceptance baselines.
-                                var png = Path.GetFullPath(
-                                    captureFrameOutput);
-                                Directory.CreateDirectory(
-                                    Path.GetDirectoryName(png)!);
-                                using var frame =
-                                    window.CaptureRenderedFrame()
-                                    ?? throw new InvalidOperationException(
-                                        "Skia headless renderer returned no frame.");
-                                frame.Save(png);
-                                if (new FileInfo(png).Length <= 64)
-                                {
-                                    throw new InvalidOperationException(
-                                        "Captured rendered-frame PNG was empty.");
-                                }
-
                                 // Do NOT infer actual painted pixels from
                                 // Image.Source/IsReady: directly examine
                                 // the saved Skia raster for this known
                                 // synthetic-color fixture.
-                                renderedFrameAudit =
-                                    RenderedFrameTileAudit.Inspect(
-                                        png, viewer.Columns);
+                                var viewport = viewer.ViewportReadiness;
+                                firstOffsetVisible = viewport.VisibleTiles;
+                                firstOffsetUnready = viewport.UnreadyTiles;
+                                firstOffsetDirection = viewer.CurrentScrollIntentDirection;
+                                renderedFrameAudit = SaveSkiaAudit(
+                                    window, captureFrameOutput, viewer.Columns);
                                 Console.WriteLine(
                                     "Skia first-offset bottom row: "
                                     + $"blue={renderedFrameAudit.Value.BlueThumbnailSamples}, "
                                     + $"dark={renderedFrameAudit.Value.DarkPlaceholderSamples}, "
                                     + $"other={renderedFrameAudit.Value.OtherSamples} "
                                     + $"of {renderedFrameAudit.Value.SampledColumns} columns, "
-                                    + $"sampleY={renderedFrameAudit.Value.SampleY}.");
+                                    + $"sampleY={renderedFrameAudit.Value.SampleY}; "
+                                    + $"visible={firstOffsetVisible}, unready={firstOffsetUnready}, intent={firstOffsetDirection}.");
+                            },
+                        captureFirstOffsetReady: captureFrameOutput is null
+                            ? null
+                            : () =>
+                            {
+                                // Control at the very same offset, after the existing
+                                // readiness wait; never substitute it for first raster.
+                                var png = Path.GetFullPath(captureFrameOutput);
+                                var control = Path.Combine(Path.GetDirectoryName(png)!,
+                                    Path.GetFileNameWithoutExtension(png) + "-ready-control.png");
+                                readyFrameAudit = SaveSkiaAudit(window, control, viewer.Columns);
+                                Console.WriteLine("Skia same-offset ready control: "
+                                    + $"blue={readyFrameAudit.Value.BlueThumbnailSamples}, "
+                                    + $"dark={readyFrameAudit.Value.DarkPlaceholderSamples}, "
+                                    + $"other={readyFrameAudit.Value.OtherSamples} "
+                                    + $"of {readyFrameAudit.Value.SampledColumns} columns, "
+                                    + $"sampleY={readyFrameAudit.Value.SampleY}.");
                             });
                     afterSettledScroll = viewer.LookaheadDiagnostics;
                     Observe(viewer);
@@ -647,6 +657,13 @@ internal static class Program
                     ["skia_frame_dark_placeholder_samples"] = renderedFrameAudit?.DarkPlaceholderSamples.ToString(CultureInfo.InvariantCulture) ?? "not-captured",
                     ["skia_frame_other_samples"] = renderedFrameAudit?.OtherSamples.ToString(CultureInfo.InvariantCulture) ?? "not-captured",
                     ["skia_frame_sample_y"] = renderedFrameAudit?.SampleY.ToString(CultureInfo.InvariantCulture) ?? "not-captured",
+                    ["skia_frame_visible_at_first_offset"] = firstOffsetVisible?.ToString(CultureInfo.InvariantCulture) ?? "not-captured",
+                    ["skia_frame_unready_at_first_offset"] = firstOffsetUnready?.ToString(CultureInfo.InvariantCulture) ?? "not-captured",
+                    ["skia_frame_intent_at_first_offset"] = firstOffsetDirection?.ToString(CultureInfo.InvariantCulture) ?? "not-captured",
+                    ["skia_ready_control_blue"] = readyFrameAudit?.BlueThumbnailSamples.ToString(CultureInfo.InvariantCulture) ?? "not-captured",
+                    ["skia_ready_control_dark"] = readyFrameAudit?.DarkPlaceholderSamples.ToString(CultureInfo.InvariantCulture) ?? "not-captured",
+                    ["skia_ready_control_other"] = readyFrameAudit?.OtherSamples.ToString(CultureInfo.InvariantCulture) ?? "not-captured",
+                    ["skia_ready_control_sample_y"] = readyFrameAudit?.SampleY.ToString(CultureInfo.InvariantCulture) ?? "not-captured",
                     ["small_scroll_input_kind"] = "direct-scrollviewer-offset",
                     ["wheel_probe_input_kind"] = wheelEvidenceDir is null ? "not-captured" : "routed-headless-mouse-wheel",
                     ["wheel_probe_routed_event_count"] = routedWheelEventCount.ToString(CultureInfo.InvariantCulture),
@@ -807,6 +824,21 @@ internal static class Program
         return RenderedFrameTileAudit.Inspect(pngPath, columns);
     }
 
+    private static RenderedFrameTileAudit SaveSkiaAudit(Window window, string filename, int columns)
+    {
+        var png = Path.GetFullPath(filename);
+        Directory.CreateDirectory(Path.GetDirectoryName(png)!);
+        using var frame = window.CaptureRenderedFrame()
+            ?? throw new InvalidOperationException("Skia headless renderer returned no frame.");
+        frame.Save(png);
+        if (new FileInfo(png).Length <= 64)
+        {
+            throw new InvalidOperationException("Captured rendered-frame PNG was empty.");
+        }
+
+        return RenderedFrameTileAudit.Inspect(png, columns);
+    }
+
     private readonly record struct ScrollProbeResult(
         int Steps,
         int MissingOnFirstFrame,
@@ -819,7 +851,8 @@ internal static class Program
     private static async Task<ScrollProbeResult> MeasureSmallScrollAsync(
         ThumbnailViewerControl viewer,
         bool reverse,
-        Action? captureFirstOffset = null)
+        Action? captureFirstOffset = null,
+        Action? captureFirstOffsetReady = null)
     {
         var scroller = viewer.GetVisualDescendants()
             .OfType<ScrollViewer>()
@@ -895,6 +928,10 @@ internal static class Program
             maxWait = Math.Max(
                 maxWait,
                 wait.Elapsed.TotalMilliseconds);
+            if (i == 0)
+            {
+                captureFirstOffsetReady?.Invoke();
+            }
         }
 
         var afterWarmLookups = viewer.WarmPresentationDiagnostics;
