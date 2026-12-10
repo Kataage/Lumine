@@ -1139,6 +1139,8 @@ jobs:
             build/OwnerReviewDecisions.ps1
             docs/viewer-scroll-owner-review.md
             docs/product-acceptance.md
+            docs/acceptance/v2-843-owner-session-ja.md
+            docs/acceptance/v2-843-similarity-windows.md
             docs/core-acceptance.md
             docs/product-settings-portable.md
           if-no-files-found: error
