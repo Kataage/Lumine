@@ -61,3 +61,9 @@ For now:
 A golden/tolerance gate can be added later if repeated CI captures demonstrate stable raster output across runner updates.
 
 Design-system review must confirm the shared primary/secondary/danger grammar, keyboard navigation, non-color selection cues, and the 100/125/150/200/225% evidence matrix.
+
+## #841 dictionary visual evidence (2026-12-10)
+
+The strict manifest also requires `assigned-tag-editor-narrow.png`, `tag-dictionary-review-narrow.png`, and `tag-dictionary-candidates-narrow.png`. On [CI 48439639404](https://github.com/Kataage/Lumine/actions/runs/48439639404), manual inspection of the downloaded artifact found visible footer and reviewed activation but horizontally clipped candidate detail, and actual 620x576 captures despite a nominal 500x400 request. The follow-up fixes candidate wrapping and adds actual 500x400 client and realized text containment assertions; it requires new CI evidence before declaring the defect fixed. These headless screenshots do not replace physical owner acceptance.
+
+Follow-up [CI 48444837413](https://github.com/Kataage/Lumine/actions/runs/48444837413), revision 93f2a4f, artifact 16353499883: all three #841 PNGs are actually 500x400. Both candidate labels show all three lines and footer actions remain visible. Manual review still found the selected row near RGB(144,144,146) with white text (approximately 3.2:1 nominal contrast). Scoped Fluent ListBoxItem resource overrides use the existing Lumine dark selected/hover/pressed palette with foreground #FAFAFA and a selected outline, with actual presenter assertions. New evidence is required to verify the contrast fix; no global theme or physical owner acceptance change.

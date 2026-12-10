@@ -168,6 +168,7 @@ public sealed record AssetQuery(
     string? FolderPathPrefix = null)
 {
     public GenerationSearchQuery? Generation { get; init; }
+    public AssignedTagQuery? AssignedTags { get; init; }
     // Envelope coverage is independent of the recorded parser status.
     // Current does not imply a positive metadata observation.
     public GenerationSearchCoverage? GenerationCoverage { get; init; }

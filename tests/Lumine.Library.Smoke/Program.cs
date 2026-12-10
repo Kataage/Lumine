@@ -181,6 +181,12 @@ static async Task CreateUntrackedProductDatabaseAsync(string path)
     await command.ExecuteNonQueryAsync();
 }
 
+if (args.Length == 2 && args[0] == "--dictionary-pinned-csv")
+{
+    await PinnedTagDictionarySmoke.RunAsync(args[1]);
+    return;
+}
+
 var tempRoot = Path.Combine(Path.GetTempPath(), $"lumine-library-smoke-{Guid.NewGuid():N}");
 var libraryRoot = Path.Combine(tempRoot, "library");
 var databasePath = Path.Combine(tempRoot, "data", "library.db");
@@ -200,6 +206,8 @@ try
     await database.InitializeAsync();
     Require(LibraryDatabase.SupportedSchemaVersion == 15, "Unexpected Library schema version.");
 
+    await TagDictionaryStoreSmoke.RunAsync(tempRoot);
+    await AssignedTagQuerySmoke.RunAsync(tempRoot);
     await GenerationMetadataPersistenceSmoke.RunAsync(tempRoot);
     await GenerationMetadataDiscoverySmoke.RunAsync(tempRoot);
     await GenerationSearchMigrationSmoke.RunAsync(tempRoot);

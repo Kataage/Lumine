@@ -476,7 +476,7 @@ public sealed partial class LibraryRepository
         AssetQuery query,Func<Task<T>> work,CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(query);
-        if(query.Generation is null&&query.GenerationCoverage is null&&query.SavedSearch is null)return work();
+        if(query.Generation is null&&query.GenerationCoverage is null&&query.SavedSearch is null&&query.AssignedTags is null)return work();
         return Task.Run(async ()=>
         {
             token.ThrowIfCancellationRequested();
@@ -1594,6 +1594,9 @@ public sealed partial class LibraryRepository
                 """);
         }
 
+        if (query.AssignedTags is { } assigned)
+            conditions.Add(BuildAssignedTagPredicate(command, assigned));
+
         if (query.MinRating is { } minRating)
         {
             command.Parameters.AddWithValue("$min_rating", minRating);
@@ -1909,6 +1912,7 @@ public sealed partial class LibraryRepository
         if(query.GenerationCoverage is { } coverage&&!Enum.IsDefined(coverage))
             throw new ArgumentException("Invalid generation search coverage.",nameof(query));
         if(query.Generation is { } generation)ValidateGenerationSearchQuery(generation);
+        if(query.AssignedTags is { } assigned) _ = SnapshotAssignedTags(assigned);
         if ((query.SearchText?.Length ?? 0) > MaxSearchTextLength)
         {
             throw new ArgumentException(

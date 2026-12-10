@@ -51,7 +51,7 @@ internal static class SavedSearchManagerDialog
             applied.MaxRating is null && applied.Favorite is null &&
             string.IsNullOrWhiteSpace(applied.StatusLabel) && string.IsNullOrWhiteSpace(applied.ColorLabel) &&
             string.IsNullOrWhiteSpace(applied.FolderPathPrefix) && applied.Generation is null &&
-            applied.GenerationCoverage is null;
+            applied.GenerationCoverage is null && applied.AssignedTags is null;
 
         var open = LumineDesign.ConfigurePrimaryButton(new Button { Content = "選択したフォルダーを開く" });
         var renameName = LumineDesign.ConfigureTextBox(new TextBox { PlaceholderText = "変更後の名前", MaxLength = 128 });

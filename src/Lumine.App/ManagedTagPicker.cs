@@ -23,6 +23,9 @@ internal sealed class ManagedTagPicker : UserControl
     private readonly TextBlock _createLabel;
     private readonly TagColorEditor _colorEditor;
     private readonly Button _create;
+    private readonly Button _dictionaryButton;
+    private readonly StackPanel _dictionaryHost;
+    private TagDictionaryLookupPanel? _dictionaryLookup;
     private readonly HashSet<string> _selected =
         new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<LibraryTagInfo> _allTags =
@@ -86,6 +89,7 @@ internal sealed class ManagedTagPicker : UserControl
 
                 // Escape dismisses tag suggestions first rather than
                 // unexpectedly closing the whole Inspector.
+                CloseDictionaryLookup();
                 _showCandidates = false;
                 _search.Text = string.Empty;
                 RenderCandidates();
@@ -113,6 +117,7 @@ internal sealed class ManagedTagPicker : UserControl
 
                         if (string.IsNullOrEmpty(_search.Text))
                         {
+                            CloseDictionaryLookup();
                             _showCandidates = false;
                             RenderCandidates();
                         }
@@ -248,6 +253,17 @@ internal sealed class ManagedTagPicker : UserControl
             };
         root.Children.Add(_assignedHost);
         root.Children.Add(_search);
+        _dictionaryButton = LumineDesign.ConfigureSecondaryButton(new Button
+        {
+            Content = "辞書でタグを調べる…",
+            IsVisible = false
+        });
+        AutomationProperties.SetName(_dictionaryButton, "辞書でタグを調べる");
+        _dictionaryHost = new StackPanel();
+        _dictionaryButton.Click += (_, _) => ToggleDictionaryLookup();
+        root.Children.Add(_dictionaryButton);
+        root.Children.Add(_dictionaryHost);
+        DetachedFromVisualTree += (_, _) => CloseDictionaryLookup();
         root.Children.Add(_summary);
         root.Children.Add(_candidateSurface);
         root.Children.Add(_createSurface);
@@ -256,6 +272,41 @@ internal sealed class ManagedTagPicker : UserControl
         SetSelectedTags(Array.Empty<string>());
         SetInteractionEnabled(false);
         UpdateCreateButtonState();
+    }
+
+    // Lookup is explicit, never opened during startup/selection/refresh.
+    // Candidate acceptance fills the input only; the existing create/add
+    // controls remain the sole mutation path for managed tags.
+    private void ToggleDictionaryLookup()
+    {
+        if (_busy || !IsEnabled || !_dictionaryButton.IsVisible) return;
+        if (_dictionaryLookup is not null)
+        {
+            CloseDictionaryLookup();
+            _search.Focus();
+            return;
+        }
+        var picker = new TagDictionaryLookupPanel(_runtime.CreateTagDictionary(),
+            _search.Text ?? "", canonical =>
+            {
+                if (_dictionaryLookup is null || _busy || !IsEnabled) return;
+                CloseDictionaryLookup();
+                _showCandidates = true;
+                _search.Text = canonical;
+                RenderCandidates();
+                _search.Focus();
+            }, forManagedTagDraft: true);
+        _dictionaryLookup = picker;
+        _dictionaryHost.Children.Add(picker);
+        picker.FocusQuery();
+    }
+
+    private void CloseDictionaryLookup()
+    {
+        if (_dictionaryLookup is not { } lookup) return;
+        _dictionaryLookup = null;
+        lookup.Stop();
+        _dictionaryHost.Children.Remove(lookup);
     }
 
     internal IReadOnlyList<string> SelectedTags =>
@@ -324,6 +375,7 @@ internal sealed class ManagedTagPicker : UserControl
         IReadOnlyList<string> tags,
         CancellationToken cancellationToken = default)
     {
+        CloseDictionaryLookup();
         // A new selected image must not inherit the previous asset's
         // search query or keep an unrelated candidate list open.
         _showCandidates = false;
@@ -354,7 +406,9 @@ internal sealed class ManagedTagPicker : UserControl
     internal void SetInteractionEnabled(
         bool enabled)
     {
+        if (!enabled) CloseDictionaryLookup();
         IsEnabled = enabled;
+        _dictionaryButton.IsEnabled = enabled && !_busy;
         _search.IsEnabled =
             enabled && !_busy;
         _colorEditor.IsEnabled =
@@ -520,8 +574,10 @@ internal sealed class ManagedTagPicker : UserControl
         var query =
             _search.Text?.Trim()
             ?? string.Empty;
+        _dictionaryButton.IsVisible = query.Length > 0 || _showCandidates;
         if (query.Length == 0 && !_showCandidates)
         {
+            CloseDictionaryLookup();
             // Keep the Inspector image-first: the search placeholder
             // already explains how to add a tag. Do not materialize 80
             // candidate buttons or show a redundant empty-state card.
@@ -810,6 +866,8 @@ internal sealed class ManagedTagPicker : UserControl
 
     private void SetBusyVisualState()
     {
+        if (_busy) CloseDictionaryLookup();
+        _dictionaryButton.IsEnabled = !_busy && IsEnabled;
         _search.IsEnabled =
             !_busy && IsEnabled;
         _colorEditor.IsEnabled =
