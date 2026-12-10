@@ -47,3 +47,20 @@ Fixed seed uniformly random uint64 keys, inject 20 one-bit neighbors and exact s
 
 ## Stage 1b — Windows NativeAOT comparative candidate (2026-12-10)
 Added research-only `ImageSimilarityComparison` in the existing NativeAOT Image smoke entrypoint. Uses actual production FullResolutionDecoder stable snapshot / RGBA stripe path for generated CRC-valid PNG, BMP and libvips JPEG. Small 32x32 RGB/luma and 9x8 gray accumulators; dHash64, orthonormal DCT p63 and p255 (DC excluded; not PDQ), mean RGB and maximum local cell difference; white alpha composite is experimental. Eight same-silhouette fixtures with exact copy, distinct encoding/identical normalized pixels, aligned nearest resize, eye edit, recolor, crop, mirror and JPEG55. Explicit assertions distinguish bytes/pixels and retain local change evidence. Per-transform metrics logged, no arbitrary similarity threshold gate. No production changes. NativeAOT results pending; not a licensed real illustration corpus, alpha/ICC/orientation/animated/corrupt coverage incomplete. Separate in-memory 8-slice 64-bit candidate index (exact for radius 0..7 by pigeonhole) vs full popcount scan at 4k/10k/100k/400k; uniform and low-entropy dense distribution, injected radius 6/7 boundary, five repeated queries, exact ordered parity, postings/keys bytes and timings. Does not benchmark persistent SQLite, real hash distributions or whole-library discovery; no selection yet. Pre-cancel check, no real mid-decode cancellation or budget-stress evidence claimed.
+
+## Stage 1c — local difference versus benign compression (2026-12-10 JST)
+Actual local Python 3 / Pillow 12.3.0 / NumPy 2.3.5 run of `tests/research/image_similarity_local_difference_843.py`: 64 self-generated 256x256 portrait-like graphics, 320 benign transformations (four JPEG qualities 25/55/80/95, downsample to 128 and back with Lanczos) and 256 meaningful edits (2x2/4x4/8x8 high-contrast eye detail, clothing patch recolor). Compare 16/32/64 square BOX RGB grids; cell mean absolute RGB difference, then global mean, maximum, top-four mean. All variants share the same central portrait; edits are deliberately aligned to fixed regions and high contrast. No real-world recall claim. Threshold is fitted **on the same benign set** at its 95th percentile, strictly greater flags; not a validated classifier or production default.
+
+| grid / statistic | fitted threshold | benign flagged /320 | 2px /64 | 4px /64 | 8px /64 | recolor /64 |
+|---|---:|---:|---:|---:|---:|---:|
+|16 mean|1.696|16|0|0|0|64|
+|16 max|3.667|10|0|64|64|64|
+|16 top4|3.250|15|0|64|64|64|
+|32 mean|2.275|16|0|0|0|0|
+|32 max|10.333|14|64|64|64|64|
+|32 top4|8.671|16|0|64|64|64|
+|64 mean|3.200|16|0|0|0|0|
+|64 max|31.333|14|0|64|64|64|
+|64 top4|27.100|16|0|64|64|64|
+
+32-grid max is the strongest candidate on this narrow fixture, not a universal optimum: JPEG25 median max rises from 3.333 (16) to 9.000 (32) to 25.833 (64), p95 4.333/13.000/40.950. A larger grid also amplifies compression edge noise; global mean misses tiny edits. 32-grid max flagged 64/64 fixed high-contrast 2x2 edits but 14/320 benign transformations, so cannot prove equivalence. Same-position and same-color edits across scenes are not 64 independent edit types; no holdout, arbitrary positions/low contrast, changed JPEG encodings of edited variants, registration, ICC, transparency, or realistic illustration diversity yet. Pillow rounded BOX grids differ from the C# double bin average. Use the result as evidence to continue 32-grid local metrics and multi-resolution comparison, never as a deletion or equality threshold. Prefer bounded candidate descriptor plus optional on-demand higher-resolution comparison instead of persisting every RGB grid until storage/evaluation trade-offs are measured.
