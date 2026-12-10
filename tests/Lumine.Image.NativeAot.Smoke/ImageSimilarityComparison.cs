@@ -290,6 +290,7 @@ internal static class ImageSimilarityComparison
         await CompareDerivatives(dir);
         ExactByteComparison.Run(dir);
         SimilarityCandidateContractSmoke.Run();
+        await CompareProductExtractor(dir);
         CompareIndex();
         Console.WriteLine("[similarity-843-suite] PASS stable decoder fixtures, byte/pixel distinction, deterministic features, cancellation and exact Hamming parity");
     }
@@ -564,6 +565,87 @@ internal static class ImageSimilarityComparison
         Summary("d4",rotatedStats);Summary("crop",cropStats);Summary("negative",negatives);
         Require(transforms==64&&crops==32&&negatives.Count==56,"derivative fixture coverage");
         Console.WriteLine(FormattableString.Invariant($"[similarity-843-derivative] PASS transforms={transforms} crops_measured={crops} negative_pairs={negatives.Count} variants=17 compute_ms_total={variantMs:F3} includes_grid_and_dct_excludes_decode=true"));
+    }
+
+
+    private static async Task CompareProductExtractor(string dir)
+    {
+        // Compare exact production output against the independently retained
+        // research implementation, not a second invocation of the same code.
+        for(int i=0;i<8;i++)
+        {
+            string path=Path.Combine(dir,$"product-extractor-{i}.png");
+            var fixture=Make(path,Side,Side,(x,y)=>Scene(i,x,y));
+            var reference=await Extract(path);
+            var stat=new FileInfo(path);
+            var identity=Lumine.Core.FileSourceIdentityProbe.Read(path);
+            Require(identity.IsFastIdentity,"fixture requires fast identity");
+            var source=new FullResolutionSource(path,stat.Length,stat.LastWriteTimeUtc.Ticks,identity.Value);
+            bool published=false;
+            var result=await Lumine.Image.Similarity.SimilarityImageExtractor.ExtractAndPublishAsync(source,
+                async (value,token)=>
+                {
+                    await Task.Yield();
+                    token.ThrowIfCancellationRequested();
+                    try
+                    {
+                        using var writer=new FileStream(path,FileMode.Open,FileAccess.Write,FileShare.ReadWrite);
+                        throw new InvalidOperationException("publication guard released");
+                    }
+                    catch(IOException){}
+                    published=true;
+                    return value;
+                });
+            Require(published&&result.Status==Lumine.Image.Similarity.SimilarityExtractionStatus.Ready&&
+                result.Fingerprint is { } fp&&fp.D64==reference.DHash&&fp.P63==reference.P63&&
+                new[]{fp.P255A,fp.P255B,fp.P255C,fp.P255D}.SequenceEqual(reference.P255)&&
+                result.RasterSha256==reference.Pixels&&result.Width==reference.Width&&result.Height==reference.Height,
+                "production descriptor and raster digest parity");
+        }
+        string apng=Path.Combine(dir,"product-extractor-apng.png");
+        byte[] original=File.ReadAllBytes(Path.Combine(dir,"product-extractor-0.png"));
+        using(var stream=File.Create(apng))
+        {
+            // Insert a CRC-valid animation control chunk. This is a framing
+            // rejection fixture, not a complete playable APNG animation.
+            stream.Write(original,0,33);
+            byte[] control=new byte[8];BinaryPrimitives.WriteUInt32BigEndian(control,2);
+            Chunk(stream,"acTL"u8,control);
+            stream.Write(original,33,original.Length-33);
+        }
+        FullResolutionSource Source(string path)
+        {
+            var s=new FileInfo(path);
+            return new(path,s.Length,s.LastWriteTimeUtc.Ticks,Lumine.Core.FileSourceIdentityProbe.Read(path).Value);
+        }
+        var animation=await Lumine.Image.Similarity.SimilarityImageExtractor.ExtractAndPublishAsync(Source(apng),(x,_)=>Task.FromResult(x));
+        Require(animation.Status==Lumine.Image.Similarity.SimilarityExtractionStatus.Unsupported&&
+            animation.Fingerprint is null&&animation.Reason=="animated-png","APNG first-frame rejection");
+        string jpeg=Path.Combine(dir,"0-reencode.jpg");
+        var nonPng=await Lumine.Image.Similarity.SimilarityImageExtractor.ExtractAndPublishAsync(Source(jpeg),(x,_)=>Task.FromResult(x));
+        Require(nonPng.Status==Lumine.Image.Similarity.SimilarityExtractionStatus.Unsupported&&nonPng.Fingerprint is null,"non-PNG explicit");
+        var stale=Source(Path.Combine(dir,"product-extractor-0.png"));
+        bool called=false;
+        try
+        {
+            _=await Lumine.Image.Similarity.SimilarityImageExtractor.ExtractAndPublishAsync(stale with{FileSize=stale.FileSize+1},
+                (x,_)=>{called=true;return Task.FromResult(x);});
+            throw new InvalidOperationException("stale source published");
+        }
+        catch(IOException){Require(!called,"no stale publication");}
+        using(var stop=new CancellationTokenSource())
+        {
+            stop.Cancel();
+            try
+            {
+                _=await Lumine.Image.Similarity.SimilarityImageExtractor.ExtractAndPublishAsync(stale,
+                    (x,_)=>{called=true;return Task.FromResult(x);},stop.Token);
+                throw new InvalidOperationException("pre-cancel published");
+            }
+            catch(OperationCanceledException) when(stop.IsCancellationRequested){Require(!called,"no cancelled publication");}
+        }
+        Require(File.ReadAllBytes(stale.SourcePath).SequenceEqual(original),"source bytes unchanged");
+        Console.WriteLine("[similarity-843-product-extractor] PASS static PNG parity, publication guard, APNG/non-PNG rejection, stale/cancel and source preservation");
     }
 
     // Eight disjoint 8-bit slices: any <=6-bit neighbor has at least two

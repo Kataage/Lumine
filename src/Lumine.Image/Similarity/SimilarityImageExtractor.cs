@@ -1,0 +1,207 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using Lumine.Core;
+using Lumine.Core.Similarity;
+
+namespace Lumine.Image.Similarity;
+
+public enum SimilarityExtractionStatus
+{
+    Ready, Unsupported, BudgetExceeded
+}
+
+// A normalized raster digest is diagnostic evidence, not proof of byte
+// identity. The durable candidate descriptor is the fixed 48-byte fingerprint.
+public sealed record SimilarityExtractionResult(
+    SimilarityExtractionStatus Status, SimilarityFingerprint? Fingerprint,
+    string? RasterSha256, int Width, int Height, string Reason);
+
+/// <summary>
+/// Explicit single-source v1 extraction, initially static PNG only. No
+/// automatic scan, queue, native model, disk cache, or user metadata mutation.
+/// The caller must authorize and resolve the catalog path before entry.
+/// A held read guard spans extraction and the awaited publication callback.
+/// A transient I/O/native/cancellation error throws; never publish as Invalid.
+/// </summary>
+public static class SimilarityImageExtractor
+{
+    public const int DescriptorVersion = 1;
+    public const long MaxEncodedBytes = 128L * 1024 * 1024;
+    public const long MaxDecodedBytes = 128L * 1024 * 1024;
+    public const int MaxDimension = 16384;
+    private const int Grid=32, Stripe=16, MaxChunks=65536;
+    private static readonly double[,] Cos=BuildCos();
+
+    public static Task<T> ExtractAndPublishAsync<T>(
+        FullResolutionSource source, Func<SimilarityExtractionResult,CancellationToken,Task<T>> publish,
+        CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(publish);
+        ArgumentException.ThrowIfNullOrWhiteSpace(source.SourcePath);
+        ArgumentOutOfRangeException.ThrowIfNegative(source.FileSize);
+        if(source.SourceIdentity is not string identity ||
+           !FileSourceIdentityProbe.IsValid(identity) ||
+           FileSourceIdentityProbe.GetKind(identity)==FileSourceIdentityKind.Sha256 ||
+           !string.Equals(FileSourceIdentityProbe.Normalize(identity),identity,StringComparison.Ordinal))
+            throw new ArgumentException("Canonical fast source identity required.",nameof(source));
+        return Task.Run(()=>RunAsync(source,publish,token),token);
+    }
+
+    private static async Task<T> RunAsync<T>(FullResolutionSource source,
+        Func<SimilarityExtractionResult,CancellationToken,Task<T>> publish,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var guard=new FileStream(source.SourcePath,FileMode.Open,FileAccess.Read,FileShare.Read,
+            64*1024,FileOptions.SequentialScan);
+        Validate(guard,source,token);
+        SimilarityExtractionResult result;
+        if(source.FileSize>MaxEncodedBytes)
+            result=Unavailable(SimilarityExtractionStatus.BudgetExceeded,"encoded-byte-budget");
+        else
+        {
+            string? reason=CheckStaticPng(guard,token);
+            if(reason is not null)
+                result=Unavailable(SimilarityExtractionStatus.Unsupported,reason);
+            else
+            {
+                using var prepared=await FullResolutionDecoder.PrepareAsync(source,token).ConfigureAwait(false);
+                var info=prepared.Info;
+                if(!string.Equals(info.Format,"png",StringComparison.OrdinalIgnoreCase))
+                    result=Unavailable(SimilarityExtractionStatus.Unsupported,"not-png");
+                else if(info.Width>MaxDimension||info.Height>MaxDimension||info.EstimatedRgbaBytes>MaxDecodedBytes)
+                    result=Unavailable(SimilarityExtractionStatus.BudgetExceeded,"decoded-pixel-budget",info.Width,info.Height);
+                else if(info.Width<Grid||info.Height<Grid)
+                    result=Unavailable(SimilarityExtractionStatus.Unsupported,"minimum-grid-dimension",info.Width,info.Height);
+                else
+                    result=await ExtractPrepared(prepared,token).ConfigureAwait(false);
+            }
+        }
+        Validate(guard,source,token);
+        // Do not throw a new cancellation after a successful durable
+        // publication. The repository owns the final transaction boundary.
+        return await publish(result,token).ConfigureAwait(false);
+    }
+
+    private static SimilarityExtractionResult Unavailable(SimilarityExtractionStatus status,string reason,int w=0,int h=0)
+        =>new(status,null,null,w,h,reason);
+
+    private static void Validate(FileStream guard,FullResolutionSource source,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var stat=new FileInfo(source.SourcePath);
+        var identity=FileSourceIdentityProbe.ReadFast(guard,token);
+        if(!stat.Exists||stat.Length!=source.FileSize||guard.Length!=source.FileSize||
+            stat.LastWriteTimeUtc.Ticks!=source.ModifiedAtUtcTicks||identity is null||
+            !string.Equals(identity.Value,source.SourceIdentity,StringComparison.Ordinal))
+            throw new IOException("Similarity source changed or cannot be verified.");
+    }
+
+    // Parse only container framing under the guard, seek across chunk payloads.
+    // Reject APNG even if a decoder would silently return its first frame.
+    // PNG decoder still owns CRC/pixel validation; no claim of full PNG validity.
+    private static string? CheckStaticPng(FileStream file,CancellationToken token)
+    {
+        Span<byte> header=stackalloc byte[8];
+        if(file.Length<8)return "not-png";
+        file.Position=0;file.ReadExactly(header);
+        if(!header.SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}))return "not-png";
+        bool seenIdat=false;
+        for(int i=0;i<MaxChunks;i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if(file.Length-file.Position<12)throw new InvalidDataException("Truncated PNG chunk.");
+            file.ReadExactly(header);
+            uint length=BinaryPrimitives.ReadUInt32BigEndian(header[..4]);
+            var type=header[4..];
+            if(length>int.MaxValue||file.Length-file.Position<(long)length+4)
+                throw new InvalidDataException("Invalid PNG chunk length.");
+            if(i==0&&(!type.SequenceEqual("IHDR"u8)||length!=13))
+                throw new InvalidDataException("Invalid PNG header.");
+            if(type.SequenceEqual("acTL"u8)||type.SequenceEqual("fcTL"u8)||type.SequenceEqual("fdAT"u8))
+                return "animated-png";
+            if(type.SequenceEqual("IDAT"u8))seenIdat=true;
+            file.Position+=(long)length+4;
+            if(type.SequenceEqual("IEND"u8))
+            {
+                if(length!=0||!seenIdat)throw new InvalidDataException("Invalid PNG terminator.");
+                return file.Position==file.Length?null:"png-trailing-data";
+            }
+        }
+        return "png-chunk-budget";
+    }
+
+    private static async Task<SimilarityExtractionResult> ExtractPrepared(FullResolutionPreparedSource prepared,CancellationToken token)
+    {
+        int w=prepared.Info.Width,h=prepared.Info.Height;
+        double[] gray=new double[Grid*Grid],dh=new double[72];
+        int[] counts=new int[gray.Length],dc=new int[dh.Length];
+        using var digest=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] shape=new byte[8];
+        BinaryPrimitives.WriteInt32LittleEndian(shape.AsSpan(0,4),w);
+        BinaryPrimitives.WriteInt32LittleEndian(shape.AsSpan(4,4),h);
+        digest.AppendData(shape);
+        int nextY=0;
+        await FullResolutionDecoder.DecodePreparedAsync(prepared,MaxDecodedBytes,stripe=>
+        {
+            if(stripe.Y!=nextY||stripe.Width!=w||stripe.RowBytes!=w*4||stripe.Height<=0||
+                stripe.Height>h-nextY||stripe.RgbaBytes.Length<checked(stripe.Height*stripe.RowBytes))
+                throw new InvalidDataException("Invalid decoder stripe.");
+            for(int row=0;row<stripe.Height;row++)
+            {
+                token.ThrowIfCancellationRequested();
+                int y=stripe.Y+row;
+                digest.AppendData(stripe.RgbaBytes,row*stripe.RowBytes,stripe.RowBytes);
+                for(int x=0;x<w;x++)
+                {
+                    int i=row*stripe.RowBytes+x*4;
+                    double a=stripe.RgbaBytes[i+3]/255d;
+                    double r=stripe.RgbaBytes[i]*a+255*(1-a);
+                    double g=stripe.RgbaBytes[i+1]*a+255*(1-a);
+                    double b=stripe.RgbaBytes[i+2]*a+255*(1-a);
+                    double l=.2126*r+.7152*g+.0722*b;
+                    int c=(y*Grid/h)*Grid+x*Grid/w;
+                    gray[c]+=l;counts[c]++;
+                    int d=(y*8/h)*9+x*9/w;
+                    dh[d]+=l;dc[d]++;
+                }
+            }
+            nextY+=stripe.Height;
+        },stripeHeight:Stripe,cancellationToken:token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if(nextY!=h||counts.Any(x=>x==0)||dc.Any(x=>x==0))
+            throw new InvalidDataException("Incomplete similarity raster.");
+        for(int i=0;i<gray.Length;i++)gray[i]/=counts[i];
+        for(int i=0;i<dh.Length;i++)dh[i]/=dc[i];
+        ulong d64=0;
+        for(int y=0;y<8;y++)for(int x=0;x<8;x++)
+            if(dh[y*9+x+1]>dh[y*9+x])d64|=1UL<<(y*8+x);
+        double[,] temp=new double[Grid,16],freq=new double[16,16];
+        for(int y=0;y<Grid;y++)for(int k=0;k<16;k++)for(int x=0;x<Grid;x++)
+            temp[y,k]+=gray[y*Grid+x]*Cos[k,x];
+        for(int ky=0;ky<16;ky++)for(int kx=0;kx<16;kx++)for(int y=0;y<Grid;y++)
+            freq[ky,kx]+=temp[y,kx]*Cos[ky,y];
+        ulong[] Bits(int side)
+        {
+            double[] v=new double[side*side-1];int n=0;
+            for(int y=0;y<side;y++)for(int x=0;x<side;x++)
+                if(x!=0||y!=0)v[n++]=freq[y,x];
+            double[] sorted=(double[])v.Clone();Array.Sort(sorted);
+            double median=sorted[sorted.Length/2];
+            ulong[] bits=new ulong[(v.Length+63)/64];
+            for(int i=0;i<v.Length;i++)if(v[i]>median+1e-8)bits[i/64]|=1UL<<(i%64);
+            return bits;
+        }
+        ulong[] p=Bits(16);
+        var fingerprint=new SimilarityFingerprint(d64,Bits(8)[0],p[0],p[1],p[2],p[3]);
+        return new(SimilarityExtractionStatus.Ready,fingerprint,
+            Convert.ToHexString(digest.GetHashAndReset()),w,h,"static-png-v1");
+    }
+    private static double[,] BuildCos()
+    {
+        var c=new double[16,Grid];
+        for(int k=0;k<16;k++)for(int x=0;x<Grid;x++)
+            c[k,x]=Math.Cos(Math.PI*(x+.5)*k/Grid)*Math.Sqrt((k==0?1d:2d)/Grid);
+        return c;
+    }
+}
