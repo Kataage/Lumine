@@ -88,7 +88,9 @@ def run(exe, archive, raw, work, evidence, fetch=False):
     }.items()):
         raise ValueError("holdout evidence has unexpected provenance")
     summary = {str(k): score(oracle, report, "holdout", k, POLICY_SHA256) for k in (1, 5, 10)}
-    evidence.mkdir()
+    # Hosted checkout need not have an artifacts directory yet. Keep the
+    # leaf exclusive so an existing report cannot be replaced.
+    evidence.mkdir(parents=True)
     (evidence / "pilot-holdout-result.json").write_bytes(report_path.read_bytes())
     (evidence / "pilot-holdout-score.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     (evidence / "policy.json").write_bytes(policy_bytes)

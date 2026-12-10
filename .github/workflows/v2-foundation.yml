@@ -243,7 +243,7 @@ jobs:
       github.event.action == 'synchronize' &&
       github.event.pull_request.number == 844 &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.before == '6c66e419a2a6454efa4a6085a2074f3b8fcbbab3'
+      github.event.before == '7577075ec4cfe309d7dfdc472632f19b5f485cfd'
     runs-on: windows-latest
     timeout-minutes: 12
     permissions:
