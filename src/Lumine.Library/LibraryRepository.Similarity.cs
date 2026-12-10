@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 using Lumine.Core;
 using Lumine.Core.Similarity;
 using Microsoft.Data.Sqlite;
@@ -51,6 +52,10 @@ public static class SimilarityDescriptorContract
 // No live read transaction or global cache. Never silently treat unavailable
 // assets or out-of-date snapshots as complete. UI session invalidation and
 // fresh source validation before actions are separate integration work.
+public sealed record SimilaritySnapshotEvidence(string CatalogIdentity,long LibraryId,
+    int DescriptorVersion,long Total,long Ready,long Unsupported,long Invalid,string ReadyRowsSha256);
+
+// Historical evidence of search inputs, not a filesystem freshness token.
 public sealed class SimilarityCatalogSnapshot
 {
     private readonly SimilarityCandidateRow[] _rows;
@@ -68,6 +73,46 @@ public sealed class SimilarityCatalogSnapshot
     public long Invalid { get; }
     public long Unknown => TotalAssets-Ready-Unsupported-Invalid;
     public bool AllReady => Ready==TotalAssets;
+
+    // Only explicit review checks pay the O(ready rows) cost. The hash
+    // covers canonical fixed-width row content, not physical file bytes.
+    // Unknown/unsupported/invalid asset identities are not enumerated;
+    // their aggregate coverage counts are included in the evidence record.
+    public SimilaritySnapshotEvidence GetEvidence(CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var sha=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> data=stackalloc byte[64];
+        for(int i=0;i<_rows.Length;i++)
+        {
+            if((i&1023)==0)token.ThrowIfCancellationRequested();
+            var row=_rows[i];var h=row.Fingerprint;
+            BinaryPrimitives.WriteInt64LittleEndian(data[..8],row.AssetId);
+            BinaryPrimitives.WriteInt64LittleEndian(data.Slice(8,8),row.SourceRevision);
+            BinaryPrimitives.WriteUInt64LittleEndian(data.Slice(16,8),h.D64);
+            BinaryPrimitives.WriteUInt64LittleEndian(data.Slice(24,8),h.P63);
+            BinaryPrimitives.WriteUInt64LittleEndian(data.Slice(32,8),h.P255A);
+            BinaryPrimitives.WriteUInt64LittleEndian(data.Slice(40,8),h.P255B);
+            BinaryPrimitives.WriteUInt64LittleEndian(data.Slice(48,8),h.P255C);
+            BinaryPrimitives.WriteUInt64LittleEndian(data.Slice(56,8),h.P255D);
+            sha.AppendData(data);
+        }
+        token.ThrowIfCancellationRequested();
+        return new(CatalogIdentity,LibraryId,SimilarityDescriptorContract.Version,TotalAssets,Ready,
+            Unsupported,Invalid,Convert.ToHexString(sha.GetHashAndReset()));
+    }
+
+    public bool ContainsReadyRevision(long assetId,long revision)
+    {
+        int lo=0,hi=_rows.Length-1;
+        while(lo<=hi)
+        {
+            int m=lo+(hi-lo)/2;
+            if(_rows[m].AssetId==assetId)return _rows[m].SourceRevision==revision;
+            if(_rows[m].AssetId<assetId)lo=m+1;else hi=m-1;
+        }
+        return false;
+    }
 
     // Caller holds the verified source guard during query extraction.
     // Original descriptor and displayed revision must match this snapshot.

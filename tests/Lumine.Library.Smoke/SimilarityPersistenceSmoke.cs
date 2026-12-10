@@ -52,6 +52,18 @@ internal static class SimilarityPersistenceSmoke
         Require(found.MatchCount==1&&found.Candidates.Single().AssetId==b.AssetId,"scope and self exclusion");
         var all=snapshot.Search(a.AssetId,new(64,63,255,64));
         Require(all.MatchCount==2&&all.Candidates.Last().Distances==new SimilarityDistances(64,63,255),"48-byte codec roundtrip");
+        var evidence=snapshot.GetEvidence();
+        Require(evidence==(await repo.LoadSimilaritySnapshotAsync(library.Id)).GetEvidence()&&
+            snapshot.ContainsReadyRevision(a.AssetId,a.Revision)&&!snapshot.ContainsReadyRevision(a.AssetId,a.Revision+1),
+            "stable snapshot evidence and revision");
+        Require(await repo.StoreSimilaritySignatureAsync(x,SimilaritySignatureStatus.Ready,high),"foreign signature changed");
+        Require(evidence==(await repo.LoadSimilaritySnapshotAsync(library.Id)).GetEvidence(),"foreign library excluded from evidence");
+        Require(await repo.StoreSimilaritySignatureAsync(b,SimilaritySignatureStatus.Ready,high),"same revision descriptor changed");
+        var changedEvidence=(await repo.LoadSimilaritySnapshotAsync(library.Id)).GetEvidence();
+        Require(changedEvidence.Ready==evidence.Ready&&changedEvidence.ReadyRowsSha256!=evidence.ReadyRowsSha256,
+            "same-count descriptor change invalidates observation");
+        Require(await repo.StoreSimilaritySignatureAsync(b,SimilaritySignatureStatus.Ready,zero),"restore fixture descriptor");
+        Require(evidence==(await repo.LoadSimilaritySnapshotAsync(library.Id)).GetEvidence(),"identical evidence restored");
         // Source update makes stored evidence stale. Detached old snapshot is
         // explicitly historical; callers must reload before any action.
         await repo.UpsertAssetsAsync(library.Id,[new AssetUpsert("2.png",999,now.AddSeconds(1))]);
@@ -59,6 +71,9 @@ internal static class SimilarityPersistenceSmoke
         var reopened=new LibraryRepository(new LibraryDatabase(path));
         var fresh=await reopened.LoadSimilaritySnapshotAsync(library.Id);
         Require(fresh.Ready==2&&fresh.Unknown==2&&fresh.Search(a.AssetId,new(0,0,0,64)).MatchCount==0,"stale excluded on reopen");
+        Require(fresh.GetEvidence()!=evidence&&!fresh.ContainsReadyRevision(b.AssetId,b.Revision),
+            "catalog revision invalidates historical observation");
+        Console.WriteLine("[similarity-843-observation] PASS stable evidence, cross-library isolation, same-count descriptor and revision changes");
         using(var stop=new CancellationTokenSource())
         {
             stop.Cancel();
