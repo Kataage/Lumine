@@ -288,6 +288,7 @@ internal static class ImageSimilarityComparison
         }
         await CompareSourceContracts(dir);
         await CompareDerivatives(dir);
+        ExactByteComparison.Run(dir);
         CompareIndex();
         Console.WriteLine("[similarity-843-suite] PASS stable decoder fixtures, byte/pixel distinction, deterministic features, cancellation and exact Hamming parity");
     }
