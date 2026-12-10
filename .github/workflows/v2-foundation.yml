@@ -459,8 +459,18 @@ jobs:
           }
 
       - name: Enforce Viewer default two-row performance acceptance
+        id: viewer-prefetch2-acceptance
         shell: pwsh
         run: ./build/Test-ViewerPerformance.ps1 -BenchmarkDirectory "artifacts/benchmarks/viewer-prefetch2" -ExpectedPrefetchRows 2
+
+      - name: Preserve failed two-row Viewer evidence
+        if: ${{ always() && steps.viewer-prefetch2-acceptance.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-viewer-prefetch2-failed-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: artifacts/benchmarks/viewer-prefetch2/viewer-*.json
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Compare Viewer one-row versus default two-row readiness
         shell: pwsh
