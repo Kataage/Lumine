@@ -10,8 +10,8 @@ using Lumine.Library;
 namespace Lumine.App;
 
 // Explicit modal search, no work at construction/open. This initial mounted
-// UI exposes numeric evidence and explicit pair previews; relation confirmation
-// is a separate stage. Operations joined on close/runtime retirement.
+// UI exposes evidence, pair previews and explicit non-destructive relations.
+// Operations are joined on close/runtime retirement.
 internal sealed class SimilaritySearchDialog
 {
     private sealed record Candidate(SimilarityReviewTarget Target,string Name,string Evidence)
@@ -23,6 +23,23 @@ internal sealed class SimilaritySearchDialog
     private readonly SimilarityAnalysisCoordinator _coordinator;
     private readonly SimilarityReviewSession _session;
     private readonly SimilarityReviewSource _source;
+    private readonly string _sourceName;
+    private readonly ComboBox _direction=new();
+    private readonly ComboBox _relationType=new()
+    {
+        ItemsSource=new[]{"variation","img2img","inpaint","outpaint","upscale","crop","edit","animation","reference"}
+    };
+    private readonly TextBox _relationNote=LumineDesign.ConfigureTextBox(new TextBox
+    {
+        PlaceholderText="任意のメモ",MaxLength=4096
+    });
+    private readonly StackPanel _relationForm=new(){IsVisible=false,Spacing=4};
+    private Button _openRelation=null!,_saveRelation=null!,_undoRelation=null!;
+    private SimilarityVisualPairResult? _displayedReview;
+    private (SimilarityRelationReceipt Receipt,string Description)? _lastRelation;
+    private readonly TextBlock _relationStatus=Text("");
+    private readonly TextBlock _undoTarget=Text("");
+    private bool _writingRelation,_closeRequested;
     private readonly CancellationTokenSource _lifetime=new();
     private readonly List<Button> _commands=[];
     private readonly ListBox _list=new(){MinHeight=80,MaxHeight=240};
@@ -44,7 +61,7 @@ internal sealed class SimilaritySearchDialog
 
     internal SimilaritySearchDialog(Window owner,LibraryRepository repository,SimilarityReviewSource source,string displayName)
     {
-        _repository=repository;_source=source;
+        _repository=repository;_source=source;_sourceName=displayName;
         _coordinator=new(repository);_session=new(_coordinator);_session.SetSource(source);
         _window=CreativeArchiveDialogs.CreateDialog(owner,"類似画像を探す",820,720);
         var body=new StackPanel{Spacing=8};
@@ -80,20 +97,41 @@ internal sealed class SimilaritySearchDialog
         _visual=ButtonFor("画像を並べて比較",()=>CompareAsync(1));actions.Children.Add(_visual);
         _geometry=ButtonFor("回転・切り抜きを比較",()=>CompareAsync(2));actions.Children.Add(_geometry);
         body.Children.Add(actions);body.Children.Add(_preview.Control);body.Children.Add(_details);body.Children.Add(_status);
+        _openRelation=ButtonFor("比較した画像を関連付ける",OpenRelationAsync);
+        body.Children.Add(_openRelation);
+        _relationForm.Children.Add(Text("親 → 子の方向と種類を選んでください。画像ファイルは変更しません。"));
+        AutomationProperties.SetName(_direction,"関連付けの方向");
+        AutomationProperties.SetName(_relationType,"関連付けの種類");
+        AutomationProperties.SetName(_relationNote,"関連付けのメモ");
+        _relationForm.Children.Add(Field("方向",_direction));
+        _relationForm.Children.Add(Field("種類",_relationType));
+        _relationForm.Children.Add(Field("メモ",_relationNote));
+        var relationActions=new WrapPanel();
+        _saveRelation=ButtonFor("この内容で関連付けを保存",SaveRelationAsync);
+        relationActions.Children.Add(_saveRelation);
+        relationActions.Children.Add(ButtonFor("関連付けの入力を閉じる",()=>{ResetRelationForm();return Task.CompletedTask;}));
+        _relationForm.Children.Add(relationActions);
+        body.Children.Add(_relationForm);
+        _undoRelation=ButtonFor("最後に作成した関連付けを取り消す",UndoRelationAsync);
+        body.Children.Add(_undoTarget);
+        body.Children.Add(_undoRelation);
+        _direction.SelectionChanged+=(_,_)=>RefreshButtons();
+        _relationType.SelectionChanged+=(_,_)=>RefreshButtons();
+        body.Children.Add(_relationStatus);
         var root=new Grid{RowDefinitions=new RowDefinitions("*,Auto"),Margin=new Thickness(12)};
         root.Children.Add(new ScrollViewer{Content=body});
         var close=LumineDesign.ConfigureSecondaryButton(new Button{Content="閉じる",HorizontalAlignment=HorizontalAlignment.Right});
         close.Click+=(_,_)=>RequestClose();Grid.SetRow(close,1);root.Children.Add(close);
         _window.Content=root;
-        _window.Closing+=(_,_)=>MarkClosed();
+        _window.Closing+=(_,e)=>{if(_writingRelation)e.Cancel=true;else MarkClosed();};
         _window.Closed+=(_,_)=>MarkClosed();
         RefreshButtons();
     }
     private static TextBlock Text(string text)=>new(){Text=text,TextWrapping=TextWrapping.Wrap,Foreground=LumineDesign.Foreground};
     private static TextBox Radius(string placeholder)=>LumineDesign.ConfigureTextBox(new TextBox{PlaceholderText=placeholder,MaxLength=3});
-    private static StackPanel Field(string title,TextBox input)
+    private static StackPanel Field(string title,Control input)
     {
-        AutomationProperties.SetName(input,title+"距離上限");
+        if(AutomationProperties.GetName(input) is null)AutomationProperties.SetName(input,title+"距離上限");
         var panel=new StackPanel{Spacing=3,Margin=new Thickness(2)};
         panel.Children.Add(Text(title));panel.Children.Add(input);return panel;
     }
@@ -110,7 +148,9 @@ internal sealed class SimilaritySearchDialog
     }
     internal void RequestClose()
     {
-        if(_closed)return;MarkClosed();_window.Close();
+        if(_closed)return;
+        if(_writingRelation){_closeRequested=true;return;}
+        MarkClosed();_window.Close();
     }
     internal async Task CloseAndDrainAsync()
     {
@@ -147,6 +187,13 @@ internal sealed class SimilaritySearchDialog
         _exact.IsEnabled=target;_visual.IsEnabled=target;_geometry.IsEnabled=target;
         _batchStop.IsEnabled=!_closed&&_batchCancellation is not null;
         _batchContinue.IsEnabled=enabled&&_batchHasMore&&_batchCursor is not null;
+        _openRelation.IsEnabled=target&&_displayedReview is not null&&!_relationForm.IsVisible;
+        _direction.IsEnabled=enabled;_relationType.IsEnabled=enabled;_relationNote.IsEnabled=enabled;
+        _saveRelation.IsEnabled=target&&_displayedReview is not null&&_relationForm.IsVisible&&
+            (_direction.SelectedIndex is 0 or 1)&&_relationType.SelectedItem is string;
+        _undoRelation.IsEnabled=enabled&&_lastRelation is not null;
+        _undoTarget.IsVisible=_lastRelation is not null;
+        _undoTarget.Text=_lastRelation is { } last?"取り消し対象："+last.Description:"";
     }
     private static int? ReadRadius(TextBox input,int max)
     {
@@ -157,6 +204,7 @@ internal sealed class SimilaritySearchDialog
     }
     private void ClearRows()
     {
+        ClearRelationReview();
         _preview.Clear();
         _binding=true;
         try{_list.ItemsSource=Array.Empty<Candidate>();_coverage.Text="";_details.Text="";}
@@ -281,7 +329,7 @@ internal sealed class SimilaritySearchDialog
     private void SelectionChanged()
     {
         if(_closed||_binding||_running)return;
-        _preview.Clear();_details.Text="";
+        ClearRelationReview();_preview.Clear();_details.Text="";
         if(_list.SelectedItem is Candidate row&&!_session.SelectTarget(row.Target))
         {_session.Invalidate();ClearRows();_status.Text="候補を再検索してください。";}
         else if(_list.SelectedItem is not Candidate)
@@ -294,7 +342,7 @@ internal sealed class SimilaritySearchDialog
     }
     private async Task CheckAsync()
     {
-        _preview.Clear();
+        ClearRelationReview();_preview.Clear();
         var completion=await _session.CheckObservationAsync(_lifetime.Token);
         if(_closed)return;
         _details.Text="";
@@ -304,7 +352,7 @@ internal sealed class SimilaritySearchDialog
     }
     private async Task CompareAsync(int mode)
     {
-        _preview.Clear();_details.Text="";
+        ClearRelationReview();_preview.Clear();_details.Text="";
         var completion=mode==0?await _session.VerifyExactAsync(_lifetime.Token):
             await _session.CompareVisualAsync(mode==2,_lifetime.Token,includePreview:true);
         if(_closed)return;
@@ -334,6 +382,95 @@ internal sealed class SimilaritySearchDialog
             }
         }
         else _details.Text="比較不能（"+s.Visual?.Status+"）";
+        if(mode!=0&&s.Visual?.Review is not null)
+            _displayedReview=_session.State.Visual;
         _status.Text="比較結果（比較時点の情報）";
+    }
+
+    private void ResetRelationForm()
+    {
+        _relationForm.IsVisible=false;
+        _direction.SelectedIndex=-1;
+        _relationType.SelectedIndex=-1;
+        _relationNote.Text="";
+    }
+
+    private void ClearRelationReview()
+    {
+        _displayedReview=null;
+        ResetRelationForm();
+    }
+
+    private Task OpenRelationAsync()
+    {
+        if(_displayedReview is null||_list.SelectedItem is not Candidate row)return Task.CompletedTask;
+        ResetRelationForm();
+        _direction.ItemsSource=new[]{$"{_sourceName} → {row.Name}",$"{row.Name} → {_sourceName}"};
+        _direction.SelectedIndex=-1;
+        _relationForm.IsVisible=true;
+        _direction.Focus();
+        return Task.CompletedTask;
+    }
+
+    private async Task SaveRelationAsync()
+    {
+        if(!_relationForm.IsVisible||_displayedReview is not { } reviewed||
+            !ReferenceEquals(reviewed,_session.State.Visual)||_list.SelectedItem is not Candidate row||
+            _session.State.Target!=row.Target||_direction.SelectedIndex is not (0 or 1)||
+            _relationType.SelectedItem is not string relationType)return;
+        bool reverse=_direction.SelectedIndex==1;
+        string label=(reverse?$"{row.Name} → {_sourceName}":$"{_sourceName} → {row.Name}")+$"（{relationType}）";
+        _writingRelation=true;
+        try
+        {
+            var result=await _coordinator.CreateReviewedRelationAsync(reviewed,reverse,relationType,
+                _relationNote.Text,_lifetime.Token);
+            if(result is {Status:SimilarityRelationActionStatus.Created,Receipt:{ } receipt})
+            {
+                _lastRelation=(receipt,label);
+                ResetRelationForm();
+                _relationStatus.Text="保存しました："+label+"。この画面で最後に作成した関連付けのみ取り消せます。";
+                _status.Text="画像ファイルは変更していません。";
+            }
+            else
+            {
+                if(result.Status is SimilarityRelationActionStatus.SourceUnavailable or SimilarityRelationActionStatus.CatalogChanged)
+                {
+                    _session.Invalidate();ClearRows();
+                }
+                _relationStatus.Text=result.Status switch
+                {
+                    SimilarityRelationActionStatus.AlreadyExists=>"同じ関連付けが既にあります。上書きしていません。",
+                    SimilarityRelationActionStatus.Busy=>"別の画像解析が実行中です。後でもう一度お試しください。",
+                    _=>"比較した画像の現在状態を確認できません。再検索・比較してください。"
+                };
+                _status.Text="関連付けは追加されていません。";
+            }
+        }
+        finally
+        {
+            _writingRelation=false;
+            if(_closeRequested)RequestClose();
+        }
+    }
+
+    private async Task UndoRelationAsync()
+    {
+        if(_lastRelation is not { } last)return;
+        _writingRelation=true;
+        try
+        {
+            bool removed=await _coordinator.UndoReviewedRelationAsync(last.Receipt,_lifetime.Token);
+            _lastRelation=null;
+            _relationStatus.Text=removed
+                ?"取り消しました："+last.Description
+                :"保存時の関連付けと一致しないため、現在の関連付けは変更していません。";
+            _status.Text="画像ファイルは変更していません。";
+        }
+        finally
+        {
+            _writingRelation=false;
+            if(_closeRequested)RequestClose();
+        }
     }
 }
