@@ -64,10 +64,35 @@ internal static class SimilarityPersistenceSmoke
             "same-count descriptor change invalidates observation");
         Require(await repo.StoreSimilaritySignatureAsync(b,SimilaritySignatureStatus.Ready,zero),"restore fixture descriptor");
         Require(evidence==(await repo.LoadSimilaritySnapshotAsync(library.Id)).GetEvidence(),"identical evidence restored");
+        var relation=await repo.CreateReviewedSimilarityRelationAsync(a,b,"variation","manual review");
+        Require(relation.Status==SimilarityRelationWriteStatus.Created&&relation.Receipt is not null,
+            "guarded directed relation created");
+        var receipt=relation.Receipt??throw new InvalidOperationException("missing receipt");
+        var storedRelation=await repo.GetAssetRelationAsync(library.Id,receipt.RelationId);
+        Require(storedRelation?.Parent.Id==a.AssetId&&storedRelation.Child.Id==b.AssetId&&
+            storedRelation.RelationType=="variation"&&storedRelation.Note=="manual review","existing lineage model reused");
+        Require((await repo.CreateReviewedSimilarityRelationAsync(a,b,"variation","do not overwrite")).Status==
+            SimilarityRelationWriteStatus.AlreadyExists,"duplicate relation not overwritten");
+        Require((await repo.CreateReviewedSimilarityRelationAsync(a,x,"variation",null)).Status==
+            SimilarityRelationWriteStatus.CatalogChanged,"foreign relation rejected");
+        Require((await repo.CreateReviewedSimilarityRelationAsync(a,b with{RelativePath="wrong.png"},"variation",null)).Status==
+            SimilarityRelationWriteStatus.CatalogChanged,"review stamp path change rejected");
+        var reverse=await repo.CreateReviewedSimilarityRelationAsync(b,a,"edit",null);
+        Require(reverse.Status==SimilarityRelationWriteStatus.Created&&reverse.Receipt is not null,"explicit reverse direction");
+        Require(!await repo.UndoReviewedSimilarityRelationAsync(receipt with{CatalogIdentity=new string('F',32)})&&
+            !await repo.UndoReviewedSimilarityRelationAsync(receipt with{Note="different"}),"undo receipt guard");
+        Require(await repo.UndoReviewedSimilarityRelationAsync(receipt)&&!await repo.UndoReviewedSimilarityRelationAsync(receipt)&&
+            await repo.GetAssetRelationAsync(library.Id,receipt.RelationId) is null&&
+            await repo.GetAssetRelationAsync(library.Id,reverse.Receipt!.RelationId) is not null,"exact undo preserves other relation");
+        Require(await repo.UndoReviewedSimilarityRelationAsync(reverse.Receipt!),"reverse fixture cleanup");
+        Require(evidence==(await repo.LoadSimilaritySnapshotAsync(library.Id)).GetEvidence(),"relations do not change search evidence");
         // Source update makes stored evidence stale. Detached old snapshot is
         // explicitly historical; callers must reload before any action.
         await repo.UpsertAssetsAsync(library.Id,[new AssetUpsert("2.png",999,now.AddSeconds(1))]);
         Require(!await repo.StoreSimilaritySignatureAsync(b,SimilaritySignatureStatus.Ready,zero),"stale publish rejected");
+        Require((await repo.CreateReviewedSimilarityRelationAsync(a,b,"variation",null)).Status==
+            SimilarityRelationWriteStatus.CatalogChanged,"stale revision relation rejected");
+        Console.WriteLine("[similarity-843-relation] PASS explicit direction, transactional stamp guard, duplicate protection and exact undo");
         var reopened=new LibraryRepository(new LibraryDatabase(path));
         var fresh=await reopened.LoadSimilaritySnapshotAsync(library.Id);
         Require(fresh.Ready==2&&fresh.Unknown==2&&fresh.Search(a.AssetId,new(0,0,0,64)).MatchCount==0,"stale excluded on reopen");

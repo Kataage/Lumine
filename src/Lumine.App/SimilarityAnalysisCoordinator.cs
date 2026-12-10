@@ -22,8 +22,11 @@ internal sealed record SimilarityExactPairResult(SimilarityExactPairStatus Statu
     SimilarityByteEvidence? Evidence=null);
 
 internal enum SimilarityVisualPairStatus { Compared, Unsupported, BudgetExceeded, Busy, SourceUnavailable, CatalogChanged }
+internal sealed record SimilarityReviewedPair(SimilaritySourceStamp Left,SimilaritySourceStamp Right);
 internal sealed record SimilarityVisualPairResult(SimilarityVisualPairStatus Status,SimilarityVisualEvidence? Evidence=null,
-    IReadOnlyList<SimilarityGeometryEvidence>? Geometry=null);
+    IReadOnlyList<SimilarityGeometryEvidence>? Geometry=null,SimilarityReviewedPair? Review=null);
+internal enum SimilarityRelationActionStatus { Created, AlreadyExists, ReviewRequired, SourceUnavailable, CatalogChanged, Busy }
+internal sealed record SimilarityRelationActionResult(SimilarityRelationActionStatus Status,SimilarityRelationReceipt? Receipt=null);
 
 internal sealed record SimilarityQueryObservation(SimilaritySourceStamp Source,SimilaritySnapshotEvidence Snapshot);
 internal sealed record SimilarityNearQueryResult(SimilarityVisualPairStatus Status,
@@ -268,7 +271,7 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                                         return new(SimilarityVisualPairStatus.SourceUnavailable);
                                     if(!await repository.AreSimilarityPairSourcesCurrentAsync(a,b,innerToken).ConfigureAwait(false))
                                         return new(SimilarityVisualPairStatus.CatalogChanged);
-                                    return new(SimilarityVisualPairStatus.Compared,evidence,geometry);
+                                    return new(SimilarityVisualPairStatus.Compared,evidence,geometry,new SimilarityReviewedPair(a,b));
                                 },ct,includeDetailedGrid:true).ConfigureAwait(false);
                         },token,includeDetailedGrid:true).ConfigureAwait(false);
                 }
@@ -427,6 +430,50 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
             stat.LastWriteTimeUtc.Ticks==stamp.ModifiedUtcTicks&&stamp.Identity is not null&&
             string.Equals(FileSourceIdentityProbe.ReadFast(guard,token)?.Value,stamp.Identity,StringComparison.Ordinal);
     }
+
+    // Only an explicitly reviewed visual pair is eligible. The user must
+    // choose direction and relation type; similarity scores never do so.
+    // UI confirmation is still required by the future caller.
+    internal async Task<SimilarityRelationActionResult> CreateReviewedRelationAsync(
+        SimilarityVisualPairResult reviewed,bool reverse,string relationType,string? note,
+        CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(reviewed);
+        token.ThrowIfCancellationRequested();
+        if(reviewed.Status!=SimilarityVisualPairStatus.Compared||reviewed.Evidence is null||reviewed.Review is not { } pair)
+            return new(SimilarityRelationActionStatus.ReviewRequired);
+        if(!await Owner.WaitAsync(0,token).ConfigureAwait(false))return new(SimilarityRelationActionStatus.Busy);
+        try
+        {
+            return await Task.Run(async ()=>
+            {
+                var a=pair.Left;var b=pair.Right;
+                if(!TryResolve(a,out string left)||!TryResolve(b,out string right))
+                    return new SimilarityRelationActionResult(SimilarityRelationActionStatus.SourceUnavailable);
+                try
+                {
+                    using var leftGuard=OpenExactDiscoveryGuard(left);
+                    using var rightGuard=OpenExactDiscoveryGuard(right);
+                    if(!MatchesGuard(leftGuard,left,a,token)||!MatchesGuard(rightGuard,right,b,token))
+                        return new(SimilarityRelationActionStatus.SourceUnavailable);
+                    var result=await repository.CreateReviewedSimilarityRelationAsync(reverse?b:a,reverse?a:b,
+                        relationType,note,token).ConfigureAwait(false);
+                    return result.Status switch
+                    {
+                        SimilarityRelationWriteStatus.Created=>new(SimilarityRelationActionStatus.Created,result.Receipt),
+                        SimilarityRelationWriteStatus.AlreadyExists=>new(SimilarityRelationActionStatus.AlreadyExists),
+                        _=>new(SimilarityRelationActionStatus.CatalogChanged)
+                    };
+                }
+                catch(IOException){return new(SimilarityRelationActionStatus.SourceUnavailable);}
+                catch(UnauthorizedAccessException){return new(SimilarityRelationActionStatus.SourceUnavailable);}
+            },token).ConfigureAwait(false);
+        }
+        finally{Owner.Release();}
+    }
+
+    internal Task<bool> UndoReviewedRelationAsync(SimilarityRelationReceipt receipt,CancellationToken token=default)
+        =>Task.Run(()=>repository.UndoReviewedSimilarityRelationAsync(receipt,token),token);
 
     // Same conservative local-fixed-drive/reparse policy as existing
     // generation/reuse operations. This is a path preflight, not a general

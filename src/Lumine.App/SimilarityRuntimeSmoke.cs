@@ -171,11 +171,25 @@ internal static class SimilarityRuntimeSmoke
             Require((await service.CompareVisualPairAsync(snapshot.CatalogIdentity,lib.Id,
                 a.Id,a.SourceRevision,b.Id,b.SourceRevision+1,token).ConfigureAwait(false)).Status==
                 SimilarityVisualPairStatus.CatalogChanged,"visual stale displayed revision rejected");
+            Require((await service.CreateReviewedRelationAsync(new(SimilarityVisualPairStatus.SourceUnavailable),
+                false,"variation",null,token).ConfigureAwait(false)).Status==SimilarityRelationActionStatus.ReviewRequired,
+                "relation requires reviewed pair");
+            var link=await service.CreateReviewedRelationAsync(visual,true,"edit","explicit reverse",token).ConfigureAwait(false);
+            Require(link.Status==SimilarityRelationActionStatus.Created&&link.Receipt is { } receipt&&
+                receipt.ParentAssetId==b.Id&&receipt.ChildAssetId==a.Id,"explicit reviewed direction");
+            var relationReceipt=link.Receipt??throw new InvalidOperationException("relation receipt missing");
+            Require((await service.CreateReviewedRelationAsync(visual,true,"edit","other note",token).ConfigureAwait(false)).Status==
+                SimilarityRelationActionStatus.AlreadyExists,"no duplicate overwrite");
+            Require(await service.UndoReviewedRelationAsync(relationReceipt,token).ConfigureAwait(false)&&
+                !await service.UndoReviewedRelationAsync(relationReceipt,token).ConfigureAwait(false),
+                "undo only created relation");
             string changed=Path.Combine(images,b.RelativePath);
             Require((await File.ReadAllBytesAsync(changed,token).ConfigureAwait(false)).SequenceEqual(png),"copy unchanged");
             // Actual source mutation before catalog sync must not publish
             // under the old stamp. I/O failure remains distinct from invalid.
             await File.AppendAllTextAsync(changed,"changed",token).ConfigureAwait(false);
+            Require((await service.CreateReviewedRelationAsync(visual,false,"variation",null,token).ConfigureAwait(false)).Status==
+                SimilarityRelationActionStatus.SourceUnavailable,"unsynced source change blocks relation");
             Require((await service.VerifyExactPairAsync(snapshot.CatalogIdentity,lib.Id,
                 a.Id,a.SourceRevision,b.Id,b.SourceRevision,token).ConfigureAwait(false)).Status==
                 SimilarityExactPairStatus.SourceUnavailable,"unsynced source change is unknown, not different");
