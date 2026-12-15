@@ -1,0 +1,44 @@
+name: Lumine 843 Windows prefetch A-B (diagnostic only)
+
+on:
+  push:
+    branches: [diagnostic/843-prefetch-windows-ab]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diagnostic-843-prefetch-windows-ab
+  cancel-in-progress: true
+
+jobs:
+  windows-prefetch-ab:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: baseline/global.json
+      - name: Compare Windows NativeAOT on synthetic fixtures
+        shell: pwsh
+        run: |
+          python candidate/tests/research/prefetch_843/run_windows_ab.py --baseline baseline --candidate candidate --output "${{ runner.temp }}/lumine-ab"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain numeric evidence only
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: prefetch-843-ab-${{ github.run_id }}
+          path: ${{ runner.temp }}/lumine-ab/evidence/*.json
+          if-no-files-found: warn
+          retention-days: 14

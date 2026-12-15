@@ -97,6 +97,97 @@ public sealed class ThumbnailViewerControl : UserControl
     // realized row. Fast scroll repeatedly supersedes the previous range.
     private CancellationTokenSource? _lookaheadCancellation;
     private Task? _lookaheadTask;
+    private (CancellationToken Token, ViewerSession Session, int Columns,
+        int Direction, int First, int Last)? _deferredAdjacent;
+    private static readonly TimeSpan DeferredViewportLifetime = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan DeferredRetryBudget = TimeSpan.FromSeconds(1);
+    private bool _deferredCheckPosted;
+    private long _readinessRearms;
+    private Action? _deferredDecoderIdle;
+    private int _decoderCheckPosted;
+
+    private void ClearDeferredAdjacent()
+    {
+        if (_deferredAdjacent is { } deferred && _deferredDecoderIdle is { } handler)
+            deferred.Session.BitmapCache.DecodersBecameIdle -= handler;
+        _deferredDecoderIdle = null;
+        _deferredAdjacent = null;
+    }
+
+    private void OnDeferredDecodersIdle()
+    {
+        if (Interlocked.Exchange(ref _decoderCheckPosted, 1) != 0)
+            return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            Interlocked.Exchange(ref _decoderCheckPosted, 0);
+            TryResumeDeferredAdjacent();
+        }, DispatcherPriority.Background);
+    }
+    internal long ReadinessRearmsForSmoke => _readinessRearms;
+
+    private void ArmDeferredAdjacent(ViewerSession session, int columns,
+        int direction, int first, int last, CancellationToken token)
+    {
+        if (_lookaheadCancellation is null || _lookaheadCancellation.Token != token
+            || _lookaheadTask is not { } prior || !ReferenceEquals(_session, session))
+            return;
+        ClearDeferredAdjacent();
+        _deferredAdjacent = (token, session, columns, direction, first, last);
+        _deferredDecoderIdle = OnDeferredDecodersIdle;
+        session.BitmapCache.DecodersBecameIdle += _deferredDecoderIdle;
+        _ = CheckAfterLookaheadExitAsync(prior, token);
+    }
+
+    private async Task CheckAfterLookaheadExitAsync(Task prior, CancellationToken token)
+    {
+        try { await prior.ConfigureAwait(false); }
+        catch (Exception) { return; } // Existing tracked task owns diagnostics.
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_deferredAdjacent is { } deferred && deferred.Token == token)
+                TryResumeDeferredAdjacent();
+        }, DispatcherPriority.Background);
+    }
+
+    private void QueueDeferredAdjacentCheck()
+    {
+        if (_deferredAdjacent is null || _deferredCheckPosted)
+            return;
+        _deferredCheckPosted = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _deferredCheckPosted = false;
+            TryResumeDeferredAdjacent();
+        }, DispatcherPriority.Background);
+    }
+
+    private void TryResumeDeferredAdjacent()
+    {
+        if (_deferredAdjacent is not { } d || _lookaheadTask is not { IsCompleted: true })
+            return;
+        if (_lookaheadCancellation is null || _lookaheadCancellation.Token != d.Token
+            || !ReferenceEquals(_session, d.Session) || _columns != d.Columns
+            || _lookaheadDirection != d.Direction || d.First < 0 || d.Last < d.First
+            || GetFirstVisibleRowIndex() != d.First || GetLastVisibleRowIndex() != d.Last)
+        {
+            ClearDeferredAdjacent();
+            return;
+        }
+        var remaining = DeferredViewportLifetime - Stopwatch.GetElapsedTime(_lookaheadScheduledAt);
+        if (remaining <= TimeSpan.Zero)
+        {
+            ClearDeferredAdjacent();
+            return;
+        }
+        var state = _session.Diagnostics;
+        if (!CanWarmAheadOfViewportForSmoke(state.AttachedTiles, state.ReadyTiles, state.ActiveBitmapDecodes))
+            return;
+        ClearDeferredAdjacent();
+        _readinessRearms++;
+        ScheduleLookahead(d.Direction < 0 ? d.First : d.Last, d.Columns,
+            deferredBudget: remaining < DeferredRetryBudget ? remaining : DeferredRetryBudget);
+    }
     // Monotonic admission timestamp distinguishes a seek's pending quiet
     // period from already-running I/O when genuine wheel input arrives.
     private long _lookaheadScheduledAt;
@@ -1999,6 +2090,7 @@ public sealed class ThumbnailViewerControl : UserControl
 
     private void CancelLookahead()
     {
+        ClearDeferredAdjacent();
         if (_lookaheadTask is { IsCompleted: false })
         {
             Interlocked.Increment(ref _lookaheadCancelled);
@@ -2110,8 +2202,9 @@ public sealed class ThumbnailViewerControl : UserControl
             ? Math.Min(2, previousCount + 1)
             : 1;
 
-    private void ScheduleLookahead(long rowIndex, int columns)
+    private void ScheduleLookahead(long rowIndex, int columns, TimeSpan? deferredBudget = null)
     {
+        bool nearestOnly = deferredBudget.HasValue;
         // Coalesce row attachment with offset-driven scheduling BEFORE
         // cancelling the old task. The same edge and direction need only
         // one outstanding (or completed) speculative work item.
@@ -2166,7 +2259,7 @@ public sealed class ThumbnailViewerControl : UserControl
         // A large seek can be reported while the old viewport geometry
         // is still attached. Do not reuse that old same-edge task just
         // because virtualization has not measured the new rows yet.
-        if (!isLargeJump
+        if (!nearestOnly && !isLargeJump
             && ShouldReuseScheduledLookaheadForSmoke(
                 _lookaheadTask is not null,
                 visibleEdge,
@@ -2210,7 +2303,9 @@ public sealed class ThumbnailViewerControl : UserControl
         // Cancel only this lookahead's waiters after a bounded 5s; visible
         // foreground requests own independent tokens and remain unaffected.
         // This is shorter than the unchanged 10s idle acceptance gate.
-        _lookaheadCancellation.CancelAfter(TimeSpan.FromSeconds(5));
+        // A readiness-triggered retry shares the viewport's deadline and
+        // cannot restart the regular 5s speculation window.
+        _lookaheadCancellation.CancelAfter(deferredBudget ?? TimeSpan.FromSeconds(5));
         _lookaheadScheduledAt = Stopwatch.GetTimestamp();
         _lookaheadScheduledDelay = delay;
         _lookaheadTask = PrefetchViewportLookaheadAsync(
@@ -2220,6 +2315,7 @@ public sealed class ThumbnailViewerControl : UserControl
             _lookaheadDirection,
             delay,
             farSeekTargetIndex,
+            nearestOnly,
             _lookaheadCancellation.Token);
         TrackTileLoad(_lookaheadTask);
     }
@@ -2231,6 +2327,7 @@ public sealed class ThumbnailViewerControl : UserControl
         int direction,
         TimeSpan delay,
         long farSeekTargetIndex,
+        bool nearestOnly,
         CancellationToken cancellationToken)
     {
         try
@@ -2277,7 +2374,7 @@ public sealed class ThumbnailViewerControl : UserControl
             // Snapshot once, after the initial view has had a chance to
             // finish layout. This dispatcher hop must not be bypassed:
             // _rows.GetRealizedContainers and TranslatePoint are UI-only.
-            var (beforeRow, afterRow, viewportRows) =
+            var (beforeRow, afterRow, viewportRows, firstVisible, lastVisible) =
                 await Dispatcher.UIThread.InvokeAsync(
                     () =>
                     {
@@ -2290,7 +2387,7 @@ public sealed class ThumbnailViewerControl : UserControl
                             outside.AfterRow,
                             first >= 0 && last >= first
                                 ? last - first + 1
-                                : 1);
+                                : 1, first, last);
                     });
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -2306,6 +2403,29 @@ public sealed class ThumbnailViewerControl : UserControl
                 session.Diagnostics.AttachedTiles,
                 session.Options,
                 isFarSeek: delay > session.Options.PrefetchDelay);
+            // One late recovery is limited to the nearest row using the same budget.
+            if (nearestOnly)
+            {
+                var state = session.Diagnostics;
+                if (plan.PreferredBitmapRows <= 0
+                    || !CanWarmAheadOfViewportForSmoke(
+                        state.AttachedTiles, state.ReadyTiles, state.ActiveBitmapDecodes))
+                    return;
+                var row = direction < 0 ? beforeRow : afterRow;
+                if (row < 0 || row * columns >= session.Count)
+                    row = direction < 0 ? afterRow : beforeRow;
+                var start = row * columns;
+                if (start >= 0 && start < session.Count)
+                {
+                    Interlocked.Increment(ref _lookaheadPredecodeEligible);
+                    Interlocked.Exchange(ref _lookaheadLastPredecodeStartIndex, start);
+                    await PredecodeNextRowAsync(session, start,
+                        checked((int)Math.Min(session.Count - start, columns)),
+                        cancellationToken).ConfigureAwait(false);
+                }
+                return;
+            }
+
             var beforeRows = direction < 0
                 ? plan.PreferredSourceRows
                 : plan.OppositeSourceRows;
@@ -2398,6 +2518,7 @@ public sealed class ThumbnailViewerControl : UserControl
             }
 
             var warmStartIndex = checked(preferredRow * columns);
+            var admitted = false;
             if (nextRowCount > 0
                 && warmStartIndex >= 0
                 && warmStartIndex < session.Count)
@@ -2413,6 +2534,7 @@ public sealed class ThumbnailViewerControl : UserControl
                     {
                         Interlocked.Increment(
                             ref _lookaheadPredecodeEligible);
+                        admitted = true;
                         Interlocked.Exchange(
                             ref _lookaheadLastPredecodeStartIndex,
                             warmStartIndex);
@@ -2508,6 +2630,13 @@ public sealed class ThumbnailViewerControl : UserControl
                 }
             }
 
+            if (!admitted && plan.PreferredBitmapRows > 0 && warmStartIndex >= 0
+                && warmStartIndex < session.Count && firstVisible >= 0)
+            {
+                await Dispatcher.UIThread.InvokeAsync(() => ArmDeferredAdjacent(
+                    session, columns, direction, firstVisible, lastVisible, cancellationToken));
+            }
+
             // The near requests were started before Bitmap warmup; join
             // them now so any source error is still reported, without
             // imposing an all-tiles-ready barrier on visible-ahead Bitmaps.
@@ -2551,7 +2680,7 @@ public sealed class ThumbnailViewerControl : UserControl
             // cancellation on viewport changes still own this work.
             // Far-seek lookahead reaches here only *after* its target has
             // become ready, so the newly visible position wins priority.
-            if (session.Options.PrefetchRows >= 2
+            if (admitted && session.Options.PrefetchRows >= 2
                 && plan.PreferredBitmapRows > 0)
             {
                 await Task.Delay(
@@ -4061,6 +4190,7 @@ public sealed class ThumbnailViewerControl : UserControl
 
             _isReady = true;
             _session.NotifyTileReady();
+            _owner.QueueDeferredAdjacentCheck();
         }
 
         private async Task RefreshWarmPresentationAsync(

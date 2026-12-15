@@ -167,6 +167,9 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
             "Thumbnail has neither a cache path nor encoded memory payload.");
     }
 
+    // Background callback, subscribed only during a pending adjacent-row retry.
+    internal event Action? DecodersBecameIdle;
+
     public bool TryAcquireExisting(
         ViewerThumbnail thumbnail,
         out DecodedBitmapLease? lease) =>
@@ -307,13 +310,11 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
                     }
                     finally
                     {
-                        if (decodeRegistered)
-                        {
-                            Interlocked.Decrement(
-                                ref _activeDecodes);
-                        }
-
+                        var becameIdle = decodeRegistered
+                            && Interlocked.Decrement(ref _activeDecodes) == 0;
                         DecodeGate.Release();
+                        if (becameIdle)
+                            DecodersBecameIdle?.Invoke();
                     }
 
                     if (attempt.Lease is not null)

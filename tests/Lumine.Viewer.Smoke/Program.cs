@@ -16,7 +16,7 @@ namespace Lumine.Viewer.Smoke;
 
 internal static class Program
 {
-    public static async Task Main()
+    public static async Task Main(string[] args)
     {
         var tempRoot = Path.Combine(
             Path.GetTempPath(),
@@ -31,6 +31,18 @@ internal static class Program
 
         try
         {
+            if (args.Length >= 1)
+            {
+                var hold = int.Parse(args[0], System.Globalization.CultureInfo.InvariantCulture);
+                await using var mounted = HeadlessUnitTestSession.StartNew(typeof(TestApplication));
+                await mounted.Dispatch(async () =>
+                {
+                    await VerifyPrefetchStartsWhileViewportLoadsAsync(thumbnailPath, hold, args.Length > 1 ? args[1] : "stay");
+                    return 0;
+                }, CancellationToken.None);
+                return;
+            }
+
             VerifyViewportRequestPlanner();
             VerifyViewportRequestCoordinator();
             VerifyResourcePolicyMapping();
@@ -1531,14 +1543,14 @@ internal static class Program
     }
 
     private static async Task VerifyPrefetchStartsWhileViewportLoadsAsync(
-        string thumbnailPath)
+        string thumbnailPath, int holdMs = -1, string mode = "stay")
     {
         // Gate visible tile requests to make the original regression
         // deterministic. Neighbor rows must start prefetching before
         // the initial viewport has finished loading.
         var provider =
             new GatedPriorityThumbnailProvider(
-                thumbnailPath);
+                thumbnailPath, distinctBitmaps: holdMs >= 0, stalledBackgroundId: mode == "idle-stall" ? 25 : -1);
         await using var session =
             new ViewerSession(
                 new DirectFixtureAssetProvider(1_000),
@@ -1566,6 +1578,7 @@ internal static class Program
                 Content = viewer
             };
 
+        var start = Stopwatch.StartNew();
         window.Show();
 
         for (var attempt = 0;
@@ -1590,6 +1603,41 @@ internal static class Program
             provider.BackgroundRequests > 0,
             "Lookahead did not start before the viewport finished loading. A short scroll would expose an unloaded thumbnail strip.");
 
+        if (holdMs >= 0)
+        {
+            await Task.Delay(holdMs);
+            var gated = viewer.LookaheadDiagnostics;
+            Console.WriteLine($"gated hold={holdMs} scheduled={gated.Scheduled} sourceComplete={gated.SourcePrefetchCompleted} eligible={gated.EligibleForPredecode} decoded={gated.BitmapsPredecoded} attached={viewer.Diagnostics.AttachedTiles} ready={viewer.Diagnostics.ReadyTiles}");
+            Require(viewer.Diagnostics.ReadyTiles < viewer.Diagnostics.AttachedTiles && gated.BitmapsPredecoded == 0,
+                "The foreground gate did not keep predecodes out.");
+        }
+
+        if (mode == "detach")
+        {
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
+            provider.ReleaseForeground();
+            await Task.Delay(500);
+            Require(viewer.ReadinessRearmsForSmoke == 0, "Detached viewer rearmed stale work.");
+            Console.WriteLine("detached: no stale rearm");
+            return;
+        }
+        if (mode == "move")
+        {
+            viewer.ScrollToAsset(310);
+            Dispatcher.UIThread.RunJobs();
+            var generation = viewer.LookaheadDiagnostics.Scheduled;
+            provider.ReleaseForeground();
+            await Task.Delay(700);
+            Require(viewer.ReadinessRearmsForSmoke == 0 && !viewer.IsAssetWarmForSmoke(24),
+                "The old viewport rearmed after seek.");
+            Require(generation >= 4 && viewer.FirstVisibleAssetIndex >= 250,
+                "The movement control did not change viewport.");
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
+            Console.WriteLine("moved: no stale rearm");
+            return;
+        }
         provider.ReleaseForeground();
 
         for (var attempt = 0;
@@ -1619,6 +1667,32 @@ internal static class Program
             nextRowIndex < viewer.AssetCount,
             "Lookahead smoke needs a truly offscreen next row.");
 
+        if (mode == "idle-stall")
+        {
+            Require(nextRowIndex == 24, $"Unexpected target: {nextRowIndex}");
+            while (start.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                Dispatcher.UIThread.RunJobs();
+                await Task.Delay(10);
+            }
+            Console.WriteLine($"elapsed={start.Elapsed.TotalMilliseconds:F0} rearmed={viewer.ReadinessRearmsForSmoke} stalled-starts={provider.StalledStarts} pending={session.Diagnostics.InFlightThumbnailRequests} exact-neighbor={viewer.IsAssetWarmForSmoke(nextRowIndex + 1)}");
+            Require(viewer.ReadinessRearmsForSmoke == 1 && provider.StalledStarts >= 2
+                && viewer.IsAssetWarmForSmoke(nextRowIndex + 1), "Fixture did not exercise late stalled retry plus exact adjacent warmup.");
+            Require(session.Diagnostics.InFlightThumbnailRequests == 0, "Late speculative retry remained in flight at the original 10-second idle gate.");
+            var neighborIndex = nextRowIndex + 1;
+            viewer.ScrollToAsset(neighborIndex);
+            for (var attempt = 0; attempt < 150 && !viewer.IsAssetReady(neighborIndex); attempt++)
+            {
+                Dispatcher.UIThread.RunJobs();
+                await Task.Delay(1);
+            }
+            Require(viewer.GetReadyTileTiming(neighborIndex) is { WarmBitmap: true },
+                "Expected adjacent asset had a descriptor but did not reuse a decoded Bitmap.");
+            Console.WriteLine($"warm-bitmap-on-move={neighborIndex}");
+            window.Close();
+            return;
+        }
+
         for (var attempt = 0;
              attempt < 500
              && !viewer.IsAssetWarmForSmoke(nextRowIndex);
@@ -1629,6 +1703,8 @@ internal static class Program
         }
 
         var warmState = viewer.LookaheadDiagnostics;
+        if (holdMs >= 0)
+            Console.WriteLine($"after hold={holdMs} warm={viewer.IsAssetWarmForSmoke(nextRowIndex)} next={nextRowIndex} scheduled={warmState.Scheduled} sourceComplete={warmState.SourcePrefetchCompleted} eligible={warmState.EligibleForPredecode} decoded={warmState.BitmapsPredecoded} cancelled={warmState.CancelledBeforeCompletion}");
         Require(
             viewer.IsAssetWarmForSmoke(nextRowIndex),
             $"Decoded bitmap was not prepared for the next offscreen row: "
@@ -1698,6 +1774,23 @@ internal static class Program
             && viewer.WarmTileHitCountForSmoke
                 > warmHitsBeforeForward,
             "Small scroll failed to reuse an already decoded next-row thumbnail.");
+
+        if (holdMs >= 0)
+        {
+            // 2.6s is close to the original polling-window boundary under
+            // Windows timer granularity; either admission path must reuse
+            // the same expected thumbnail. 5.3s explicitly requires rearm.
+            var rearms = viewer.ReadinessRearmsForSmoke;
+            Require(holdMs >= 5300 ? rearms == 1 :
+                    holdMs == 0 ? rearms == 0 : rearms <= 1,
+                "Unexpected count of late rearm operations.");
+            Require(viewer.GetReadyTileTiming(nextRowIndex) is { WarmBitmap: true },
+                "The exact next-row asset did not reuse a decoded Bitmap.");
+            Console.WriteLine($"rearms={rearms} warm-bitmap-on-move={nextRowIndex}");
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
+            return;
+        }
 
         // A virtualized row can attach inside the viewport or even
         // beyond it. Both warm-up targets must be outside the actual
@@ -5072,8 +5165,11 @@ internal sealed class StalledFirstBackgroundThumbnailProvider(
 }
 
 internal sealed class GatedPriorityThumbnailProvider(
-    string path) : IViewerThumbnailProvider
+    string path, bool distinctBitmaps = false, long stalledBackgroundId = -1) : IViewerThumbnailProvider
 {
+    private int _stalledStarts;
+    public int StalledStarts => Volatile.Read(ref _stalledStarts);
+    private readonly byte[]? _distinctBytes = distinctBitmaps ? File.ReadAllBytes(path) : null;
     private readonly TaskCompletionSource _foregroundRelease =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _foregroundRequests;
@@ -5129,13 +5225,19 @@ internal sealed class GatedPriorityThumbnailProvider(
         else
         {
             Interlocked.Increment(ref _backgroundRequests);
+            if (asset.Id == stalledBackgroundId)
+            {
+                Interlocked.Increment(ref _stalledStarts);
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
         }
 
         return new ViewerThumbnail(
             $"prefetch-gate-{asset.Id}",
             path,
             1,
-            1);
+            1,
+            EncodedBytes: _distinctBytes);
     }
 }
 
