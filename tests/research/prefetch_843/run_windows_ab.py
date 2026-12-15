@@ -337,12 +337,19 @@ def main():
             data["exe_sha256"] = sha(exe.read_bytes())
             dest = sub / "session"
             try:
-                invoke("powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                invoke("pwsh", "-NoProfile", "-NonInteractive", "-File",
                        "build/Run-RealLibraryAcceptance.ps1", "-Exe", exe, "-Library", library,
                        "-OutputDirectory", dest, "-HardwareId", env["LUMINE_HARDWARE_ID"],
                        "-MinimumAssets", "1000", "-BrowseSeconds", "60",
                        "-IdleSeconds", "10", "-MaxFastScrollMs", "1500", "-ThumbnailStorageMode", "MemoryOnly")
-            finally:
+            except subprocess.CalledProcessError:
+                # Preserve the wrapper's error, not the absence of a passing summary.
+                try:
+                    product_report(dest, rev, data["product"])
+                except (ValueError, KeyError, OSError) as evidence_error:
+                    print(f"Product evidence incomplete: {evidence_error}", flush=True)
+                raise
+            else:
                 product_report(dest, rev, data["product"])
 
         def benchmark(n, rows, path, *flags):
