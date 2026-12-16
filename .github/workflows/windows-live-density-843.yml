@@ -1,0 +1,53 @@
+name: Lumine 843 live density diagnostic
+
+on:
+  push:
+    branches: [diagnostic/843-live-density-windows]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diagnostic-843-live-density-windows
+  cancel-in-progress: true
+
+jobs:
+  live-density:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: fd62553c7903e372d23b0e96e7b12047b9ce6384
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: baseline/global.json
+      - name: Build the identical diagnostic overlay for both Viewer versions
+        shell: pwsh
+        run: ./harness/tests/research/live_density_843/build_matrix.ps1
+      - name: Execute the control and counterbalanced comparisons
+        shell: pwsh
+        run: |
+          $stem = 'tools/Lumine.Viewer.Benchmarks/bin/Release/net10.0/Lumine.Viewer.Benchmarks.dll'
+          $script = 'harness/tests/research/live_density_843'
+          python "$script/run_matrix.py" --baseline "baseline/$stem" --candidate "candidate/$stem" --fixture "$env:RUNNER_TEMP/lumine-density-fixture" --output "$env:RUNNER_TEMP/lumine-density-ab" --args "$script/scenarios.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain path-free measurement JSON
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-live-density-843-${{ github.run_id }}
+          path: ${{ runner.temp }}/lumine-density-ab/evidence/*.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,79 @@
+{
+  "scenarios": [
+    {
+      "name": "switch-0-0",
+      "args": [
+        "--live-density-root",
+        "{fixture}",
+        "--live-density-mode",
+        "switch",
+        "--live-density-dwell",
+        "0",
+        "--live-density-warm",
+        "0",
+        "--output",
+        "{output}"
+      ]
+    },
+    {
+      "name": "fixed-0-0",
+      "args": [
+        "--live-density-root",
+        "{fixture}",
+        "--live-density-mode",
+        "fixed",
+        "--live-density-dwell",
+        "0",
+        "--live-density-warm",
+        "0",
+        "--output",
+        "{output}"
+      ]
+    },
+    {
+      "name": "switch-200-0",
+      "args": [
+        "--live-density-root",
+        "{fixture}",
+        "--live-density-mode",
+        "switch",
+        "--live-density-dwell",
+        "200",
+        "--live-density-warm",
+        "0",
+        "--output",
+        "{output}"
+      ]
+    },
+    {
+      "name": "fixed-200-0",
+      "args": [
+        "--live-density-root",
+        "{fixture}",
+        "--live-density-mode",
+        "fixed",
+        "--live-density-dwell",
+        "200",
+        "--live-density-warm",
+        "0",
+        "--output",
+        "{output}"
+      ]
+    },
+    {
+      "name": "switch-0-1",
+      "args": [
+        "--live-density-root",
+        "{fixture}",
+        "--live-density-mode",
+        "switch",
+        "--live-density-dwell",
+        "0",
+        "--live-density-warm",
+        "1",
+        "--output",
+        "{output}"
+      ]
+    }
+  ]
+}
