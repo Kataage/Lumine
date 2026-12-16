@@ -15,6 +15,45 @@ import time
 FROZEN = "7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc"
 PROTOTYPE = "fd62553c7903e372d23b0e96e7b12047b9ce6384"
 
+# Preserve only known, path-free diagnostic assertion labels. Raw .NET
+# exception text/stack may contain absolute paths.
+PROBE_ASSERTIONS = {
+    "A visible tile or source failed.": "tile_or_source_failure",
+    "Timed out waiting for actual visible tiles.": "visible_ready_timeout",
+    "Unexpected initial columns.": "initial_columns",
+    "Wrong Grid 1 anchor or row count.": "grid_anchor",
+    "Expected top anchor.": "top_anchor",
+    "Missing wheel point.": "wheel_point",
+    "Missing wheel target.": "wheel_target",
+    "Routed wheel did not move one notch in the expected direction.": "wheel_notch",
+    "Stale raster after wheel dispatch.": "stale_raster",
+    "Unstable viewport geometry.": "unstable_geometry",
+    "Wheel route did not expose a whole new row in each direction.": "row_coverage",
+    "Wheel reversal did not return to the top.": "reverse_anchor",
+    "Detached row.": "detached_row",
+    "Missing visible geometry.": "missing_geometry",
+    "Missing Skia raster.": "missing_raster",
+    "Unsupported pixel format.": "pixel_format",
+    "Unexpected headless DPI.": "dpi",
+    "Sample outside framebuffer.": "sample_bounds",
+    "Masked row lacks an ID-verified reference.": "masked_reference",
+}
+
+def probe_reason(log):
+    for line in log.splitlines():
+        for exception_type in ("System.InvalidOperationException: ",):
+            if exception_type not in line:
+                continue
+            message = line.split(exception_type, 1)[1].strip()
+            if message in PROBE_ASSERTIONS:
+                return PROBE_ASSERTIONS[message]
+            for prefix, label in (("Missing initial ID ", "initial_raster_id"),
+                                  ("Ambiguous caption reference ID ", "ambiguous_caption"),
+                                  ("Expected ", "row_cell_count")):
+                if message.startswith(prefix) and message[len(prefix):len(prefix)+1].isdigit():
+                    return label
+    return "unclassified"
+
 def validate(measurement):
     """Refuse empty interactions and impossible identity assertions."""
     seen = {1: set(), -1: set()}
@@ -78,7 +117,8 @@ def main():
                         result = subprocess.run(command, cwd=case, stdout=stream,
                                                 stderr=subprocess.STDOUT, timeout=32)
                     if result.returncode:
-                        error = f"probe_exit_{result.returncode}"
+                        reason = probe_reason((case / "process.log").read_text(encoding="utf-8", errors="replace"))
+                        error = f"probe_exit_{result.returncode}:{reason}"
                     value = json.loads(output.read_text(encoding="utf-8-sig")) if output.is_file() else None
                     if not isinstance(value, dict):
                         error = error or "missing_report"
