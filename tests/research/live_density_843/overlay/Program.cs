@@ -22,6 +22,13 @@ internal static class Program
         var output = ReadOption(args, "--output")
             ?? Path.Combine("artifacts", "benchmarks", "viewer-100000.json");
 
+        if (ReadOption(args, "--burst-density-root") is { } burstFixture)
+        {
+            await BurstDensityProbe.RunAsync(burstFixture, output,
+                ReadOption(args, "--burst-density-mode"));
+            return;
+        }
+
         if (ReadOption(args, "--live-density-root") is { } fixture)
         {
             await LiveDensityProbe.RunAsync(fixture, output,

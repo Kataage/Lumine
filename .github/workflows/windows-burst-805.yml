@@ -1,0 +1,59 @@
+name: Lumine 805 burst and reversal diagnostic
+
+on:
+  push:
+    branches: [diagnostic/805-burst-reversal]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diagnostic-805-burst-reversal
+  cancel-in-progress: false
+
+jobs:
+  burst-reversal:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc
+          path: baseline
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: baseline/global.json
+      - name: Build the probe on the frozen Viewer
+        shell: pwsh
+        run: |
+          $commit = (git -C baseline rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $commit -ne '7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc') { throw 'Wrong baseline' }
+          $stem = 'baseline/tools/Lumine.Viewer.Benchmarks'
+          $diagnostic = 'harness/tests/research/live_density_843/overlay'
+          Get-ChildItem -LiteralPath $diagnostic -File | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $stem
+          }
+          dotnet build "$stem/Lumine.Viewer.Benchmarks.csproj" -c Release -v minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = "$stem/bin/Release/net10.0/Lumine.Viewer.Benchmarks.dll"
+          dotnet $dll --live-density-prepare-only 1 --live-density-root "$env:RUNNER_TEMP/lumine-burst-fixture"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Measure a fixed-cadence wheel burst and reversal
+        shell: pwsh
+        run: |
+          $dll = 'baseline/tools/Lumine.Viewer.Benchmarks/bin/Release/net10.0/Lumine.Viewer.Benchmarks.dll'
+          python harness/tests/research/live_density_843/run_burst.py --dll $dll --fixture "$env:RUNNER_TEMP/lumine-burst-fixture" --evidence "$env:RUNNER_TEMP/lumine-burst-evidence"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain path-free observations
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-burst-805-${{ github.run_id }}
+          path: ${{ runner.temp }}/lumine-burst-evidence/*.json
+          if-no-files-found: warn
+          retention-days: 14
