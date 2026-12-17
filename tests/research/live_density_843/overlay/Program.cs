@@ -22,6 +22,12 @@ internal static class Program
         var output = ReadOption(args, "--output")
             ?? Path.Combine("artifacts", "benchmarks", "viewer-100000.json");
 
+        if (ReadOption(args, "--startup-idle-root") is { } startupRoot)
+        {
+            await LiveDensityProbe.RunStartupIdleAsync(startupRoot, output, ReadOption(args, "--startup-idle-prefetch"));
+            return;
+        }
+
         if (ReadOption(args, "--live-density-root") is { } fixture)
         {
             await LiveDensityProbe.RunAsync(fixture, output,

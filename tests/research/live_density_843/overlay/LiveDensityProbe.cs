@@ -16,7 +16,7 @@ namespace Lumine.Viewer.Benchmarks;
 
 // Standalone Viewer diagnostic: not the NativeAOT app, a GPU-present
 // fence, a release qualification or a replacement for the #634 gates.
-internal static class LiveDensityProbe
+internal static partial class LiveDensityProbe
 {
     public static async Task RunAsync(string root, string output, string? mode, string? dwell,
         string? warm, bool prepare, bool verify)
