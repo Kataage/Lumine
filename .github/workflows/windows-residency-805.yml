@@ -1,0 +1,70 @@
+name: Lumine 805 matched startup residency diagnostic
+
+on:
+  push:
+    branches: [diagnostic/805-matched-residency]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diagnostic-805-matched-residency
+  cancel-in-progress: false
+
+jobs:
+  matched-residency:
+    strategy:
+      fail-fast: false
+      matrix:
+        instrumentation: [plain, trace]
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc
+          path: baseline
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: baseline/global.json
+      - name: Build the probe on the frozen Viewer
+        shell: pwsh
+        run: |
+          $commit = (git -C baseline rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $commit -ne '7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc') { throw 'Wrong baseline' }
+          if ('${{ matrix.instrumentation }}' -eq 'trace') {
+            $overlay = (Resolve-Path 'harness/tests/research/live_density_843/exact-tile-trace.patch').Path
+            git -C baseline apply --check $overlay
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git -C baseline apply $overlay
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $stem = 'baseline/tools/Lumine.Viewer.Benchmarks'
+          $diagnostic = 'harness/tests/research/live_density_843/overlay'
+          Get-ChildItem -LiteralPath $diagnostic -File | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $stem
+          }
+          dotnet build "$stem/Lumine.Viewer.Benchmarks.csproj" -c Release -v minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = "$stem/bin/Release/net10.0/Lumine.Viewer.Benchmarks.dll"
+          dotnet $dll --live-density-prepare-only 1 --live-density-root "$env:RUNNER_TEMP/lumine-residency-fixture"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Measure identical wheel routes with and without wait for residency
+        shell: pwsh
+        run: |
+          $dll = 'baseline/tools/Lumine.Viewer.Benchmarks/bin/Release/net10.0/Lumine.Viewer.Benchmarks.dll'
+          python harness/tests/research/live_density_843/run_residency.py --dll $dll --fixture "$env:RUNNER_TEMP/lumine-residency-fixture" --evidence "$env:RUNNER_TEMP/lumine-residency-evidence" --instrumentation ${{ matrix.instrumentation }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain path-free observations
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-residency-805-${{ matrix.instrumentation }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/lumine-residency-evidence/*.json
+          if-no-files-found: warn
+          retention-days: 14

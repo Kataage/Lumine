@@ -24,8 +24,13 @@ internal static class Program
 
         if (ReadOption(args, "--burst-density-root") is { } burstFixture)
         {
+            var trace = ReadOption(args, "--burst-density-trace");
+            if (trace is not (null or "0" or "1"))
+                throw new ArgumentException("--burst-density-trace must be 0 or 1.");
             await BurstDensityProbe.RunAsync(burstFixture, output,
-                ReadOption(args, "--burst-density-mode"));
+                ReadOption(args, "--burst-density-mode"),
+                ReadOption(args, "--burst-density-start"),
+                trace == "1" || (trace is null && Environment.GetEnvironmentVariable("LUMINE_EXACT_TILE_TRACE") == "1"));
             return;
         }
 

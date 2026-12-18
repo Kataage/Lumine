@@ -1,0 +1,301 @@
+diff --git a/src/Lumine.Viewer/ThumbnailViewerControl.cs b/src/Lumine.Viewer/ThumbnailViewerControl.cs
+--- a/src/Lumine.Viewer/ThumbnailViewerControl.cs
++++ b/src/Lumine.Viewer/ThumbnailViewerControl.cs
+@@ -97,6 +97,9 @@
+     // realized row. Fast scroll repeatedly supersedes the previous range.
+     private CancellationTokenSource? _lookaheadCancellation;
+     private Task? _lookaheadTask;
++    // Diagnostic overlay only: intentionally disabled unless an isolated
++    // benchmark opts in on the UI thread before mounting the Viewer.
++    private ViewerExactTileTraceBuffer? _exactTileTrace;
+     // Monotonic admission timestamp distinguishes a seek's pending quiet
+     // period from already-running I/O when genuine wheel input arrives.
+     private long _lookaheadScheduledAt;
+@@ -602,6 +605,51 @@
+ 
+     public ViewerRuntimeDiagnostics Diagnostics => _session.Diagnostics;
+ 
++    public void EnableExactTileTraceForDiagnostics()
++    {
++        Dispatcher.UIThread.VerifyAccess();
++        _exactTileTrace ??= new ViewerExactTileTraceBuffer();
++    }
++
++    public ViewerExactTileTraceSnapshot SnapshotExactTileTraceForDiagnostics()
++    {
++        Dispatcher.UIThread.VerifyAccess();
++        return _exactTileTrace?.Snapshot()
++            ?? new ViewerExactTileTraceSnapshot([], 0, Stopwatch.Frequency);
++    }
++
++    // The mounted forensic fixture has asset ID = index + 1. Read the
++    // observed descriptor ID rather than trusting the mapping. Sample all
++    // bitmap identities together without leasing or touching recency.
++    public ViewerExactTileResidency[] SnapshotExactTileResidencyForDiagnostics()
++    {
++        Dispatcher.UIThread.VerifyAccess();
++        var count = ViewerExactTileTraceBuffer.TargetCount;
++        var keys = new string?[count];
++        var ids = new long?[count];
++        for (var slot = 0; slot < count; slot++)
++        {
++            var index = ViewerExactTileTraceBuffer.FirstAssetId - 1L + slot;
++            if (_warmPresentations.TryGetValue(index, out var presentation))
++            {
++                ids[slot] = presentation.Asset.Id;
++                keys[slot] = presentation.CacheIdentity;
++            }
++        }
++
++        Span<bool> resident = stackalloc bool[count];
++        var ticks = _session.BitmapCache.SampleResidencyForDiagnostics(keys, resident);
++        var result = new ViewerExactTileResidency[count];
++        for (var slot = 0; slot < count; slot++)
++        {
++            result[slot] = new ViewerExactTileResidency(
++                ticks, ViewerExactTileTraceBuffer.FirstAssetId - 1L + slot,
++                ids[slot], resident[slot]);
++        }
++
++        return result;
++    }
++
+     internal int WarmTileEntryCountForSmoke =>
+         _warmPresentations.Count;
+ 
+@@ -1608,6 +1656,7 @@
+         _lastLookaheadScheduledOffsetY = double.NaN;
+         _lastLookaheadOffsetEdge = -1;
+         _lastLookaheadOffsetDirection = 0;
++        _exactTileTrace?.AdvanceLayoutEpoch();
+         _rows.ItemsSource = new VirtualRowIndexList(AssetCount, _columns);
+         var tileWidth = GetTileWidth();
+         var tileHeight = GetTileHeight();
+@@ -3052,6 +3101,11 @@
+             // A decoded resident and its lightweight descriptor must
+             // become available together on the UI dispatcher.
+             var acquired = lease;
++            var trace = _exactTileTrace;
++            var acquiredAt = trace is not null
++                && ViewerExactTileTraceBuffer.IsTarget(asset.Id)
++                    ? Stopwatch.GetTimestamp()
++                    : 0;
+             await Dispatcher.UIThread.InvokeAsync(
+                 () =>
+                 {
+@@ -3062,6 +3116,16 @@
+                             index,
+                             asset,
+                             thumbnail);
++                        if (acquiredAt != 0 && trace is not null)
++                        {
++                            trace.RecordLease(
++                                ViewerExactTileTraceKind.BackgroundLeaseAcquired,
++                                ViewerExactTileTraceKind.WarmDescriptorPublished,
++                                acquiredAt, Stopwatch.GetTimestamp(), index, asset.Id,
++                                tileEpoch: 0, trace.LayoutEpoch,
++                                matchedImageSource: false);
++                        }
++
+                         Interlocked.Increment(
+                             ref _lookaheadBitmapsPredecoded);
+                     }
+@@ -3176,6 +3240,8 @@
+         private bool _isReady;
+         private bool _isLoading;
+         private long _loadStartedAt;
++        private long _exactTileEpoch;
++        private long _exactLayoutEpoch;
+         public ViewerReadyTileTiming? ReadyTimingForDiagnostics { get; private set; }
+         private bool _hovered;
+         private bool _pressed;
+@@ -3777,6 +3843,12 @@
+             ClearFailure();
+             _isLoading = true;
+             _loadStartedAt = Stopwatch.GetTimestamp();
++            if (_owner._exactTileTrace is { } trace)
++            {
++                _exactTileEpoch = trace.NextTileEpoch();
++                _exactLayoutEpoch = trace.LayoutEpoch;
++            }
++
+             _owner._tileLoadsStarted++;
+             _loadCancellation =
+                 new CancellationTokenSource();
+@@ -3788,9 +3860,13 @@
+                     out var warmAsset,
+                     out var warmLease))
+             {
++                var tracedWarmAcquire = _owner._exactTileTrace is not null
++                    && ViewerExactTileTraceBuffer.IsTarget(warmAsset.Id)
++                        ? Stopwatch.GetTimestamp()
++                        : 0;
+                 _asset = warmAsset;
+                 ReplaceBitmapLease(
+-                    warmLease);
++                    warmLease, tracedWarmAcquire, fromWarmLookup: true);
+                 ApplyPresentation(
+                     warmAsset);
+                 MarkReady();
+@@ -4020,11 +4096,29 @@
+             RetryLoad();
+ 
+         private void ReplaceBitmapLease(
+-            DecodedBitmapLease? next)
++            DecodedBitmapLease? next,
++            long acquiredAt = 0,
++            bool fromWarmLookup = false)
+         {
+             var previous = _bitmapLease;
+             _bitmapLease = next;
+             _image.Source = next?.Bitmap;
++
++            if (acquiredAt != 0
++                && next is not null
++                && _asset is { } asset
++                && _owner._exactTileTrace is { } trace
++                && ViewerExactTileTraceBuffer.IsTarget(asset.Id))
++            {
++                trace.RecordLease(
++                    fromWarmLookup
++                        ? ViewerExactTileTraceKind.ReusedLeaseAcquired
++                        : ViewerExactTileTraceKind.ForegroundLeaseAcquired,
++                    ViewerExactTileTraceKind.ImageSourceAssigned,
++                    acquiredAt, Stopwatch.GetTimestamp(), _index, asset.Id,
++                    _exactTileEpoch, _exactLayoutEpoch,
++                    ReferenceEquals(_image.Source, next.Bitmap));
++            }
+ 
+             if (previous is not null)
+             {
+@@ -4139,7 +4233,7 @@
+                             _index,
+                             asset,
+                             thumbnail);
+-                        ReplaceBitmapLease(next);
++                        ReplaceBitmapLease(next, afterBitmap);
+                         ApplyPresentation(asset);
+                         MarkReady();
+                         ReadyTimingForDiagnostics = new ViewerReadyTileTiming(
+diff --git a/src/Lumine.Viewer/DecodedBitmapCache.cs b/src/Lumine.Viewer/DecodedBitmapCache.cs
+--- a/src/Lumine.Viewer/DecodedBitmapCache.cs
++++ b/src/Lumine.Viewer/DecodedBitmapCache.cs
+@@ -226,6 +226,23 @@
+         }
+     }
+ 
++    internal long SampleResidencyForDiagnostics(
++        ReadOnlySpan<string?> identities,
++        Span<bool> resident)
++    {
++        lock (_gate)
++        {
++            var sampledAt = System.Diagnostics.Stopwatch.GetTimestamp();
++            for (var i = 0; i < identities.Length; i++)
++            {
++                resident[i] = identities[i] is { } identity
++                    && _entries.ContainsKey(identity);
++            }
++
++            return sampledAt;
++        }
++    }
++
+     private string ThumbnailFileKey(string path)
+     {
+         var absolutePath = Path.GetFullPath(path);
+diff --git a/src/Lumine.Viewer/ViewerExactTileDiagnostics.cs b/src/Lumine.Viewer/ViewerExactTileDiagnostics.cs
+new file mode 100644
+--- /dev/null
++++ b/src/Lumine.Viewer/ViewerExactTileDiagnostics.cs
+@@ -0,0 +1,90 @@
++using System.Diagnostics;
++
++namespace Lumine.Viewer;
++
++public enum ViewerExactTileTraceKind
++{
++    BackgroundLeaseAcquired,
++    WarmDescriptorPublished,
++    ForegroundLeaseAcquired,
++    ReusedLeaseAcquired,
++    ImageSourceAssigned
++}
++
++public readonly record struct ViewerExactTileTraceEvent(
++    long Ticks,
++    long Index,
++    long AssetId,
++    long TileEpoch,
++    long LayoutEpoch,
++    long LeaseSequence,
++    ViewerExactTileTraceKind Kind,
++    bool MatchedImageSource);
++
++public readonly record struct ViewerExactTileTraceSnapshot(
++    ViewerExactTileTraceEvent[] Events,
++    int Dropped,
++    long StopwatchFrequency);
++
++public readonly record struct ViewerExactTileResidency(
++    long Ticks,
++    long Index,
++    long? DescriptorAssetId,
++    bool HasBitmap)
++{
++    public bool HasDescriptor => DescriptorAssetId.HasValue;
++}
++
++// Single writer: only existing Viewer UI callbacks publish. A background
++// acquisition carries its original timestamp to the existing UI commit
++// (the trace therefore does not claim canceled acquisitions).
++internal sealed class ViewerExactTileTraceBuffer
++{
++    internal const int FirstAssetId = 25;
++    internal const int TargetCount = 12;
++
++    private readonly ViewerExactTileTraceEvent[] _entries = new ViewerExactTileTraceEvent[1024];
++    private int _used;
++    private int _dropped;
++    private long _tileEpoch;
++    private long _leaseSequence;
++
++    internal static bool IsTarget(long assetId) =>
++        assetId is >= FirstAssetId and < FirstAssetId + TargetCount;
++
++    internal long LayoutEpoch { get; private set; } = 1;
++
++    internal void AdvanceLayoutEpoch() => LayoutEpoch++;
++
++    internal long NextTileEpoch() => ++_tileEpoch;
++
++    internal void RecordLease(
++        ViewerExactTileTraceKind acquisition,
++        ViewerExactTileTraceKind publication,
++        long acquiredAt,
++        long publishedAt,
++        long index,
++        long assetId,
++        long tileEpoch,
++        long layoutEpoch,
++        bool matchedImageSource)
++    {
++        // Keep the lease and publication pair together even at saturation.
++        if (_entries.Length - _used < 2)
++        {
++            _dropped += 2;
++            return;
++        }
++
++        var lease = ++_leaseSequence;
++        _entries[_used++] = new ViewerExactTileTraceEvent(
++            acquiredAt, index, assetId, tileEpoch, layoutEpoch,
++            lease, acquisition, false);
++        _entries[_used++] = new ViewerExactTileTraceEvent(
++            publishedAt, index, assetId, tileEpoch, layoutEpoch,
++            lease, publication, matchedImageSource);
++    }
++
++    internal ViewerExactTileTraceSnapshot Snapshot() =>
++        new(_entries.AsSpan(0, _used).ToArray(), _dropped, Stopwatch.Frequency);
++}

@@ -24,30 +24,38 @@ internal static class BurstDensityProbe
     private const int LaterMs = 25;
     private const int DrainMs = 10000;
     private const int VisiblePx = 24;
+    private const int ResidentDeadlineMs = 4000;
+    private const int ResidentPollMs = 25;
     private static readonly string[] QueueKeys =
         ["InteractiveQueued", "ForegroundQueued", "BackgroundQueued", "ActiveWorkers"];
     private static readonly Color BlankColor = Color.Parse(LumineVisualPalette.SurfaceRaised);
     private static readonly int[] Route = [1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1, -1,
         1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1];
 
-    internal static async Task RunAsync(string root, string output, string? mode)
+    internal static async Task RunAsync(string root, string output, string? mode,
+        string? start, bool trace)
     {
         if (mode is not ("fixed" or "switch"))
             throw new ArgumentException("Specify --burst-density-mode fixed or switch.");
+        if (start is not (null or "immediate" or "resident") || (start is not null && mode != "fixed"))
+            throw new ArgumentException("--burst-density-start immediate|resident requires fixed Grid 1.");
 
         await using var heavy = await HeavyProvider.CreateAsync(root);
         await using var headless = HeadlessUnitTestSession.StartNew(typeof(BenchmarkApplication));
         var result = await headless.Dispatch(
-            () => MeasureAsync(heavy, mode), CancellationToken.None);
+            () => MeasureAsync(heavy, mode, start, trace), CancellationToken.None);
         await using var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         await JsonSerializer.SerializeAsync(file, result);
     }
 
-    private static async Task<object> MeasureAsync(HeavyProvider heavy, string mode)
+    private static async Task<object> MeasureAsync(HeavyProvider heavy, string mode,
+        string? start, bool trace)
     {
         var options = ViewerOptions.FromResourcePolicy(CoreResourcePolicy.Default);
         await using var session = new ViewerSession(heavy, heavy, options);
         var viewer = new ThumbnailViewerControl(session, ViewerLayoutMode.Grid, mode == "switch" ? 0 : 1);
+        var exact = start is null ? null : new FrozenBurstResidency(viewer, session);
+        var tileTrace = trace ? new OptionalBurstTileTrace(viewer) : null;
         var marker = new Border
         {
             Width = 12, Height = 12, Background = new SolidColorBrush(Token(0)), IsHitTestVisible = false,
@@ -111,7 +119,33 @@ internal static class BurstDensityProbe
             var rebind = Snapshot(1, previous);
             var everVisible = starting.Select(c => c.Id).Concat(topIds).ToHashSet();
             var rebindEnded = Now();
-            var scheduledOrigin = rebindEnded; // No artificial dwell before the first notch.
+            var armBounds = rebindEnded + (start == "resident" ? ResidentDeadlineMs : 0);
+            var firstTargets = exact is null ? null : ObserveResidents(exact);
+            var lastTargets = firstTargets;
+            var lastWithinDeadline = firstTargets;
+            var polls = firstTargets is null ? 0 : 1;
+            long[]? anchorIntersections = null;
+            if (exact is not null)
+            {
+                anchorIntersections = axis.Intersections(scroller.Offset.Y, FrozenBurstResidency.TargetIds);
+                var priorIntersections = initialAxis.Axis.Intersections(initialAxis.Scroller.Offset.Y,
+                    FrozenBurstResidency.TargetIds);
+                Require(anchorIntersections.Length == 0 && priorIntersections.Length == 0,
+                    "Exact target IDs intersected the viewport before the first gesture.");
+                if (start == "resident")
+                {
+                    while (lastTargets is { AllResident: false } && Now() < armBounds)
+                    {
+                        await WaitUntil(Math.Min(armBounds, Now() + ResidentPollMs));
+                        lastTargets = ObserveResidents(exact);
+                        polls++;
+                        if (lastTargets.AtMs <= armBounds)
+                            lastWithinDeadline = lastTargets;
+                    }
+                }
+            }
+            ResidentSample? atFirstInput = null;
+            var scheduledOrigin = Now(); // Apply the same absolute route after setup/conditional sample.
 
             for (int i = 0; i < Route.Length; i++)
             {
@@ -125,7 +159,10 @@ internal static class BurstDensityProbe
                     ?? throw new InvalidOperationException("Missing hit-tested wheel target.");
                 var beforeOffset = scroller.Offset.Y;
                 var beforeEvents = viewer.RoutedWheelEventCount;
+                if (i == 0 && exact is not null)
+                    atFirstInput = ObserveResidents(exact);
                 var input = Now();
+                long inputTicks = Stopwatch.GetTimestamp();
                 target.RaiseEvent(new PointerWheelEventArgs(target, pointer, window, point, 0,
                     new PointerPointProperties(), KeyModifiers.None, new Vector(0, -direction)));
                 var offset = scroller.Offset.Y;
@@ -144,6 +181,11 @@ internal static class BurstDensityProbe
                 // stale. Record every notch and mark a missed later sample
                 // instead of overrunning the input clock to obtain a pass.
                 Dispatcher.UIThread.RunJobs();
+                // Pair logical tile assignment before and after the raster
+                // for exact first exposures. Sampling itself is timestamped.
+                var targetSubset = exact is null ? [] :
+                    newlyVisible.Intersect(FrozenBurstResidency.TargetIds).ToArray();
+                var firstBefore = targetSubset.Length == 0 ? null : ReadReadiness(targetSubset);
                 var first = Snapshot(token, expected);
                 var firstDone = Now();
                 var firstReady = ReadReadiness(newlyVisible);
@@ -151,16 +193,18 @@ internal static class BurstDensityProbe
                 await WaitUntil(laterDeadline);
                 Frame? later = null;
                 Readiness? laterReady = null;
+                Readiness? laterBefore = null;
                 if (Now() < schedule + CadenceMs - 4)
                 {
                     marker.Background = new SolidColorBrush(Token(token + 1));
                     Dispatcher.UIThread.RunJobs();
+                    laterBefore = targetSubset.Length == 0 ? null : ReadReadiness(targetSubset);
                     later = Snapshot(token + 1, expected);
                     laterReady = ReadReadiness(newlyVisible);
                 }
-                steps.Add(new Step(i + 1, direction, schedule, input, input - schedule, offset,
-                    firstDone, laterDeadline, expectedIds, newlyVisible, neverVisible, firstReady, laterReady,
-                    raw, first, later));
+                steps.Add(new Step(i + 1, direction, schedule, input, inputTicks, input - schedule, offset,
+                    firstDone, laterDeadline, expectedIds, newlyVisible, neverVisible,
+                    firstBefore, firstReady, laterBefore, laterReady, raw, first, later));
                 previous = expected;
             }
 
@@ -182,9 +226,23 @@ internal static class BurstDensityProbe
             var settled = Snapshot(2 + 2 * Route.Length, previous);
             var geometryVerified = GridAxis.Read(window, viewer).Axis.Visible(scroller.Offset.Y, palette.Length)
                 .Select(c => c.Id).SequenceEqual(topIds);
+            var preBurst = exact is null ? null : new
+            {
+                TargetIds = FrozenBurstResidency.TargetIds,
+                AnchorIntersectingIds = anchorIntersections,
+                WaitStartedMs = rebindEnded, WaitDeadlineMs = armBounds,
+                WaitElapsedMs = scheduledOrigin - rebindEnded,
+                PollCount = polls, First = firstTargets, Last = lastTargets,
+                LastSampleWithinDeadline = lastWithinDeadline,
+                BeforeFirstInput = atFirstInput,
+                ResidentConditionMet = start == "resident"
+                    ? lastWithinDeadline?.AllResident == true && atFirstInput?.AllResident == true
+                    : (bool?)null
+            };
             return new
             {
-                version = 1, mode, cad_ms = CadenceMs, later_at_ms = LaterMs, min_visible_px = VisiblePx,
+                version = 1, mode, start_condition = start, pre_burst = preBurst,
+                OriginTicks = origin, TickFrequency = Stopwatch.Frequency, exact_tile_trace = tileTrace?.Snapshot(), cad_ms = CadenceMs, later_at_ms = LaterMs, min_visible_px = VisiblePx,
                 width = Width, height = Height, initial_columns = initialColumns, columns = viewer.Columns,
                 initial, rebind_ms = rebindEnded - rebindStarted, top_ids = topIds, rebind, steps,
                 drain_ms = drainAt - steps[^1].InputMs,
@@ -206,21 +264,33 @@ internal static class BurstDensityProbe
             Dispatcher.UIThread.RunJobs();
         }
 
+        ResidentSample ObserveResidents(FrozenBurstResidency probe)
+        {
+            var entries = probe.Snapshot();
+            return new ResidentSample(Now(), Stopwatch.GetTimestamp(),
+                entries.All(e => e.HasDescriptor && e.HasBitmap), entries);
+        }
+
         Readiness ReadReadiness(long[] ids)
         {
+            var at = Now();
             var timings = ids.Select(id => (id, timing: viewer.GetReadyTileTiming(id - 1))).ToArray();
-            return new Readiness(
+            return new Readiness(at,
                 timings.Where(pair => pair.timing is { WarmBitmap: true }).Select(pair => pair.id).ToArray(),
                 timings.Where(pair => pair.timing is null).Select(pair => pair.id).ToArray());
         }
 
         Frame Snapshot(int expectedToken, Cell[] expected)
         {
+            var renderStart = Now();
+            long renderStartTicks = Stopwatch.GetTimestamp();
             AvaloniaHeadlessPlatform.ForceRenderTimerTick();
-            var at = Now();
+            var beforeRead = Now();
+            long beforeReadTicks = Stopwatch.GetTimestamp();
             using var raster = window.GetLastRenderedFrame();
             if (raster is null)
-                return new Frame(at, expectedToken, null, null);
+                return new Frame(beforeRead, expectedToken, null, null, renderStart, beforeRead, Now(),
+                    renderStartTicks, beforeReadTicks, Stopwatch.GetTimestamp());
             using var fb = raster.Lock();
             Require(fb.Size.Width == Width && fb.Size.Height == Height &&
                 (fb.Format == PixelFormat.Rgba8888 || fb.Format == PixelFormat.Bgra8888), "Unexpected raster format.");
@@ -233,8 +303,9 @@ internal static class BurstDensityProbe
             // Do not inventory pixels in a frame with the wrong generation.
             // A correct marker proves compositor freshness only; exact
             // per-cell asset matches separately prove the gallery content.
-            return new Frame(at, expectedToken, observedToken,
-                observedToken == expectedToken ? Audit(fb, expected, palette) : null);
+            var cells = observedToken == expectedToken ? Audit(fb, expected, palette) : null;
+            return new Frame(beforeRead, expectedToken, observedToken, cells, renderStart, beforeRead, Now(),
+                renderStartTicks, beforeReadTicks, Stopwatch.GetTimestamp());
         }
     }
 
@@ -309,12 +380,23 @@ internal static class BurstDensityProbe
             return (scroller, new GridAxis(view, first, pitch, viewer.Columns));
         }
 
+        public long[] Intersections(double offset, IEnumerable<long> ids) =>
+            ids.Where(id =>
+            {
+                var box = Bounds(offset, id - 1);
+                var clipped = box.Intersect(Viewport);
+                return clipped.Height > 0 && clipped.Width > 0;
+            }).ToArray();
+
+        private Rect Bounds(double offset, long index) =>
+            FirstRow[index % Columns].Translate(new Vector(0, index / Columns * Pitch - offset));
+
         public Cell[] Visible(double offset, int count)
         {
             var output = new List<Cell>();
             for (var index = 0; index < count; index++)
             {
-                var box = FirstRow[index % Columns].Translate(new Vector(0, index / Columns * Pitch - offset));
+                var box = Bounds(offset, index);
                 var clipped = box.Intersect(Viewport);
                 if (clipped.Height >= VisiblePx && clipped.Width >= 30)
                     output.Add(new Cell(index + 1, box, clipped));
@@ -329,10 +411,14 @@ internal static class BurstDensityProbe
     }
 
     private sealed record Cell(long Id, Rect Box, Rect Clip);
-    private sealed record Frame(double AtMs, int ExpectedToken, int? ObservedToken, CellResult[]? Cells);
+    private sealed record Frame(double AtMs, int ExpectedToken, int? ObservedToken, CellResult[]? Cells,
+        double RenderStartMs, double BeforeReadMs, double AfterReadMs,
+        long RenderStartTicks, long BeforeReadTicks, long AfterReadTicks);
+    private sealed record ResidentSample(double AtMs, long Ticks, bool AllResident, FrozenBurstResidency.Entry[] Entries);
     private sealed record CellResult(long ExpectedId, string State, int? ObservedId, int X, int Y, byte R, byte G, byte B);
-    private sealed record Readiness(long[] WarmIds, long[] UnreadyIds);
-    private sealed record Step(int Generation, int Direction, double TargetMs, double InputMs, double LatenessMs,
+    private sealed record Readiness(double AtMs, long[] WarmIds, long[] UnreadyIds);
+    private sealed record Step(int Generation, int Direction, double TargetMs, double InputMs, long InputTicks, double LatenessMs,
         double Offset, double FirstDoneMs, double LaterTargetMs, long[] ExpectedIds, long[] NewIds, long[] NeverVisibleIds,
-        Readiness FirstReadiness, Readiness? LaterReadiness, Frame Raw, Frame First, Frame? Later);
+        Readiness? FirstReadinessBeforeRaster, Readiness FirstReadiness,
+        Readiness? LaterReadinessBeforeRaster, Readiness? LaterReadiness, Frame Raw, Frame First, Frame? Later);
 }
