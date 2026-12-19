@@ -1,0 +1,185 @@
+diff --git a/src/Lumine.Viewer/ThumbnailViewerControl.cs b/src/Lumine.Viewer/ThumbnailViewerControl.cs
+--- a/src/Lumine.Viewer/ThumbnailViewerControl.cs
++++ b/src/Lumine.Viewer/ThumbnailViewerControl.cs
+@@ -1785,6 +1785,40 @@
+                 : attachedRow + 1
+         );
+ 
++    // Resolve only the decoded-presentation heading. The last real
++    // input, source-range policy and scheduler coalescing stay unchanged.
++    // When the intent points past a library edge, every later ordinal
++    // must continue away from the viewport on the available side.
++    internal static (long PreferredRow, long OppositeRow, int Heading)
++        ResolveBitmapLookaheadHeadingForSmoke(
++            long beforeRow, long afterRow, long totalRows, int direction)
++    {
++        var preferred = direction < 0 ? beforeRow : afterRow;
++        var opposite = direction < 0 ? afterRow : beforeRow;
++        if ((ulong)preferred < (ulong)totalRows)
++        {
++            return (preferred, opposite, direction);
++        }
++
++        return (ulong)opposite < (ulong)totalRows
++            ? (opposite, -1, -direction)
++            : (-1, -1, direction);
++    }
++
++    // No negative or beyond-end ordinal enters either decode phase. The
++    // caller still separately clamps the tile count of a partial last row.
++    internal static long ResolveBitmapLookaheadRowForSmoke(
++        long anchor, int ordinal, int heading, long totalRows)
++    {
++        if ((ulong)anchor >= (ulong)totalRows)
++        {
++            return -1;
++        }
++
++        var row = anchor + (long)ordinal * heading;
++        return (ulong)row < (ulong)totalRows ? row : -1;
++    }
++
+     // Preserve the exact original bounded source request range while
+     // advancing the immediately adjacent row ahead of distant prefetch.
+     // In the reverse direction the nearest row is the range's tail.
+@@ -2382,20 +2416,11 @@
+             // The shared planner admits only entire rows whose
+             // worst-case native bitmaps fit the configured budget.
+             var nextRowCount = columns;
+-            var preferredRow = direction < 0
+-                ? beforeRow
+-                : afterRow;
+-            var oppositeRow = direction < 0
+-                ? afterRow
+-                : beforeRow;
+-            // An edge viewport may have only one valid side. In that
+-            // case, do not abandon the other offscreen neighbor.
+-            if (preferredRow < 0
+-                || checked(preferredRow * columns) >= session.Count)
+-            {
+-                preferredRow = oppositeRow;
+-                oppositeRow = -1;
+-            }
++            var totalRows = session.Count / columns
++                + (session.Count % columns == 0 ? 0 : 1);
++            var (preferredRow, oppositeRow, heading) =
++                ResolveBitmapLookaheadHeadingForSmoke(
++                    beforeRow, afterRow, totalRows, direction);
+ 
+             var warmStartIndex = checked(preferredRow * columns);
+             if (nextRowCount > 0
+@@ -2444,10 +2469,10 @@
+                                         cancellationToken));
+                             }
+ 
+-                            var primaryRow =
+-                                preferredRow + (long)ordinal * direction;
+-                            var reverseRow =
+-                                oppositeRow - (long)ordinal * direction;
++                            var primaryRow = ResolveBitmapLookaheadRowForSmoke(
++                                preferredRow, ordinal, heading, totalRows);
++                            var reverseRow = ResolveBitmapLookaheadRowForSmoke(
++                                oppositeRow, ordinal, -heading, totalRows);
+                             var primaryStart = primaryRow >= 0
+                                 ? checked(primaryRow * columns)
+                                 : -1;
+@@ -2557,8 +2582,6 @@
+                 await Task.Delay(
+                     TimeSpan.FromMilliseconds(300),
+                     cancellationToken).ConfigureAwait(false);
+-                var totalRows = session.Count / columns
+-                    + (session.Count % columns == 0 ? 0 : 1);
+                 var nextIdleOffset = plan.PreferredBitmapRows;
+ 
+                 while (true)
+@@ -2583,9 +2606,9 @@
+                     for (var batchRow = 0; batchRow < batchRows; batchRow++)
+                     {
+                         cancellationToken.ThrowIfCancellationRequested();
+-                        var row = preferredRow
+-                            + (long)nextIdleOffset * direction;
+-                        if (row < 0 || row >= totalRows)
++                        var row = ResolveBitmapLookaheadRowForSmoke(
++                            preferredRow, nextIdleOffset, heading, totalRows);
++                        if (row < 0)
+                         {
+                             break;
+                         }
+diff --git a/tests/Lumine.Viewer.Smoke/Program.cs b/tests/Lumine.Viewer.Smoke/Program.cs
+--- a/tests/Lumine.Viewer.Smoke/Program.cs
++++ b/tests/Lumine.Viewer.Smoke/Program.cs
+@@ -31,6 +31,7 @@
+ 
+         try
+         {
++            VerifyBitmapLookaheadBoundaryHeading();
+             VerifyViewportRequestPlanner();
+             VerifyViewportRequestCoordinator();
+             VerifyResourcePolicyMapping();
+@@ -99,6 +100,66 @@
+         {
+             throw new InvalidOperationException(message);
+         }
++    }
++
++    private static void VerifyBitmapLookaheadBoundaryHeading()
++    {
++        const int totalRows = 10;
++
++        static long[] Enumerate(long anchor, int heading, int skip, int count) =>
++            Enumerable.Range(skip, count)
++                .Select(ordinal => ThumbnailViewerControl.ResolveBitmapLookaheadRowForSmoke(
++                    anchor, ordinal, heading, totalRows))
++                .Where(row => row >= 0)
++                .ToArray();
++
++        // Mirror the same three visible rows at the two extremes. With
++        // outward wheel intent, the valid side is the primary *and* its
++        // signed step applies to near rows and the later idle continuation.
++        var top = ThumbnailViewerControl.ResolveBitmapLookaheadHeadingForSmoke(
++            beforeRow: -1, afterRow: 3, totalRows, direction: -1);
++        var bottom = ThumbnailViewerControl.ResolveBitmapLookaheadHeadingForSmoke(
++            beforeRow: 6, afterRow: 10, totalRows, direction: +1);
++        var topThree = Enumerate(top.PreferredRow, top.Heading, 0, 3);
++        var bottomThree = Enumerate(bottom.PreferredRow, bottom.Heading, 0, 3);
++        Require(topThree.SequenceEqual([3L, 4L, 5L])
++            && bottomThree.SequenceEqual([6L, 5L, 4L])
++            && top.OppositeRow == -1 && bottom.OppositeRow == -1,
++            $"Fallback escaped neither viewport: top={string.Join(',', topThree)} "
++            + $"bottom={string.Join(',', bottomThree)}.");
++
++        // All bounded plan widths keep the same direction and no
++        // budget is transferred from the unavailable side. After the
++        // unchanged near cap, idle begins at the very next valid row.
++        for (var cap = 0; cap <= totalRows + 2; cap++)
++        {
++            var topNear = Enumerate(top.PreferredRow, top.Heading, 0, cap);
++            var bottomNear = Enumerate(bottom.PreferredRow, bottom.Heading, 0, cap);
++            var topIdle = Enumerate(top.PreferredRow, top.Heading, cap, totalRows);
++            var bottomIdle = Enumerate(bottom.PreferredRow, bottom.Heading, cap, totalRows);
++            Require(topNear.Length == Math.Min(cap, 7)
++                && topNear.Concat(topIdle).SequenceEqual([3L, 4L, 5L, 6L, 7L, 8L, 9L])
++                && bottomNear.Concat(bottomIdle).SequenceEqual([6L, 5L, 4L, 3L, 2L, 1L, 0L])
++                && topNear.Select(row => totalRows - 1 - row).SequenceEqual(bottomNear),
++                $"Boundary row planning lost ordering or ignored near cap {cap}.");
++        }
++
++        Require(ThumbnailViewerControl.ResolveBitmapLookaheadHeadingForSmoke(
++                -1, 3, totalRows, +1) == (3L, -1L, +1)
++            && ThumbnailViewerControl.ResolveBitmapLookaheadHeadingForSmoke(
++                6, 10, totalRows, -1) == (6L, 10L, -1)
++            && ThumbnailViewerControl.ResolveBitmapLookaheadHeadingForSmoke(
++                2, 6, totalRows, +1) == (6L, 2L, +1)
++            && ThumbnailViewerControl.ResolveBitmapLookaheadHeadingForSmoke(
++                2, 6, totalRows, -1) == (2L, 6L, -1)
++            && ThumbnailViewerControl.ResolveBitmapLookaheadHeadingForSmoke(
++                -1, 10, totalRows, -1) == (-1L, -1L, -1)
++            && ThumbnailViewerControl.ResolveBitmapLookaheadHeadingForSmoke(
++                -1, 0, 0, +1) == (-1L, -1L, +1),
++            "Library-interior, inward-edge, or single-viewport control changed.");
++        Require(Enumerate(-1, +1, 0, 16).Length == 0
++            && Enumerate(10, -1, 0, 16).Length == 0,
++            "An unavailable anchor must not step back into the library.");
+     }
+ 
+     private static void VerifyViewportRequestPlanner()

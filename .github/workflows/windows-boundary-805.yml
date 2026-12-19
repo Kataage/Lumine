@@ -1,0 +1,39 @@
+name: Lumine 805 mirrored library-end guard
+
+on:
+  push:
+    branches: [diagnostic/805-boundary-guard]
+
+permissions:
+  contents: read
+
+jobs:
+  mirrored-boundary:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc
+          path: viewer
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: viewer/global.json
+      - name: Apply the isolated candidate to the frozen worktree
+        shell: pwsh
+        run: |
+          $commit = (git -C viewer rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $commit -ne '7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc') { throw 'Wrong frozen source' }
+          $patch = (Resolve-Path 'harness/tests/research/live_density_843/boundary-guard.patch').Path
+          git -C viewer apply --check $patch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C viewer apply $patch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Viewer virtualization and mirrored-boundary smoke
+        working-directory: viewer
+        run: dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release
