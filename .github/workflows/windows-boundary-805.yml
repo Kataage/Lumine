@@ -21,6 +21,11 @@ jobs:
           ref: 7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc
           path: viewer
           persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc
+          path: reference
+          persist-credentials: false
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: viewer/global.json
@@ -34,6 +39,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git -C viewer apply $patch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Viewer virtualization and mirrored-boundary smoke
-        working-directory: viewer
-        run: dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release
+      - name: Compare the full Viewer smoke against the frozen reference on one runner
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $frozen = (git -C reference rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $frozen -ne '7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc') { throw 'Wrong reference' }
+          $project = 'tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj'
+          Write-Host '=== Frozen reference (unmodified) ==='
+          dotnet run --project "reference/$project" -c Release
+          $referenceCode = $LASTEXITCODE
+          Write-Host "reference exit=$referenceCode"
+          Write-Host '=== Boundary candidate (including new mirrored guard) ==='
+          dotnet run --project "viewer/$project" -c Release
+          $candidateCode = $LASTEXITCODE
+          Write-Host "candidate exit=$candidateCode"
+          if ($referenceCode -ne 0 -or $candidateCode -ne 0) { exit 1 }
