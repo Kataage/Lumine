@@ -1,0 +1,56 @@
+diff --git a/tests/Lumine.Viewer.Smoke/Program.cs b/tests/Lumine.Viewer.Smoke/Program.cs
+--- a/tests/Lumine.Viewer.Smoke/Program.cs
++++ b/tests/Lumine.Viewer.Smoke/Program.cs
+@@ -1070,6 +1070,22 @@
+         Require(diagnostics.InFlightThumbnailRequests == 0, "Cancelled thumbnail request remained in-flight.");
+         Require(session.SnapshotInFlightRequests().Count == 0,
+             "Cancelled shared request remained in the forensic snapshot.");
++        // The last waiter removes the in-flight entry after signaling
++        // cancellation, not after the provider's continuation observes
++        // it. Wait separately for that catch; a bookkeeping drain alone
++        // must not pass the provider-cancellation assertion.
++        try
++        {
++            await thumbnailProvider.CancellationObserved
++                .WaitAsync(TimeSpan.FromSeconds(2));
++        }
++        catch (TimeoutException exception)
++        {
++            throw new InvalidOperationException(
++                "Provider did not observe cancellation within 2 seconds.",
++                exception);
++        }
++
+         Require(thumbnailProvider.Cancelled > 0, "Provider did not observe cancellation.");
+     }
+ 
+@@ -5344,6 +5360,8 @@
+ {
+     private readonly TaskCompletionSource _started =
+         new(TaskCreationOptions.RunContinuationsAsynchronously);
++    private readonly TaskCompletionSource _cancellationObserved =
++        new(TaskCreationOptions.RunContinuationsAsynchronously);
+     private int _cancelled;
+     private int _active;
+ 
+@@ -5352,6 +5370,8 @@
+     public int Active => Volatile.Read(ref _active);
+ 
+     public Task Started => _started.Task;
++
++    public Task CancellationObserved => _cancellationObserved.Task;
+ 
+     public async ValueTask<ViewerThumbnail> RequestAsync(
+         ViewerAsset asset,
+@@ -5367,9 +5387,10 @@
+             {
+                 await Task.Delay(delay, cancellationToken);
+             }
+-            catch (OperationCanceledException)
++            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+             {
+                 Interlocked.Increment(ref _cancelled);
++                _cancellationObserved.TrySetResult();
+                 throw;
+             }
+ 
