@@ -1,0 +1,424 @@
+diff --git a/src/Lumine.Viewer/Lumine.Viewer.csproj b/src/Lumine.Viewer/Lumine.Viewer.csproj
+--- a/src/Lumine.Viewer/Lumine.Viewer.csproj
++++ b/src/Lumine.Viewer/Lumine.Viewer.csproj
+@@ -12,6 +12,9 @@
+     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+       <_Parameter1>Lumine.Viewer.Smoke</_Parameter1>
+     </AssemblyAttribute>
++    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
++      <_Parameter1>Lumine.Viewer.Benchmarks</_Parameter1>
++    </AssemblyAttribute>
+   </ItemGroup>
+ 
+   <ItemGroup>
+diff --git a/src/Lumine.Viewer/ViewerSession.cs b/src/Lumine.Viewer/ViewerSession.cs
+--- a/src/Lumine.Viewer/ViewerSession.cs
++++ b/src/Lumine.Viewer/ViewerSession.cs
+@@ -46,6 +46,18 @@
+     private int _attachedTiles;
+     private int _readyTiles;
+     private bool _disposed;
++    private ViewerSourceAttribution? _sourceAttribution;
++
++    internal ViewerSourceAttribution EnableSourceAttributionForDiagnostics()
++    {
++        lock (_gate)
++        {
++            ObjectDisposedException.ThrowIf(_disposed, this);
++            if (_sourceAttribution is null && Interlocked.Read(ref _thumbnailRequests) != 0)
++                throw new InvalidOperationException("Enable source attribution before the first request.");
++            return _sourceAttribution ??= new ViewerSourceAttribution();
++        }
++    }
+ 
+     public ViewerSession(
+         IViewerAssetProvider assets,
+@@ -243,7 +255,14 @@
+     public ValueTask<ViewerThumbnail> GetThumbnailAsync(
+         ViewerAsset asset,
+         ViewerThumbnailPriority priority,
+-        CancellationToken cancellationToken = default)
++        CancellationToken cancellationToken = default) =>
++        GetThumbnailAsync(asset, priority, default, cancellationToken);
++
++    internal ValueTask<ViewerThumbnail> GetThumbnailAsync(
++        ViewerAsset asset,
++        ViewerThumbnailPriority priority,
++        ViewerSourceCause cause,
++        CancellationToken cancellationToken)
+     {
+         cancellationToken.ThrowIfCancellationRequested();
+ 
+@@ -266,8 +285,7 @@
+                     // subsequent waiters. Image Core's cache-key gate
+                     // prevents duplicate generation for the same profile.
+                     request = CreateRequestLocked(
+-                        asset,
+-                        priority);
++                        asset, priority, cause, existing.TraceRequestId);
+                     _inFlight[asset.Id] = request;
+                     return AwaitSharedAsync(
+                         asset.Id,
+@@ -286,6 +304,8 @@
+                     existing.PromotePendingBackground();
+                 }
+ 
++                _sourceAttribution?.Record(existing.TraceRequestId, null, asset, cause,
++                    priority, ViewerSourceTraceStage.Coalesce);
+                 existing.Waiters++;
+                 Interlocked.Increment(
+                     ref _thumbnailRequestsCoalesced);
+@@ -296,9 +316,7 @@
+                     cancellationToken);
+             }
+ 
+-            request = CreateRequestLocked(
+-                asset,
+-                priority);
++            request = CreateRequestLocked(asset, priority, cause, null);
+             _inFlight[asset.Id] = request;
+         }
+ 
+@@ -308,10 +326,13 @@
+             cancellationToken);
+     }
+ 
+-    private InFlightRequest CreateRequestLocked(
+-        ViewerAsset asset,
+-        ViewerThumbnailPriority priority)
++    private InFlightRequest CreateRequestLocked(ViewerAsset asset, ViewerThumbnailPriority priority,
++        ViewerSourceCause cause, long? replaces)
+     {
++        var trace = _sourceAttribution;
++        var traceId = trace?.NewRequest() ?? 0;
++        trace?.Record(traceId, replaces, asset, cause, priority,
++            replaces.HasValue ? ViewerSourceTraceStage.ReplaceInteractive : ViewerSourceTraceStage.Create);
+         var requestCancellation =
+             CancellationTokenSource.CreateLinkedTokenSource(
+                 _shutdown.Token);
+@@ -322,10 +343,9 @@
+             : null;
+         var task =
+             RequestCoreAsync(
+-                asset,
+-                priority,
+-                requestCancellation.Token,
+-                backgroundPromotion?.Token ?? CancellationToken.None);
++                asset, priority, cause, trace, traceId,
++                backgroundPromotion?.Token ?? CancellationToken.None,
++                requestCancellation.Token);
+         var request =
+             new InFlightRequest(
+                 requestCancellation,
+@@ -333,6 +353,7 @@
+                 priority,
+                 backgroundPromotion)
+             {
++                TraceRequestId = traceId,
+                 Waiters = 1
+             };
+         _activeRequests.Add(request);
+@@ -357,10 +378,11 @@
+         return request;
+     }
+ 
+-    public async Task PrefetchAsync(
+-        long startIndex,
+-        int count,
+-        CancellationToken cancellationToken = default)
++    public Task PrefetchAsync(long startIndex, int count, CancellationToken cancellationToken = default) =>
++        PrefetchAsync(startIndex, count, new ViewerSourceCause(0, ViewerSourceRole.OtherSource), cancellationToken);
++
++    internal async Task PrefetchAsync(long startIndex, int count, ViewerSourceCause cause,
++        CancellationToken cancellationToken)
+     {
+         var operation = BeginOperation(
+             cancellationToken);
+@@ -391,9 +413,7 @@
+                  index++)
+             {
+                 operationToken.ThrowIfCancellationRequested();
+-                tasks.Add(PrefetchOneAsync(
+-                    index,
+-                    operationToken));
++                tasks.Add(PrefetchOneAsync(index, cause, operationToken));
+             }
+ 
+             await Task.WhenAll(tasks)
+@@ -483,7 +503,7 @@
+         }
+     }
+ 
+-    private async Task PrefetchOneAsync(long index, CancellationToken cancellationToken)
++    private async Task PrefetchOneAsync(long index, ViewerSourceCause cause, CancellationToken cancellationToken)
+     {
+         try
+         {
+@@ -491,7 +511,7 @@
+             _ = await GetThumbnailAsync(
+                 asset,
+                 ViewerThumbnailPriority.Background,
+-                cancellationToken).ConfigureAwait(false);
++                cause, cancellationToken).ConfigureAwait(false);
+         }
+         catch (OperationCanceledException)
+         {
+@@ -583,12 +603,12 @@
+     }
+ 
+     private async Task<ViewerThumbnail> RequestCoreAsync(
+-        ViewerAsset asset,
+-        ViewerThumbnailPriority priority,
+-        CancellationToken cancellationToken,
+-        CancellationToken backgroundPromotionToken)
++        ViewerAsset asset, ViewerThumbnailPriority priority, ViewerSourceCause cause,
++        ViewerSourceAttribution? trace, long traceId, CancellationToken backgroundPromotionToken,
++        CancellationToken cancellationToken)
+     {
+         var ownsBackgroundSlot = false;
++        var enteredProvider = false;
+         try
+         {
+             if (priority == ViewerThumbnailPriority.Background)
+@@ -621,17 +641,23 @@
+                 }
+             }
+ 
+-            return await _thumbnails.RequestAsync(
+-                asset,
+-                priority,
+-                cancellationToken).ConfigureAwait(false);
++            trace?.Record(traceId, null, asset, cause, priority, ViewerSourceTraceStage.ProviderEnter);
++            enteredProvider = true;
++            using var scope = trace?.EnterProvider(traceId);
++            var result = await _thumbnails.RequestAsync(
++                asset, priority, cancellationToken).ConfigureAwait(false);
++            trace?.Record(traceId, null, asset, cause, priority, ViewerSourceTraceStage.ProviderSuccess);
++            return result;
+         }
+         catch (OperationCanceledException)
+         {
++            trace?.Record(traceId, null, asset, cause, priority, enteredProvider
++                ? ViewerSourceTraceStage.ProviderCancelled : ViewerSourceTraceStage.WaitingForAdmissionCancelled);
+             throw;
+         }
+         catch
+         {
++            trace?.Record(traceId, null, asset, cause, priority, ViewerSourceTraceStage.ProviderFailure);
+             Interlocked.Increment(ref _thumbnailRequestsFailed);
+             throw;
+         }
+@@ -731,6 +757,8 @@
+         public Task CleanupTask { get; set; } =
+             System.Threading.Tasks.Task.CompletedTask;
+ 
++        public long TraceRequestId { get; init; }
++
+         public int Waiters { get; set; }
+ 
+         public void PromotePendingBackground()
+diff --git a/src/Lumine.Viewer/ThumbnailViewerControl.cs b/src/Lumine.Viewer/ThumbnailViewerControl.cs
+--- a/src/Lumine.Viewer/ThumbnailViewerControl.cs
++++ b/src/Lumine.Viewer/ThumbnailViewerControl.cs
+@@ -2220,6 +2220,7 @@
+             _lookaheadDirection,
+             delay,
+             farSeekTargetIndex,
++            _lookaheadScheduleCount,
+             _lookaheadCancellation.Token);
+         TrackTileLoad(_lookaheadTask);
+     }
+@@ -2231,6 +2232,7 @@
+         int direction,
+         TimeSpan delay,
+         long farSeekTargetIndex,
++        long epoch,
+         CancellationToken cancellationToken)
+     {
+         try
+@@ -2353,6 +2355,7 @@
+                 var preferredSources = session.PrefetchAsync(
+                     nearSources.PreferredStart,
+                     nearSources.PreferredCount,
++                    new ViewerSourceCause(epoch, ViewerSourceRole.NearPreferredSource),
+                     cancellationToken);
+                 TrackTileLoad(preferredSources);
+                 nearSourceTasks.Add(preferredSources);
+@@ -2363,6 +2366,7 @@
+                 var oppositeSources = session.PrefetchAsync(
+                     nearSources.OppositeStart,
+                     nearSources.OppositeCount,
++                    new ViewerSourceCause(epoch, ViewerSourceRole.NearOppositeSource),
+                     cancellationToken);
+                 TrackTileLoad(oppositeSources);
+                 nearSourceTasks.Add(oppositeSources);
+@@ -2472,6 +2476,8 @@
+                                     checked((int)Math.Min(
+                                         session.Count - primaryStart,
+                                         nextRowCount)),
++                                    new ViewerSourceCause(epoch, ordinal == 0
++                                        ? ViewerSourceRole.BitmapPreferredNear : ViewerSourceRole.BitmapPreferredFar),
+                                     cancellationToken).ConfigureAwait(false);
+                             }
+ 
+@@ -2485,6 +2491,8 @@
+                                     checked((int)Math.Min(
+                                         session.Count - reverseStart,
+                                         nextRowCount)),
++                                    new ViewerSourceCause(epoch, ordinal == 0
++                                        ? ViewerSourceRole.BitmapOppositeNear : ViewerSourceRole.BitmapOppositeFar),
+                                     cancellationToken).ConfigureAwait(false);
+                             }
+                         }
+@@ -2522,6 +2530,7 @@
+                 await session.PrefetchAsync(
+                     beforeRanges.FarStart,
+                     beforeRanges.FarCount,
++                    new ViewerSourceCause(epoch, ViewerSourceRole.FarPreferredSource),
+                     cancellationToken).ConfigureAwait(false);
+             }
+ 
+@@ -2531,6 +2540,8 @@
+                 await session.PrefetchAsync(
+                     afterRanges.FarStart,
+                     afterRanges.FarCount,
++                    new ViewerSourceCause(epoch, direction > 0
++                        ? ViewerSourceRole.FarPreferredSource : ViewerSourceRole.FarOppositeSource),
+                     cancellationToken).ConfigureAwait(false);
+             }
+ 
+@@ -2540,6 +2551,7 @@
+                 await session.PrefetchAsync(
+                     beforeRanges.FarStart,
+                     beforeRanges.FarCount,
++                    new ViewerSourceCause(epoch, ViewerSourceRole.FarOppositeSource),
+                     cancellationToken).ConfigureAwait(false);
+             }
+ 
+@@ -2608,6 +2620,7 @@
+                             session, index,
+                             checked((int)Math.Min(
+                                 session.Count - index, columns)),
++                            new ViewerSourceCause(epoch, ViewerSourceRole.BitmapIdle),
+                             cancellationToken).ConfigureAwait(false);
+                         nextIdleOffset++;
+                         preparedThisBatch++;
+@@ -2994,6 +3007,7 @@
+         ViewerSession session,
+         long startIndex,
+         int count,
++        ViewerSourceCause cause,
+         CancellationToken cancellationToken)
+     {
+         var nextOffset = -1;
+@@ -3012,6 +3026,7 @@
+                 await PredecodeOneTileAsync(
+                     session,
+                     startIndex + offset,
++                    cause,
+                     cancellationToken).ConfigureAwait(false);
+             }
+         }
+@@ -3034,6 +3049,7 @@
+     private async Task PredecodeOneTileAsync(
+         ViewerSession session,
+         long index,
++        ViewerSourceCause cause,
+         CancellationToken cancellationToken)
+     {
+         DecodedBitmapLease? lease = null;
+@@ -3044,7 +3060,7 @@
+             var thumbnail = await session.GetThumbnailAsync(
+                 asset,
+                 ViewerThumbnailPriority.Background,
+-                cancellationToken).ConfigureAwait(false);
++                cause, cancellationToken).ConfigureAwait(false);
+             lease = await session.BitmapCache.AcquireAsync(
+                 thumbnail,
+                 cancellationToken).ConfigureAwait(false);
+diff --git a/src/Lumine.Viewer/ViewerSourceAttribution.cs b/src/Lumine.Viewer/ViewerSourceAttribution.cs
+new file mode 100644
+--- /dev/null
++++ b/src/Lumine.Viewer/ViewerSourceAttribution.cs
+@@ -0,0 +1,81 @@
++using System.Diagnostics;
++
++namespace Lumine.Viewer;
++
++// Diagnostic overlay only. These records never contain paths, cache keys,
++// source bytes, compiled image pixels, or exception messages.
++internal enum ViewerSourceRole
++{
++    Direct, OtherSource, NearPreferredSource, NearOppositeSource,
++    FarPreferredSource, FarOppositeSource,
++    BitmapPreferredNear, BitmapPreferredFar, BitmapOppositeNear, BitmapOppositeFar,
++    BitmapIdle
++}
++
++internal readonly record struct ViewerSourceCause(long Epoch, ViewerSourceRole Role);
++
++internal enum ViewerSourceTraceStage
++{
++    Create, Coalesce, ReplaceInteractive, ProviderEnter, ProviderSuccess,
++    ProviderCancelled, WaitingForAdmissionCancelled, ProviderFailure
++}
++
++internal readonly record struct ViewerSourceCorrelation(long Session, long Request);
++
++internal readonly record struct ViewerSourceEvent(long Sequence, long Ticks, long Request, long? ReplacedRequest,
++    long Id, long Revision, long Epoch, ViewerSourceRole Role,
++    ViewerThumbnailPriority Priority, ViewerSourceTraceStage Stage);
++
++internal sealed record ViewerSourceAttributionSnapshot(
++    long Session, long Frequency, int Capacity, int Dropped, ViewerSourceEvent[] Events);
++
++internal sealed class ViewerSourceAttribution
++{
++    private const int Capacity = 16384;
++    private static readonly AsyncLocal<ViewerSourceCorrelation> Provider = new();
++    private static long _nextSession;
++    private readonly ViewerSourceEvent[] _events = new ViewerSourceEvent[Capacity];
++    private readonly object _gate = new();
++    private readonly long _session = Interlocked.Increment(ref _nextSession);
++    private long _nextRequest;
++    private int _used;
++    private int _dropped;
++
++    internal static ViewerSourceCorrelation CurrentProvider => Provider.Value;
++
++    internal long NewRequest() => Interlocked.Increment(ref _nextRequest);
++
++    internal void Record(long request, long? replaces, ViewerAsset asset, ViewerSourceCause cause,
++        ViewerThumbnailPriority priority, ViewerSourceTraceStage stage)
++    {
++        lock (_gate)
++        {
++            if (_used == _events.Length)
++            {
++                _dropped++;
++                return;
++            }
++
++            _events[_used] = new ViewerSourceEvent(
++                _used + 1, Stopwatch.GetTimestamp(), request, replaces,
++                asset.Id, asset.SourceRevision, cause.Epoch, cause.Role, priority, stage);
++            _used++;
++        }
++    }
++
++    internal ViewerSourceAttributionSnapshot Snapshot()
++    {
++        lock (_gate)
++            return new(_session, Stopwatch.Frequency, Capacity, _dropped, _events.AsSpan(0, _used).ToArray());
++    }
++
++    internal IDisposable EnterProvider(long request) => new AmbientScope(new ViewerSourceCorrelation(_session, request));
++
++    private sealed class AmbientScope : IDisposable
++    {
++        private readonly ViewerSourceCorrelation _previous = Provider.Value;
++
++        internal AmbientScope(ViewerSourceCorrelation current) => Provider.Value = current;
++        public void Dispose() => Provider.Value = _previous;
++    }
++}

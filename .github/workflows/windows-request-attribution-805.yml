@@ -1,0 +1,72 @@
+name: Lumine 805 background request attribution
+
+on:
+  push:
+    branches: [diagnostic/805-request-attribution]
+
+permissions:
+  contents: read
+
+jobs:
+  source-attribution:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc
+          path: viewer
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: viewer/global.json
+      - name: Build opt-in diagnostic without scheduler changes
+        shell: pwsh
+        run: |
+          $commit = (git -C viewer rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $commit -ne '7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc') { throw 'Wrong frozen source' }
+          $h = 'harness/tests/research/live_density_843'
+          $bench = 'viewer/tools/Lumine.Viewer.Benchmarks'
+          Get-ChildItem -LiteralPath "$h/overlay" -File | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $bench
+          }
+          foreach ($name in @('viewer-source-attribution.patch', 'benchmark-source-attribution.patch')) {
+            $p = (Resolve-Path "$h/$name").Path
+            git -C viewer apply --check $p
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git -C viewer apply $p
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          dotnet build "$bench/Lumine.Viewer.Benchmarks.csproj" -c Release -v minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Observe fake controls and one canonical heavy route
+        shell: pwsh
+        run: |
+          $dll = 'viewer/tools/Lumine.Viewer.Benchmarks/bin/Release/net10.0/Lumine.Viewer.Benchmarks.dll'
+          $out = "$env:RUNNER_TEMP/lumine-attribution-evidence"
+          $fixture = "$env:RUNNER_TEMP/lumine-attribution-fixture"
+          New-Item -ItemType Directory -Path $out | Out-Null
+          dotnet $dll --source-provenance-smoke 1 --output "$out/fake.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet $dll --live-density-root $fixture --live-density-prepare-only 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet $dll --burst-density-root $fixture --burst-density-mode fixed --burst-density-start immediate --burst-density-provenance 1 --output "$out/heavy.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python harness/tests/research/live_density_843/reduce_attribution.py "$out/heavy.json" |
+            Set-Content -Encoding utf8 "$out/summary.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet $dll --live-density-root $fixture --live-density-verify-only 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          '{"fixture_integrity":true,"release_qualified":false}' | Set-Content -Encoding utf8 "$out/manifest.json"
+      - name: Retain path-free evidence only
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-request-attribution-805-${{ github.run_id }}
+          path: ${{ runner.temp }}/lumine-attribution-evidence/*.json
+          if-no-files-found: warn
+          retention-days: 14

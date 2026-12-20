@@ -1,0 +1,306 @@
+diff --git a/tools/Lumine.Viewer.Benchmarks/Program.cs b/tools/Lumine.Viewer.Benchmarks/Program.cs
+--- a/tools/Lumine.Viewer.Benchmarks/Program.cs
++++ b/tools/Lumine.Viewer.Benchmarks/Program.cs
+@@ -22,6 +22,12 @@
+         var output = ReadOption(args, "--output")
+             ?? Path.Combine("artifacts", "benchmarks", "viewer-100000.json");
+ 
++        if (ReadOption(args, "--source-provenance-smoke") == "1")
++        {
++            await SourceProvenanceSmoke.RunAsync(output);
++            return;
++        }
++
+         if (ReadOption(args, "--burst-density-root") is { } burstFixture)
+         {
+             var trace = ReadOption(args, "--burst-density-trace");
+@@ -30,7 +36,8 @@
+             await BurstDensityProbe.RunAsync(burstFixture, output,
+                 ReadOption(args, "--burst-density-mode"),
+                 ReadOption(args, "--burst-density-start"),
+-                trace == "1" || (trace is null && Environment.GetEnvironmentVariable("LUMINE_EXACT_TILE_TRACE") == "1"));
++                trace == "1" || (trace is null && Environment.GetEnvironmentVariable("LUMINE_EXACT_TILE_TRACE") == "1"),
++                ReadOption(args, "--burst-density-provenance") == "1");
+             return;
+         }
+ 
+diff --git a/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs b/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs
+--- a/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs
++++ b/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs
+@@ -33,7 +33,7 @@
+         1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1];
+ 
+     internal static async Task RunAsync(string root, string output, string? mode,
+-        string? start, bool trace)
++        string? start, bool trace, bool provenance)
+     {
+         if (mode is not ("fixed" or "switch"))
+             throw new ArgumentException("Specify --burst-density-mode fixed or switch.");
+@@ -43,16 +43,17 @@
+         await using var heavy = await HeavyProvider.CreateAsync(root);
+         await using var headless = HeadlessUnitTestSession.StartNew(typeof(BenchmarkApplication));
+         var result = await headless.Dispatch(
+-            () => MeasureAsync(heavy, mode, start, trace), CancellationToken.None);
++            () => MeasureAsync(heavy, mode, start, trace, provenance), CancellationToken.None);
+         await using var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+         await JsonSerializer.SerializeAsync(file, result);
+     }
+ 
+     private static async Task<object> MeasureAsync(HeavyProvider heavy, string mode,
+-        string? start, bool trace)
++        string? start, bool trace, bool provenance)
+     {
+         var options = ViewerOptions.FromResourcePolicy(CoreResourcePolicy.Default);
+         await using var session = new ViewerSession(heavy, heavy, options);
++        var attribution = provenance ? session.EnableSourceAttributionForDiagnostics() : null;
+         var viewer = new ThumbnailViewerControl(session, ViewerLayoutMode.Grid, mode == "switch" ? 0 : 1);
+         var exact = start is null ? null : new FrozenBurstResidency(viewer, session);
+         var tileTrace = trace ? new OptionalBurstTileTrace(viewer) : null;
+@@ -242,6 +243,7 @@
+             return new
+             {
+                 version = 1, mode, start_condition = start, pre_burst = preBurst,
++                source_attribution = attribution?.Snapshot(),
+                 OriginTicks = origin, TickFrequency = Stopwatch.Frequency, exact_tile_trace = tileTrace?.Snapshot(), cad_ms = CadenceMs, later_at_ms = LaterMs, min_visible_px = VisiblePx,
+                 width = Width, height = Height, initial_columns = initialColumns, columns = viewer.Columns,
+                 initial, rebind_ms = rebindEnded - rebindStarted, top_ids = topIds, rebind, steps,
+diff --git a/tools/Lumine.Viewer.Benchmarks/HeavyProvider.cs b/tools/Lumine.Viewer.Benchmarks/HeavyProvider.cs
+--- a/tools/Lumine.Viewer.Benchmarks/HeavyProvider.cs
++++ b/tools/Lumine.Viewer.Benchmarks/HeavyProvider.cs
+@@ -121,20 +121,21 @@
+     public async ValueTask<ViewerThumbnail> RequestAsync(ViewerAsset asset,
+         ViewerThumbnailPriority priority, CancellationToken cancellationToken = default)
+     {
+-        var known = await GetAssetAsync(asset.Id - 1, cancellationToken).ConfigureAwait(false);
+-        if (asset.RelativePath != known.RelativePath || asset.SourceRevision != known.SourceRevision
+-            || asset.FileSize != known.FileSize || asset.ModifiedAtUtcTicks != known.ModifiedAtUtcTicks)
+-            throw new InvalidDataException("Mismatched synthetic viewer asset.");
+-        var metadata = asset.PersistedSourceMetadata;
+-        var source = new ThumbnailSource(known.Id, known.SourceRevision, Path.Combine(_root, known.RelativePath),
+-            known.FileSize, known.ModifiedAtUtcTicks, metadata?.Width, metadata?.Height,
+-            metadata?.RawWidth, metadata?.RawHeight, metadata?.HasAlpha, metadata?.Format,
+-            metadata?.SourceIdentity);
++        var token = ViewerSourceAttribution.CurrentProvider;
+         var started = Stopwatch.GetTimestamp();
+         int status = -1;
+         ThumbnailWorkTimings? timings = null;
+         try
+         {
++            var known = await GetAssetAsync(asset.Id - 1, cancellationToken).ConfigureAwait(false);
++            if (asset.RelativePath != known.RelativePath || asset.SourceRevision != known.SourceRevision
++                || asset.FileSize != known.FileSize || asset.ModifiedAtUtcTicks != known.ModifiedAtUtcTicks)
++                throw new InvalidDataException("Mismatched synthetic viewer asset.");
++            var metadata = asset.PersistedSourceMetadata;
++            var source = new ThumbnailSource(known.Id, known.SourceRevision, Path.Combine(_root, known.RelativePath),
++                known.FileSize, known.ModifiedAtUtcTicks, metadata?.Width, metadata?.Height,
++                metadata?.RawWidth, metadata?.RawHeight, metadata?.HasAlpha, metadata?.Format,
++                metadata?.SourceIdentity);
+             var result = await _pipeline.RequestAsync(source, ThumbnailProfiles.GridSmall, priority switch
+             {
+                 ViewerThumbnailPriority.Interactive => ThumbnailPriority.Interactive,
+@@ -163,7 +164,8 @@
+         }
+         finally
+         {
+-            _trace.Enqueue(new TraceRow(asset.Id, (int)priority, status,
++            _trace.Enqueue(new TraceRow(asset.Id, asset.SourceRevision, token.Session, token.Request,
++                (int)priority, status,
+                 Stopwatch.GetElapsedTime(_origin, started).TotalMilliseconds,
+                 Stopwatch.GetElapsedTime(started).TotalMilliseconds, timings));
+         }
+@@ -171,8 +173,8 @@
+ 
+     // Status 0 = generated, 1 = encoded memory hit, -1 = failed, -2 = cancelled.
+     // Monotonic stamps are milliseconds relative to OriginTicks, not wall time.
+-    private sealed record TraceRow(long Id, int Priority, int Status, double StartMs,
+-        double DurationMs, ThumbnailWorkTimings? Phases);
++    private sealed record TraceRow(long Id, long Revision, long Session, long Request,
++        int Priority, int Status, double StartMs, double DurationMs, ThumbnailWorkTimings? Phases);
+ 
+     public object Diagnostics => new
+     {
+diff --git a/tools/Lumine.Viewer.Benchmarks/SourceProvenanceSmoke.cs b/tools/Lumine.Viewer.Benchmarks/SourceProvenanceSmoke.cs
+new file mode 100644
+--- /dev/null
++++ b/tools/Lumine.Viewer.Benchmarks/SourceProvenanceSmoke.cs
+@@ -0,0 +1,180 @@
++using System.Collections.Concurrent;
++using System.Text.Json;
++
++namespace Lumine.Viewer.Benchmarks;
++
++// A controlled backend tells a counted encoded hit, simulated generation,
++// cancelled admission and interactive replacement apart without libvips/UI.
++internal static class SourceProvenanceSmoke
++{
++    internal static async Task RunAsync(string output)
++    {
++        var provider = new Fake();
++        await using var session = new ViewerSession(provider, provider,
++            new ViewerOptions { BackgroundSourceRequestLimit = 1 });
++        var trace = session.EnableSourceAttributionForDiagnostics();
++        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
++        var one = await provider.GetAssetAsync(0, timeout.Token);
++        var two = await provider.GetAssetAsync(1, timeout.Token);
++        var three = await provider.GetAssetAsync(2, timeout.Token);
++        var four = await provider.GetAssetAsync(3, timeout.Token);
++        var five = await provider.GetAssetAsync(4, timeout.Token);
++
++        var near = Ask(one, 10, ViewerSourceRole.NearPreferredSource);
++        await provider.Gates[1].Entered.Task.WaitAsync(timeout.Token);
++        var joined = Ask(one, 10, ViewerSourceRole.BitmapPreferredNear);
++        Require(trace.Snapshot().Events.Single(e => e.Stage == ViewerSourceTraceStage.Coalesce).Role
++                == ViewerSourceRole.BitmapPreferredNear,
++            "Concurrent near/bitmap waiters did not coalesce by role.");
++        // Keep the sole Background slot occupied by #1. #4 must
++        // skip the waiting line only when the real foreground caller
++        // coalesces, and #5 must never enter the backend if cancelled.
++        var pending = Ask(four, 10, ViewerSourceRole.FarOppositeSource);
++        Require(!pending.IsCompleted, "Queued background request was not blocked.");
++        await session.GetThumbnailAsync(four, ViewerThumbnailPriority.Foreground, timeout.Token);
++        await pending;
++        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
++        var abandoned = session.GetThumbnailAsync(five, ViewerThumbnailPriority.Background,
++            new ViewerSourceCause(10, ViewerSourceRole.FarPreferredSource), waiting.Token).AsTask();
++        Require(!abandoned.IsCompleted, "Expected a background request awaiting admission.");
++        await waiting.CancelAsync();
++        try
++        {
++            await abandoned;
++            throw new InvalidOperationException("The waiting caller did not cancel.");
++        }
++        catch (OperationCanceledException) when (waiting.IsCancellationRequested)
++        {
++        }
++        provider.Gates[1].Release.TrySetResult();
++        await Task.WhenAll(near, joined);
++        await Ask(one, 10, ViewerSourceRole.BitmapPreferredNear); // same epoch encoded hit
++        await Ask(one, 11, ViewerSourceRole.FarPreferredSource); // new epoch same-revision hit
++        await Ask(one with { SourceRevision = 2 }, 11, ViewerSourceRole.BitmapIdle); // true revision change
++
++        var old = Ask(two, 12, ViewerSourceRole.NearOppositeSource);
++        await provider.Gates[2].Entered.Task.WaitAsync(timeout.Token);
++        await session.GetThumbnailAsync(two, ViewerThumbnailPriority.Interactive, timeout.Token);
++        provider.Gates[2].Release.TrySetResult();
++        await old;
++
++        using var movement = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
++        var cancelled = session.GetThumbnailAsync(three, ViewerThumbnailPriority.Background,
++            new ViewerSourceCause(13, ViewerSourceRole.NearPreferredSource), movement.Token).AsTask();
++        await provider.Gates[3].Entered.Task.WaitAsync(timeout.Token);
++        await movement.CancelAsync();
++        try
++        {
++            await cancelled;
++            throw new InvalidOperationException("The obsolete caller did not cancel.");
++        }
++        catch (OperationCanceledException) when (movement.IsCancellationRequested)
++        {
++        }
++        await Ask(three, 14, ViewerSourceRole.NearPreferredSource);
++        // Wait for old request cleanup too, without folding in later work.
++        await session.DisposeAsync();
++
++        var done = trace.Snapshot();
++        var calls = provider.Results.ToArray();
++        var enters = done.Events.Where(e => e.Stage == ViewerSourceTraceStage.ProviderEnter)
++            .ToDictionary(e => e.Request);
++        Require(ViewerSourceAttribution.CurrentProvider == default, "Provider token escaped its scope.");
++        Require(done.Dropped == 0 && enters.Count == calls.Length
++            && calls.All(c => c.Token.Session == done.Session && enters.TryGetValue(c.Token.Request, out var e)
++                && e.Id == c.Id && e.Revision == c.Revision && e.Priority == c.Priority),
++            "A fake provider outcome did not join one exact admission.");
++
++        var promoted = calls.Single(c => c.Id == 4);
++        Require(promoted.Priority == ViewerThumbnailPriority.Foreground
++            && enters[promoted.Token.Request].Role == ViewerSourceRole.FarOppositeSource
++            && done.Events.Any(e => e.Request == promoted.Token.Request && e.Stage == ViewerSourceTraceStage.Coalesce
++                && e.Priority == ViewerThumbnailPriority.Foreground),
++            "Foreground promotion lost its actual priority or prior request role.");
++        Require(!calls.Any(c => c.Id == 5) && done.Events.Any(e => e.Id == 5
++            && e.Stage == ViewerSourceTraceStage.WaitingForAdmissionCancelled),
++            "A cancelled pre-admission waiter was attributed as provider work.");
++
++        var id1 = calls.Where(c => c.Id == 1).OrderBy(c => c.Token.Request).ToArray();
++        Require(id1.Select(c => (c.Revision, c.Status)).SequenceEqual(
++            new (long, int)[] { (1, 0), (1, 1), (1, 1), (2, 0) }),
++            "A reused asset ID or cache hit was reported as the wrong outcome.");
++        var replaced = done.Events.Single(e => e.Stage == ViewerSourceTraceStage.ReplaceInteractive);
++        Require(replaced.Id == 2 && replaced.Priority == ViewerThumbnailPriority.Interactive
++            && replaced.ReplacedRequest.HasValue
++            && enters[replaced.ReplacedRequest.Value].Role == ViewerSourceRole.NearOppositeSource,
++            "Interactive replacement did not link the prior background request.");
++        Require(calls.Single(c => c.Id == 3 && c.Status == -2).Token.Request
++                != calls.Single(c => c.Id == 3 && c.Status == 0).Token.Request
++            && done.Events.Any(e => e.Id == 3 && e.Epoch == 13 && e.Stage == ViewerSourceTraceStage.ProviderCancelled)
++            && done.Events.Any(e => e.Id == 3 && e.Epoch == 14 && e.Stage == ViewerSourceTraceStage.ProviderSuccess),
++            "Cancellation and subsequent same-ID attempt were misattributed.");
++
++        await using var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
++        await JsonSerializer.SerializeAsync(file, new { Trace = done, Calls = calls }, cancellationToken: timeout.Token);
++
++        Task<ViewerThumbnail> Ask(ViewerAsset asset, long epoch, ViewerSourceRole role) =>
++            session.GetThumbnailAsync(asset, ViewerThumbnailPriority.Background,
++                new ViewerSourceCause(epoch, role), timeout.Token).AsTask();
++    }
++
++    private static void Require(bool ok, string failure)
++    {
++        if (!ok) throw new InvalidOperationException(failure);
++    }
++
++    private sealed class Gate
++    {
++        internal int First;
++        internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
++        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
++    }
++
++    private sealed record FakeOutcome(long Id, long Revision, ViewerThumbnailPriority Priority,
++        int Status, ViewerSourceCorrelation Token);
++
++    private sealed class Fake : IViewerAssetProvider, IViewerThumbnailProvider
++    {
++        private readonly ConcurrentDictionary<(long, long), byte> _encoded = new();
++        internal ConcurrentQueue<FakeOutcome> Results { get; } = new();
++        internal Dictionary<long, Gate> Gates { get; } =
++            new() { [1] = new(), [2] = new(), [3] = new(), [4] = new(), [5] = new() };
++        public long Count => 5;
++
++        public ValueTask<ViewerAsset> GetAssetAsync(long index, CancellationToken cancellationToken = default)
++        {
++            cancellationToken.ThrowIfCancellationRequested();
++            return ValueTask.FromResult(new ViewerAsset(index + 1, 1, "synthetic", "synthetic", 20_000_000, 123));
++        }
++
++        public async ValueTask<ViewerThumbnail> RequestAsync(ViewerAsset asset, ViewerThumbnailPriority priority,
++            CancellationToken cancellationToken = default)
++        {
++            var correlated = ViewerSourceAttribution.CurrentProvider;
++            int status = -1;
++            try
++            {
++                var gate = Gates[asset.Id];
++                if (priority == ViewerThumbnailPriority.Background && Interlocked.Increment(ref gate.First) == 1)
++                {
++                    gate.Entered.TrySetResult();
++                    await gate.Release.Task.WaitAsync(cancellationToken);
++                }
++
++                Require(correlated == ViewerSourceAttribution.CurrentProvider,
++                    "Overlapping fake provider operations overwrote the correlation token.");
++                status = _encoded.TryAdd((asset.Id, asset.SourceRevision), 1) ? 0 : 1;
++                return new ViewerThumbnail("synthetic", "unused", 1, 1);
++            }
++            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
++            {
++                status = -2;
++                throw;
++            }
++            finally
++            {
++                Results.Enqueue(new FakeOutcome(asset.Id, asset.SourceRevision, priority, status, correlated));
++            }
++        }
++    }
++}
