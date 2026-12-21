@@ -1,0 +1,582 @@
+diff --git a/src/Lumine.Viewer/ThumbnailViewerControl.cs b/src/Lumine.Viewer/ThumbnailViewerControl.cs
+--- a/src/Lumine.Viewer/ThumbnailViewerControl.cs
++++ b/src/Lumine.Viewer/ThumbnailViewerControl.cs
+@@ -97,6 +97,7 @@
+     // realized row. Fast scroll repeatedly supersedes the previous range.
+     private CancellationTokenSource? _lookaheadCancellation;
+     private Task? _lookaheadTask;
++    private ViewerExactTileAttemptTrace? _exactTileAttemptTrace;
+     // Monotonic admission timestamp distinguishes a seek's pending quiet
+     // period from already-running I/O when genuine wheel input arrives.
+     private long _lookaheadScheduledAt;
+@@ -200,6 +201,7 @@
+         AttachedToVisualTree += OnAttachedToVisualTree;
+         DetachedFromVisualTree += (_, _) =>
+         {
++            _exactTileAttemptTrace?.AdvanceLayout();
+             CancelLookahead();
+             StopScrollTracking();
+         };
+@@ -322,6 +324,7 @@
+ 
+     public void PrepareForDetach()
+     {
++        _exactTileAttemptTrace?.AdvanceLayout();
+         // Terminal shell teardown must detach realized rows synchronously.
+         // Relying only on visual-tree event delivery leaves a timing window
+         // where tile decode/file work can outlive the owning window.
+@@ -335,6 +338,7 @@
+ 
+     public async Task PrepareForSessionRebindAsync()
+     {
++        _exactTileAttemptTrace?.AdvanceLayout();
+         CancelPendingAssetFocus();
+         CancelLookahead();
+         _rows.ItemsSource = null;
+@@ -349,6 +353,7 @@
+     {
+         ArgumentNullException.ThrowIfNull(session);
+ 
++        _exactTileAttemptTrace?.AdvanceSession();
+         _session = session;
+         _selection.Clear();
+         _selectedIndex = -1;
+@@ -601,6 +606,42 @@
+     }
+ 
+     public ViewerRuntimeDiagnostics Diagnostics => _session.Diagnostics;
++
++    public void EnableExactTileAttemptTraceForDiagnostics(
++        Func<ViewerExactTileAttemptEvent, CancellationToken, Task>? afterLeaseAcquired = null)
++    {
++        Dispatcher.UIThread.VerifyAccess();
++        _exactTileAttemptTrace ??= new ViewerExactTileAttemptTrace(afterLeaseAcquired);
++    }
++
++    public ViewerExactTileAttemptSnapshot SnapshotExactTileAttemptTraceForDiagnostics() =>
++        _exactTileAttemptTrace?.Snapshot() ?? new ViewerExactTileAttemptSnapshot(
++            [], 0, 0, Stopwatch.Frequency, ViewerExactTileAttemptTrace.Baseline);
++
++    public ViewerExactTileGeometry[] SnapshotExactTileGeometryForDiagnostics(Visual relativeTo)
++    {
++        Dispatcher.UIThread.VerifyAccess();
++        var trace = _exactTileAttemptTrace;
++        if (trace is null)
++        {
++            return [];
++        }
++
++        var scroller = _galleryScrollViewer;
++        var viewport = scroller?.GetVisualDescendants()
++            .OfType<Avalonia.Controls.Presenters.ScrollContentPresenter>()
++            .FirstOrDefault();
++        var viewOrigin = viewport?.TranslatePoint(default, relativeTo);
++        Rect? clip = viewport is not null && viewOrigin is { } point
++            ? new Rect(point, viewport.Bounds.Size)
++            : null;
++        var ticks = Stopwatch.GetTimestamp();
++        var origin = trace.Origin;
++        return _rows.GetVisualDescendants().OfType<ViewerTileControl>()
++            .Where(tile => tile.IsExactDiagnosticTarget)
++            .Select(tile => tile.ExactGeometry(relativeTo, clip, ticks, origin))
++            .Take(24).ToArray();
++    }
+ 
+     internal int WarmTileEntryCountForSmoke =>
+         _warmPresentations.Count;
+@@ -1594,6 +1635,7 @@
+ 
+     private void RebuildRows(long? anchorAssetIndex = null)
+     {
++        _exactTileAttemptTrace?.AdvanceLayout();
+         // #634: changing Grid density rebinds every virtual row, not just
+         // its visual size. Stop work planned for the OLD row geometry
+         // before detaching those tiles, otherwise stale speculative reads
+@@ -1999,6 +2041,7 @@
+ 
+     private void CancelLookahead()
+     {
++        _exactTileAttemptTrace?.AdvanceLookahead();
+         if (_lookaheadTask is { IsCompleted: false })
+         {
+             Interlocked.Increment(ref _lookaheadCancelled);
+@@ -2213,6 +2256,7 @@
+         _lookaheadCancellation.CancelAfter(TimeSpan.FromSeconds(5));
+         _lookaheadScheduledAt = Stopwatch.GetTimestamp();
+         _lookaheadScheduledDelay = delay;
++        var trace = _exactTileAttemptTrace;
+         _lookaheadTask = PrefetchViewportLookaheadAsync(
+             session,
+             rowIndex,
+@@ -2220,6 +2264,7 @@
+             _lookaheadDirection,
+             delay,
+             farSeekTargetIndex,
++            trace, trace?.Origin ?? default,
+             _lookaheadCancellation.Token);
+         TrackTileLoad(_lookaheadTask);
+     }
+@@ -2231,6 +2276,8 @@
+         int direction,
+         TimeSpan delay,
+         long farSeekTargetIndex,
++        ViewerExactTileAttemptTrace? trace,
++        ViewerExactTileTraceOrigin traceOrigin,
+         CancellationToken cancellationToken)
+     {
+         try
+@@ -2472,6 +2519,7 @@
+                                     checked((int)Math.Min(
+                                         session.Count - primaryStart,
+                                         nextRowCount)),
++                                    trace, traceOrigin,
+                                     cancellationToken).ConfigureAwait(false);
+                             }
+ 
+@@ -2485,6 +2533,7 @@
+                                     checked((int)Math.Min(
+                                         session.Count - reverseStart,
+                                         nextRowCount)),
++                                    trace, traceOrigin,
+                                     cancellationToken).ConfigureAwait(false);
+                             }
+                         }
+@@ -2608,6 +2657,7 @@
+                             session, index,
+                             checked((int)Math.Min(
+                                 session.Count - index, columns)),
++                            trace, traceOrigin,
+                             cancellationToken).ConfigureAwait(false);
+                         nextIdleOffset++;
+                         preparedThisBatch++;
+@@ -2994,6 +3044,8 @@
+         ViewerSession session,
+         long startIndex,
+         int count,
++        ViewerExactTileAttemptTrace? trace,
++        ViewerExactTileTraceOrigin traceOrigin,
+         CancellationToken cancellationToken)
+     {
+         var nextOffset = -1;
+@@ -3012,6 +3064,7 @@
+                 await PredecodeOneTileAsync(
+                     session,
+                     startIndex + offset,
++                    trace, traceOrigin,
+                     cancellationToken).ConfigureAwait(false);
+             }
+         }
+@@ -3034,13 +3087,17 @@
+     private async Task PredecodeOneTileAsync(
+         ViewerSession session,
+         long index,
++        ViewerExactTileAttemptTrace? trace,
++        ViewerExactTileTraceOrigin traceOrigin,
+         CancellationToken cancellationToken)
+     {
+         DecodedBitmapLease? lease = null;
++        ViewerExactTileAttemptKey? attempt = null;
+         try
+         {
+             var asset = await session.GetAssetAsync(
+                 index, cancellationToken).ConfigureAwait(false);
++            attempt = trace?.Begin(index, asset, traceOrigin, isBackground: true);
+             var thumbnail = await session.GetThumbnailAsync(
+                 asset,
+                 ViewerThumbnailPriority.Background,
+@@ -3048,6 +3105,13 @@
+             lease = await session.BitmapCache.AcquireAsync(
+                 thumbnail,
+                 cancellationToken).ConfigureAwait(false);
++
++            if (attempt is { } key
++                && trace!.OnLeaseAcquired(key, ViewerExactTileAttemptKind.BackgroundLeaseAcquired,
++                    cancellationToken) is { } barrier)
++            {
++                await barrier.ConfigureAwait(false);
++            }
+ 
+             // A decoded resident and its lightweight descriptor must
+             // become available together on the UI dispatcher.
+@@ -3064,6 +3128,14 @@
+                             thumbnail);
+                         Interlocked.Increment(
+                             ref _lookaheadBitmapsPredecoded);
++                        if (attempt is { } publishedKey)
++                        {
++                            trace!.Record(publishedKey, ViewerExactTileAttemptKind.WarmDescriptorPublished);
++                        }
++                    }
++                    else if (attempt is { } staleKey)
++                    {
++                        trace!.Record(staleKey, ViewerExactTileAttemptKind.Superseded);
+                     }
+ 
+                     acquired.Dispose();
+@@ -3073,13 +3145,20 @@
+         catch (OperationCanceledException)
+             when (cancellationToken.IsCancellationRequested)
+         {
++            trace?.RecordCancellation(attempt);
+         }
+         catch (ObjectDisposedException)
+             when (cancellationToken.IsCancellationRequested)
+         {
++            trace?.RecordCancellation(attempt);
+         }
+         catch (Exception exception)
+         {
++            if (attempt is { } key)
++            {
++                trace!.Record(key, ViewerExactTileAttemptKind.Faulted);
++            }
++
+             // A failed/offline background tile must not abort unrelated
+             // warm workers or mark foreground tiles as failed.
+             Trace.TraceWarning(
+@@ -3171,6 +3250,8 @@
+         private Button? _retryButton;
+         private CancellationTokenSource? _loadCancellation;
+         private DecodedBitmapLease? _bitmapLease;
++        private ViewerExactTileAttemptKey? _exactAssignedAttempt;
++        private ViewerExactTileAttemptHolder? _exactPendingAttempt;
+         private ViewerAsset? _asset;
+         private string? _failureReason;
+         private bool _isReady;
+@@ -3381,6 +3462,30 @@
+ 
+         public long Index => _index;
+ 
++        internal bool IsExactDiagnosticTarget =>
++            ViewerExactTileAttemptTrace.IsTarget(
++                _exactAssignedAttempt?.AssetId ?? _exactPendingAttempt?.Current?.AssetId
++                ?? _asset?.Id ?? (_index + 1));
++
++        internal ViewerExactTileGeometry ExactGeometry(
++            Visual relativeTo, Rect? clip, long ticks, ViewerExactTileTraceOrigin current)
++        {
++            var assigned = _exactAssignedAttempt;
++            var selected = assigned ?? _exactPendingAttempt?.Current;
++            var point = _image.TranslatePoint(default, relativeTo);
++            Rect? bounds = point is { } origin
++                ? new Rect(origin, _image.Bounds.Size)
++                : null;
++
++            return new ViewerExactTileGeometry(ticks, _index, selected?.AssetId ?? _asset?.Id,
++                selected?.SourceRevision ?? _asset?.SourceRevision, selected?.AttemptId,
++                assigned?.AttemptId,
++                selected?.Origin.LayoutEpoch ?? current.LayoutEpoch,
++                selected?.Origin.SessionEpoch ?? current.SessionEpoch,
++                IsArrangeValid && _image.IsArrangeValid, _image.IsEffectivelyVisible,
++                _image.Source is not null, bounds, clip);
++        }
++
+         public bool IsReady => _isReady;
+ 
+         internal bool IsLoadingForDiagnostics => _isLoading;
+@@ -3782,15 +3887,23 @@
+                 new CancellationTokenSource();
+             var token =
+                 _loadCancellation.Token;
++            var trace = _owner._exactTileAttemptTrace;
++            var origin = trace?.Origin ?? default;
+ 
+             if (_owner.TryAcquireWarmPresentation(
+                     _index,
+                     out var warmAsset,
+                     out var warmLease))
+             {
++                var attempt = trace?.Begin(_index, warmAsset, origin, isBackground: false);
++                if (attempt is { } warmKey)
++                {
++                    trace!.Record(warmKey, ViewerExactTileAttemptKind.ReusedLeaseAcquired);
++                }
++
+                 _asset = warmAsset;
+                 ReplaceBitmapLease(
+-                    warmLease);
++                    warmLease, attempt, trace);
+                 ApplyPresentation(
+                     warmAsset);
+                 MarkReady();
+@@ -3814,13 +3927,19 @@
+                 return;
+             }
+ 
++            // The worker owns this per-attempt holder, never the tile's
++            // current field. Old work can publish only to an orphan after
++            // detach, retry or reflow switches the UI tile's attempt.
++            var holder = trace is null ? null : new ViewerExactTileAttemptHolder();
++            _exactPendingAttempt = holder;
+             var load =
+-                LoadAsync(token);
++                LoadAsync(trace, origin, holder, token);
+             _owner.TrackTileLoad(load);
+         }
+ 
+         private void CancelLoad()
+         {
++            _exactPendingAttempt = null;
+             if (_isLoading && !_isReady)
+             {
+                 _owner._tileLoadsCancelled++;
+@@ -4020,11 +4139,21 @@
+             RetryLoad();
+ 
+         private void ReplaceBitmapLease(
+-            DecodedBitmapLease? next)
++            DecodedBitmapLease? next,
++            ViewerExactTileAttemptKey? attempt = null,
++            ViewerExactTileAttemptTrace? trace = null)
+         {
+             var previous = _bitmapLease;
+             _bitmapLease = next;
+             _image.Source = next?.Bitmap;
++
++            _exactAssignedAttempt = null;
++            if (attempt is { } key && next is not null)
++            {
++                var matched = ReferenceEquals(_image.Source, next.Bitmap);
++                _exactAssignedAttempt = matched ? key : null;
++                trace!.Record(key, ViewerExactTileAttemptKind.ImageSourceAssigned, matched);
++            }
+ 
+             if (previous is not null)
+             {
+@@ -4098,9 +4227,13 @@
+         }
+ 
+         private async Task LoadAsync(
++            ViewerExactTileAttemptTrace? trace,
++            ViewerExactTileTraceOrigin traceOrigin,
++            ViewerExactTileAttemptHolder? holder,
+             CancellationToken cancellationToken)
+         {
+             DecodedBitmapLease? lease = null;
++            ViewerExactTileAttemptKey? attempt = null;
+ 
+             try
+             {
+@@ -4110,6 +4243,14 @@
+                         cancellationToken)
+                         .ConfigureAwait(false);
+                 var afterMetadata = Stopwatch.GetTimestamp();
++                attempt = trace?.Begin(_index, asset, traceOrigin, isBackground: false);
++                if (attempt is { } startedKey)
++                {
++                    holder!.Set(startedKey);
++                    trace!.Record(startedKey, ViewerExactTileAttemptKind.ForegroundAttemptStarted,
++                        ticks: afterMetadata);
++                }
++
+                 var thumbnail =
+                     await _session.GetThumbnailAsync(
+                         asset,
+@@ -4117,6 +4258,12 @@
+                         cancellationToken)
+                         .ConfigureAwait(false);
+                 var afterSource = Stopwatch.GetTimestamp();
++                if (attempt is { } readyKey)
++                {
++                    trace!.Record(readyKey, ViewerExactTileAttemptKind.ForegroundThumbnailReady,
++                        ticks: afterSource);
++                }
++
+                 lease =
+                     await _session.BitmapCache
+                         .AcquireAsync(
+@@ -4124,6 +4271,12 @@
+                             cancellationToken)
+                         .ConfigureAwait(false);
+                 var afterBitmap = Stopwatch.GetTimestamp();
++                if (attempt is { } acquiredKey
++                    && trace!.OnLeaseAcquired(acquiredKey, ViewerExactTileAttemptKind.ForegroundLeaseAcquired,
++                        cancellationToken, afterBitmap) is { } barrier)
++                {
++                    await barrier.ConfigureAwait(false);
++                }
+ 
+                 await Dispatcher.UIThread.InvokeAsync(
+                     () =>
+@@ -4139,7 +4292,7 @@
+                             _index,
+                             asset,
+                             thumbnail);
+-                        ReplaceBitmapLease(next);
++                        ReplaceBitmapLease(next, attempt, trace);
+                         ApplyPresentation(asset);
+                         MarkReady();
+                         ReadyTimingForDiagnostics = new ViewerReadyTileTiming(
+@@ -4180,9 +4333,15 @@
+             catch (OperationCanceledException)
+                 when (cancellationToken.IsCancellationRequested)
+             {
++                trace?.RecordCancellation(attempt);
+             }
+             catch (Exception exception)
+             {
++                if (attempt is { } key)
++                {
++                    trace!.Record(key, ViewerExactTileAttemptKind.Faulted);
++                }
++
+                 _session.NotifyTileLoadFailed(exception);
+                 await Dispatcher.UIThread.InvokeAsync(
+                     () => ShowFailure(exception));
+diff --git a/src/Lumine.Viewer/ViewerExactTileAttemptTrace.cs b/src/Lumine.Viewer/ViewerExactTileAttemptTrace.cs
+new file mode 100644
+--- /dev/null
++++ b/src/Lumine.Viewer/ViewerExactTileAttemptTrace.cs
+@@ -0,0 +1,152 @@
++using System.Diagnostics;
++using Avalonia;
++
++namespace Lumine.Viewer;
++
++public enum ViewerExactTileAttemptKind
++{
++    ForegroundAttemptStarted,
++    ForegroundThumbnailReady,
++    BackgroundLeaseAcquired,
++    ForegroundLeaseAcquired,
++    ReusedLeaseAcquired,
++    WarmDescriptorPublished,
++    ImageSourceAssigned,
++    Cancelled,
++    Superseded,
++    Faulted
++}
++
++public readonly record struct ViewerExactTileAttemptEvent(
++    long Ticks, long Index, long AssetId, long SourceRevision, long AttemptId,
++    long LayoutEpoch, long SessionEpoch, long LookaheadEpoch,
++    long CurrentLayoutEpoch, long CurrentSessionEpoch, long CurrentLookaheadEpoch,
++    ViewerExactTileAttemptKind Kind, bool IsBackground, bool MatchedImageSource);
++
++public readonly record struct ViewerExactTileAttemptSnapshot(
++    ViewerExactTileAttemptEvent[] Events, long Dropped, int PendingWrites,
++    long StopwatchFrequency, string BaselineRevision);
++
++public readonly record struct ViewerExactTileGeometry(
++    long Ticks, long Index, long? AssetId, long? SourceRevision, long? AttemptId,
++    long? AssignedAttemptId, long LayoutEpoch, long SessionEpoch, bool IsArrangeValid, bool IsVisible,
++    bool HasImageSource, Rect? ImageBounds, Rect? ViewportClip);
++
++internal readonly record struct ViewerExactTileTraceOrigin(
++    long LayoutEpoch, long SessionEpoch, long LookaheadEpoch);
++
++internal readonly record struct ViewerExactTileAttemptKey(
++    long Index, long AssetId, long SourceRevision, long AttemptId,
++    ViewerExactTileTraceOrigin Origin, bool IsBackground);
++
++internal sealed class ViewerExactTileAttemptHolder
++{
++    private sealed record Publication(ViewerExactTileAttemptKey Key);
++
++    private Publication? _current;
++
++    internal ViewerExactTileAttemptKey? Current => Volatile.Read(ref _current)?.Key;
++
++    internal void Set(ViewerExactTileAttemptKey key) =>
++        Volatile.Write(ref _current, new Publication(key));
++}
++
++internal sealed class ViewerExactTileAttemptTrace(
++    Func<ViewerExactTileAttemptEvent, CancellationToken, Task>? afterLeaseAcquired)
++{
++    internal const string Baseline = "7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc";
++
++    private sealed record Slot(ViewerExactTileAttemptEvent Value);
++
++    private readonly Slot?[] _events = new Slot[2048];
++    private long _claimed;
++    private long _attempt;
++    private long _layout = 1;
++    private long _session = 1;
++    private long _lookahead = 1;
++
++    internal static bool IsTarget(long id) => id is >= 25 and <= 36;
++
++    internal ViewerExactTileTraceOrigin Origin => new(
++        Volatile.Read(ref _layout), Volatile.Read(ref _session), Volatile.Read(ref _lookahead));
++
++    internal void AdvanceLayout() => Interlocked.Increment(ref _layout);
++
++    internal void AdvanceSession() => Interlocked.Increment(ref _session);
++
++    internal void AdvanceLookahead() => Interlocked.Increment(ref _lookahead);
++
++    internal ViewerExactTileAttemptKey? Begin(long index, ViewerAsset asset,
++        ViewerExactTileTraceOrigin origin, bool isBackground) =>
++        IsTarget(asset.Id)
++            ? new ViewerExactTileAttemptKey(index, asset.Id, asset.SourceRevision,
++                Interlocked.Increment(ref _attempt), origin, isBackground)
++            : null;
++
++    internal ViewerExactTileAttemptEvent Record(ViewerExactTileAttemptKey key,
++        ViewerExactTileAttemptKind kind, bool matchedImageSource = false, long ticks = 0,
++        ViewerExactTileTraceOrigin? observedOrigin = null)
++    {
++        var timestamp = ticks != 0 ? ticks : Stopwatch.GetTimestamp();
++        var current = observedOrigin ?? Origin;
++        var value = new ViewerExactTileAttemptEvent(
++            timestamp, key.Index, key.AssetId, key.SourceRevision, key.AttemptId,
++            key.Origin.LayoutEpoch, key.Origin.SessionEpoch, key.Origin.LookaheadEpoch,
++            current.LayoutEpoch, current.SessionEpoch, current.LookaheadEpoch,
++            kind, key.IsBackground, matchedImageSource);
++        // No waiting or I/O on either the lease worker or the UI lane.
++        // Saturate rather than overwrite evidence. Readers can identify a
++        // concurrent writer that has not published its immutable record yet.
++        var index = Interlocked.Increment(ref _claimed) - 1;
++        if ((ulong)index < (ulong)_events.Length)
++        {
++            Volatile.Write(ref _events[index], new Slot(value));
++        }
++
++        return value;
++    }
++
++    internal Task? OnLeaseAcquired(ViewerExactTileAttemptKey key,
++        ViewerExactTileAttemptKind kind, CancellationToken cancellationToken, long ticks = 0)
++    {
++        var acquired = Record(key, kind, ticks: ticks);
++        // Only the isolated barrier controls opt in. Ordinary collection
++        // does not introduce an await or alter the dispatcher path.
++        return afterLeaseAcquired?.Invoke(acquired, cancellationToken)
++            .WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
++    }
++
++    internal void RecordCancellation(ViewerExactTileAttemptKey? key)
++    {
++        if (key is not { } value)
++        {
++            return;
++        }
++
++        var current = Origin;
++        var superseded = value.Origin.LayoutEpoch != current.LayoutEpoch
++            || value.Origin.SessionEpoch != current.SessionEpoch
++            || (value.IsBackground && value.Origin.LookaheadEpoch != current.LookaheadEpoch);
++        Record(value, superseded
++            ? ViewerExactTileAttemptKind.Superseded
++            : ViewerExactTileAttemptKind.Cancelled, observedOrigin: current);
++    }
++
++    internal ViewerExactTileAttemptSnapshot Snapshot()
++    {
++        var claimed = Volatile.Read(ref _claimed);
++        var count = (int)Math.Min(claimed, _events.Length);
++        var result = new List<ViewerExactTileAttemptEvent>(count);
++        for (var index = 0; index < count; index++)
++        {
++            if (Volatile.Read(ref _events[index]) is { } published)
++            {
++                result.Add(published.Value);
++            }
++        }
++
++        return new ViewerExactTileAttemptSnapshot(result.ToArray(),
++            Math.Max(0, claimed - _events.Length), count - result.Count,
++            Stopwatch.Frequency, Baseline);
++    }
++}

@@ -1,0 +1,278 @@
+diff --git a/tools/Lumine.Viewer.Benchmarks/Program.cs b/tools/Lumine.Viewer.Benchmarks/Program.cs
+--- a/tools/Lumine.Viewer.Benchmarks/Program.cs
++++ b/tools/Lumine.Viewer.Benchmarks/Program.cs
+@@ -30,7 +30,8 @@
+             await BurstDensityProbe.RunAsync(burstFixture, output,
+                 ReadOption(args, "--burst-density-mode"),
+                 ReadOption(args, "--burst-density-start"),
+-                trace == "1" || (trace is null && Environment.GetEnvironmentVariable("LUMINE_EXACT_TILE_TRACE") == "1"));
++                trace == "1" || (trace is null && Environment.GetEnvironmentVariable("LUMINE_EXACT_TILE_TRACE") == "1"),
++                ReadOption(args, "--burst-density-cold-stage") == "1");
+             return;
+         }
+ 
+diff --git a/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs b/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs
+--- a/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs
++++ b/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs
+@@ -33,29 +33,33 @@
+         1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1];
+ 
+     internal static async Task RunAsync(string root, string output, string? mode,
+-        string? start, bool trace)
++        string? start, bool trace, bool coldStage)
+     {
+         if (mode is not ("fixed" or "switch"))
+             throw new ArgumentException("Specify --burst-density-mode fixed or switch.");
+         if (start is not (null or "immediate" or "resident") || (start is not null && mode != "fixed"))
+             throw new ArgumentException("--burst-density-start immediate|resident requires fixed Grid 1.");
+ 
++        if (coldStage && (mode != "fixed" || start != "immediate" || trace))
++            throw new ArgumentException("--burst-density-cold-stage requires fixed immediate route, without the older trace.");
++
+         await using var heavy = await HeavyProvider.CreateAsync(root);
+         await using var headless = HeadlessUnitTestSession.StartNew(typeof(BenchmarkApplication));
+         var result = await headless.Dispatch(
+-            () => MeasureAsync(heavy, mode, start, trace), CancellationToken.None);
++            () => MeasureAsync(heavy, mode, start, trace, coldStage), CancellationToken.None);
+         await using var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+         await JsonSerializer.SerializeAsync(file, result);
+     }
+ 
+     private static async Task<object> MeasureAsync(HeavyProvider heavy, string mode,
+-        string? start, bool trace)
++        string? start, bool trace, bool coldStage)
+     {
+         var options = ViewerOptions.FromResourcePolicy(CoreResourcePolicy.Default);
+         await using var session = new ViewerSession(heavy, heavy, options);
+         var viewer = new ThumbnailViewerControl(session, ViewerLayoutMode.Grid, mode == "switch" ? 0 : 1);
+         var exact = start is null ? null : new FrozenBurstResidency(viewer, session);
+         var tileTrace = trace ? new OptionalBurstTileTrace(viewer) : null;
++        var cold = coldStage ? new ColdTileStageProbe(viewer) : null;
+         var marker = new Border
+         {
+             Width = 12, Height = 12, Background = new SolidColorBrush(Token(0)), IsHitTestVisible = false,
+@@ -176,7 +180,10 @@
+                 var neverVisible = expectedIds.Where(everVisible.Add).ToArray();
+                 var token = 2 + 2 * i;
+                 marker.Background = new SolidColorBrush(Token(token));
+-                var raw = Snapshot(token, expected);
++                // Only the existing wave's selected exact asset range is
++                // observed. No extra input, dispatch or render loop.
++                var sampleCold = cold is not null && expected.Any(c => c.Id is >= 25 and <= 36);
++                var raw = Snapshot(token, expected, sampleCold);
+                 // At most one dispatcher/render pair, even if its image is
+                 // stale. Record every notch and mark a missed later sample
+                 // instead of overrunning the input clock to obtain a pass.
+@@ -186,7 +193,7 @@
+                 var targetSubset = exact is null ? [] :
+                     newlyVisible.Intersect(FrozenBurstResidency.TargetIds).ToArray();
+                 var firstBefore = targetSubset.Length == 0 ? null : ReadReadiness(targetSubset);
+-                var first = Snapshot(token, expected);
++                var first = Snapshot(token, expected, sampleCold);
+                 var firstDone = Now();
+                 var firstReady = ReadReadiness(newlyVisible);
+                 var laterDeadline = schedule + LaterMs;
+@@ -199,7 +206,7 @@
+                     marker.Background = new SolidColorBrush(Token(token + 1));
+                     Dispatcher.UIThread.RunJobs();
+                     laterBefore = targetSubset.Length == 0 ? null : ReadReadiness(targetSubset);
+-                    later = Snapshot(token + 1, expected);
++                    later = Snapshot(token + 1, expected, sampleCold);
+                     laterReady = ReadReadiness(newlyVisible);
+                 }
+                 steps.Add(new Step(i + 1, direction, schedule, input, inputTicks, input - schedule, offset,
+@@ -242,6 +249,7 @@
+             return new
+             {
+                 version = 1, mode, start_condition = start, pre_burst = preBurst,
++                exact_cold_attempts = cold?.Events(),
+                 OriginTicks = origin, TickFrequency = Stopwatch.Frequency, exact_tile_trace = tileTrace?.Snapshot(), cad_ms = CadenceMs, later_at_ms = LaterMs, min_visible_px = VisiblePx,
+                 width = Width, height = Height, initial_columns = initialColumns, columns = viewer.Columns,
+                 initial, rebind_ms = rebindEnded - rebindStarted, top_ids = topIds, rebind, steps,
+@@ -280,8 +288,9 @@
+                 timings.Where(pair => pair.timing is null).Select(pair => pair.id).ToArray());
+         }
+ 
+-        Frame Snapshot(int expectedToken, Cell[] expected)
++        Frame Snapshot(int expectedToken, Cell[] expected, bool sampleCold = false)
+         {
++            var beforeGeometry = sampleCold ? cold!.Sample(window) : null;
+             var renderStart = Now();
+             long renderStartTicks = Stopwatch.GetTimestamp();
+             AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+@@ -289,23 +298,35 @@
+             long beforeReadTicks = Stopwatch.GetTimestamp();
+             using var raster = window.GetLastRenderedFrame();
+             if (raster is null)
+-                return new Frame(beforeRead, expectedToken, null, null, renderStart, beforeRead, Now(),
+-                    renderStartTicks, beforeReadTicks, Stopwatch.GetTimestamp());
+-            using var fb = raster.Lock();
+-            Require(fb.Size.Width == Width && fb.Size.Height == Height &&
+-                (fb.Format == PixelFormat.Rgba8888 || fb.Format == PixelFormat.Bgra8888), "Unexpected raster format.");
+-            var mark = Pixel(fb, Width - 6, 6);
++            {
++                var afterReadMs = Now();
++                var afterReadTicks = Stopwatch.GetTimestamp();
++                return new Frame(beforeRead, expectedToken, null, null, renderStart, beforeRead, afterReadMs,
++                    renderStartTicks, beforeReadTicks, afterReadTicks,
++                    beforeGeometry, sampleCold ? cold!.Sample(window) : null);
++            }
++
+             int? observedToken = null;
+-            int candidate = (mark.R - 1) / 3;
+-            if (candidate >= 0 && candidate <= 2 + 2 * Route.Length && Token(candidate) == mark &&
+-                mark == Pixel(fb, Width - 8, 8))
+-                observedToken = candidate;
+-            // Do not inventory pixels in a frame with the wrong generation.
+-            // A correct marker proves compositor freshness only; exact
+-            // per-cell asset matches separately prove the gallery content.
+-            var cells = observedToken == expectedToken ? Audit(fb, expected, palette) : null;
+-            return new Frame(beforeRead, expectedToken, observedToken, cells, renderStart, beforeRead, Now(),
+-                renderStartTicks, beforeReadTicks, Stopwatch.GetTimestamp());
++            CellResult[]? cells;
++            using (var fb = raster.Lock())
++            {
++                Require(fb.Size.Width == Width && fb.Size.Height == Height &&
++                    (fb.Format == PixelFormat.Rgba8888 || fb.Format == PixelFormat.Bgra8888), "Unexpected raster format.");
++                var mark = Pixel(fb, Width - 6, 6);
++                int candidate = (mark.R - 1) / 3;
++                if (candidate >= 0 && candidate <= 2 + 2 * Route.Length && Token(candidate) == mark &&
++                    mark == Pixel(fb, Width - 8, 8))
++                    observedToken = candidate;
++                // Do not inventory pixels in a frame with the wrong generation.
++                // A correct marker proves compositor freshness only; exact
++                // per-cell asset matches separately prove the gallery content.
++                cells = observedToken == expectedToken ? Audit(fb, expected, palette) : null;
++            }
++            var endMs = Now();
++            var endTicks = Stopwatch.GetTimestamp();
++            return new Frame(beforeRead, expectedToken, observedToken, cells, renderStart, beforeRead, endMs,
++                renderStartTicks, beforeReadTicks, endTicks, beforeGeometry,
++                sampleCold ? cold!.Sample(window) : null);
+         }
+     }
+ 
+@@ -413,7 +434,9 @@
+     private sealed record Cell(long Id, Rect Box, Rect Clip);
+     private sealed record Frame(double AtMs, int ExpectedToken, int? ObservedToken, CellResult[]? Cells,
+         double RenderStartMs, double BeforeReadMs, double AfterReadMs,
+-        long RenderStartTicks, long BeforeReadTicks, long AfterReadTicks);
++        long RenderStartTicks, long BeforeReadTicks, long AfterReadTicks,
++        ColdTileStageProbe.GeometrySample? BeforeRenderGeometry,
++        ColdTileStageProbe.GeometrySample? AfterReadGeometry);
+     private sealed record ResidentSample(double AtMs, long Ticks, bool AllResident, FrozenBurstResidency.Entry[] Entries);
+     private sealed record CellResult(long ExpectedId, string State, int? ObservedId, int X, int Y, byte R, byte G, byte B);
+     private sealed record Readiness(double AtMs, long[] WarmIds, long[] UnreadyIds);
+diff --git a/tools/Lumine.Viewer.Benchmarks/ColdTileStageProbe.cs b/tools/Lumine.Viewer.Benchmarks/ColdTileStageProbe.cs
+new file mode 100644
+--- /dev/null
++++ b/tools/Lumine.Viewer.Benchmarks/ColdTileStageProbe.cs
+@@ -0,0 +1,108 @@
++using System.Diagnostics;
++using System.Reflection;
++using System.Text.Json;
++using System.Text.Json.Serialization;
++using Avalonia.Controls;
++using Avalonia.Threading;
++
++namespace Lumine.Viewer.Benchmarks;
++
++// Opt-in companion to the frozen exact-attempt diagnostic. Reading layout
++// does not call Measure, Arrange, RunJobs, ForceRender, Acquire or wait.
++internal sealed class ColdTileStageProbe
++{
++    private static readonly JsonSerializerOptions TraceOptions = new()
++    {
++        Converters = { new JsonStringEnumConverter() }
++    };
++    private readonly ThumbnailViewerControl _viewer;
++    private readonly MethodInfo _geometry;
++    private readonly MethodInfo _events;
++    private readonly PropertyInfo _ticks;
++    private readonly PropertyInfo _index;
++    private readonly PropertyInfo _id;
++    private readonly PropertyInfo _revision;
++    private readonly PropertyInfo _attempt;
++    private readonly PropertyInfo _assignedAttempt;
++    private readonly PropertyInfo _layout;
++    private readonly PropertyInfo _session;
++    private readonly PropertyInfo _arranged;
++    private readonly PropertyInfo _visible;
++    private readonly PropertyInfo _source;
++    private readonly PropertyInfo _bounds;
++    private readonly PropertyInfo _clip;
++
++    internal ColdTileStageProbe(ThumbnailViewerControl viewer)
++    {
++        _viewer = viewer;
++        var t = typeof(ThumbnailViewerControl);
++        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
++        var activate = t.GetMethods(flags).SingleOrDefault(m =>
++            m.Name == "EnableExactTileAttemptTraceForDiagnostics" && m.GetParameters().Length <= 1)
++            ?? throw MissingApi();
++        _events = t.GetMethod("SnapshotExactTileAttemptTraceForDiagnostics", flags) ?? throw MissingApi();
++        _geometry = t.GetMethod("SnapshotExactTileGeometryForDiagnostics", flags,
++            binder: null, types: [typeof(Avalonia.Visual)], modifiers: null) ?? throw MissingApi();
++        var type = _geometry.ReturnType.GetElementType() ?? throw MissingApi();
++        PropertyInfo Property(string name) => type.GetProperty(name) ?? throw MissingApi();
++        _ticks = Property("Ticks");
++        _index = Property("Index");
++        _id = Property("AssetId");
++        _revision = Property("SourceRevision");
++        _attempt = Property("AttemptId");
++        _assignedAttempt = Property("AssignedAttemptId");
++        _layout = Property("LayoutEpoch");
++        _session = Property("SessionEpoch");
++        _arranged = Property("IsArrangeValid");
++        _visible = Property("IsVisible");
++        _source = Property("HasImageSource");
++        _bounds = Property("ImageBounds");
++        _clip = Property("ViewportClip");
++        activate.Invoke(viewer, activate.GetParameters().Length == 0 ? null : [null]);
++    }
++
++    internal GeometrySample Sample(Window window)
++    {
++        Dispatcher.UIThread.VerifyAccess();
++        long began = Stopwatch.GetTimestamp();
++        var items = (Array?)_geometry.Invoke(_viewer, [window]) ?? throw MissingApi();
++        var result = new List<TileGeometry>(12);
++        foreach (var item in items)
++        {
++            var index = ReadLong(_index, item!);
++            if (index is < 24 or > 35)
++                continue;
++
++            result.Add(new TileGeometry(ReadLong(_ticks, item!), index,
++                ReadMaybeLong(_id, item!), ReadMaybeLong(_revision, item!),
++                ReadMaybeLong(_attempt, item!), ReadMaybeLong(_assignedAttempt, item!), ReadLong(_layout, item!),
++                ReadLong(_session, item!), ReadBool(_arranged, item!),
++                ReadBool(_visible, item!), ReadBool(_source, item!),
++                ReadRect(_bounds, item!), ReadRect(_clip, item!)));
++        }
++        return new GeometrySample(began, Stopwatch.GetTimestamp(), result.ToArray());
++    }
++
++    private static long? ReadMaybeLong(PropertyInfo p, object entry) =>
++        p.GetValue(entry) is { } value ? Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture) : null;
++
++    private static long ReadLong(PropertyInfo p, object entry) => ReadMaybeLong(p, entry) ?? throw MissingApi();
++    private static bool ReadBool(PropertyInfo p, object entry) => (bool)(p.GetValue(entry) ?? throw MissingApi());
++    private static GeometryRect? ReadRect(PropertyInfo p, object entry) =>
++        p.GetValue(entry) is Avalonia.Rect r && double.IsFinite(r.X) && double.IsFinite(r.Y) &&
++        double.IsFinite(r.Width) && double.IsFinite(r.Height)
++            ? new GeometryRect(r.X, r.Y, r.Width, r.Height) : null;
++
++    internal JsonElement Events() => JsonSerializer.SerializeToElement(
++        _events.Invoke(_viewer, null) ?? throw MissingApi(), TraceOptions);
++
++    private static InvalidOperationException MissingApi() =>
++        new("Cold-stage evidence requires the standalone exact tile attempt/geometry overlay.");
++
++    internal sealed record GeometryRect(double X, double Y, double Width, double Height);
++    internal sealed record TileGeometry(long Ticks, long Index, long? AssetId, long? SourceRevision,
++        long? AttemptId, long? AssignedAttemptId, long LayoutEpoch, long SessionEpoch,
++        bool IsArrangeValid, bool IsVisible,
++        bool HasImageSource, GeometryRect? ImageBounds, GeometryRect? ViewportClip);
++    internal sealed record GeometrySample(long BeginTicks, long EndTicks, TileGeometry[] Tiles);
++}

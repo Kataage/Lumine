@@ -1,0 +1,98 @@
+name: Lumine 805 cold raster stage attribution
+
+on:
+  push:
+    branches: [diagnostic/805-cold-raster-stage]
+
+permissions:
+  contents: read
+
+jobs:
+  cold-raster:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        instrumentation: [plain, trace]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc
+          path: viewer
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: viewer/global.json
+      - name: Build the diagnostic on the exact frozen Viewer
+        shell: pwsh
+        run: |
+          $head = (git -C viewer rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -ne '7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc') { throw 'Wrong frozen source' }
+          $h = 'harness/tests/research/live_density_843'
+          $bench = 'viewer/tools/Lumine.Viewer.Benchmarks'
+          Get-ChildItem -LiteralPath "$h/overlay" -File | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $bench
+          }
+          $patches = @('cold-wave-harness.patch')
+          if ('${{ matrix.instrumentation }}' -eq 'trace') { $patches += @('cold-attempt-trace.patch','cold-attempt-barriers.patch') }
+          foreach ($name in $patches) {
+            $p = (Resolve-Path "$h/$name").Path
+            git -C viewer apply --check $p
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git -C viewer apply $p
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          dotnet build "$bench/Lumine.Viewer.Benchmarks.csproj" -c Release -v minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prove worker lease before UI publication and supersession
+        if: matrix.instrumentation == 'trace'
+        working-directory: viewer
+        env:
+          LUMINE_EXACT_ATTEMPT_BARRIERS: '1'
+        run: dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release
+      - name: Run the canonical immediate wheel route with 20MB synthetic inputs
+        shell: pwsh
+        run: |
+          $dll = 'viewer/tools/Lumine.Viewer.Benchmarks/bin/Release/net10.0/Lumine.Viewer.Benchmarks.dll'
+          $out = "$env:RUNNER_TEMP/lumine-cold-stage"
+          $fixture = "$env:RUNNER_TEMP/lumine-cold-fixture"
+          $trace = if ('${{ matrix.instrumentation }}' -eq 'trace') { '1' } else { '0' }
+          New-Item -ItemType Directory -Path $out | Out-Null
+          dotnet $dll --live-density-root $fixture --live-density-prepare-only 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $runs = @()
+          foreach ($i in 1..3) {
+            dotnet $dll --burst-density-root $fixture --burst-density-mode fixed --burst-density-start immediate --burst-density-cold-stage $trace --output "$out/run-$i.json"
+            $runs += @{ trial = $i; exit_code = $LASTEXITCODE }
+          }
+          dotnet $dll --live-density-root $fixture --live-density-verify-only 1
+          $valid = ($LASTEXITCODE -eq 0)
+          @{ baseline = '7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc'; arm = '${{ matrix.instrumentation }}'; fixture_integrity = $valid; release_qualified = $false; runs = $runs } |
+            ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 "$out/manifest.json"
+          if (!$valid -or ($runs | Where-Object { $_.exit_code -ne 0 })) { exit 1 }
+      - name: Validate and reduce all measured traced routes
+        if: always() && matrix.instrumentation == 'trace'
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP/lumine-cold-stage"
+          if (!(Test-Path $out)) { exit 1 }
+          $failed = $false
+          foreach ($file in (Get-ChildItem -LiteralPath $out -Filter 'run-*.json')) {
+            python harness/tests/research/live_density_843/reduce_cold_wave.py $file.FullName |
+              Set-Content -Encoding utf8 "$out/summary-$($file.BaseName).json"
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
+      - name: Preserve numeric diagnostic records only
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-cold-raster-805-${{ matrix.instrumentation }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/lumine-cold-stage/*.json
+          if-no-files-found: warn
+          retention-days: 14

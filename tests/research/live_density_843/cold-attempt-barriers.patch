@@ -1,0 +1,169 @@
+diff --git a/tests/Lumine.Viewer.Smoke/Program.cs b/tests/Lumine.Viewer.Smoke/Program.cs
+--- a/tests/Lumine.Viewer.Smoke/Program.cs
++++ b/tests/Lumine.Viewer.Smoke/Program.cs
+@@ -31,6 +31,18 @@
+ 
+         try
+         {
++            if (Environment.GetEnvironmentVariable("LUMINE_EXACT_ATTEMPT_BARRIERS") == "1")
++            {
++                await using var barrierHeadless = HeadlessUnitTestSession.StartNew(typeof(TestApplication));
++                await barrierHeadless.Dispatch(async () =>
++                {
++                    await VerifyIndependentLeaseBarrierAsync(thumbnailPath, supersede: false);
++                    await VerifyIndependentLeaseBarrierAsync(thumbnailPath, supersede: true);
++                    return 0;
++                }, CancellationToken.None);
++                return;
++            }
++
+             VerifyViewportRequestPlanner();
+             VerifyViewportRequestCoordinator();
+             VerifyResourcePolicyMapping();
+@@ -90,6 +102,146 @@
+             {
+                 Directory.Delete(tempRoot, recursive: true);
+             }
++        }
++    }
++
++    private static async Task VerifyIndependentLeaseBarrierAsync(string thumbnailPath, bool supersede)
++    {
++        Console.WriteLine($"attempt-barrier started supersede={supersede}");
++        const long id = 25;
++        const long ordinal = id - 1;
++        var provider = new ExactLeaseFenceThumbnailProvider(File.ReadAllBytes(thumbnailPath), id);
++        await using var session = new ViewerSession(new DirectFixtureAssetProvider(1000), provider,
++            new ViewerOptions
++            {
++                TileWidth = 120, TileHeight = 120, TileSpacing = 8, PrefetchRows = 0,
++                DecodedBitmapEntryLimit = 256, DecodedBitmapByteLimit = 512L * 1024 * 1024
++            });
++        var viewer = new ThumbnailViewerControl(session);
++        var leaseReached = new TaskCompletionSource<ViewerExactTileAttemptEvent>(
++            TaskCreationOptions.RunContinuationsAsynchronously);
++        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        viewer.EnableExactTileAttemptTraceForDiagnostics((item, cancellationToken) =>
++            item.AssetId == id && item.Kind == ViewerExactTileAttemptKind.ForegroundLeaseAcquired
++                && leaseReached.TrySetResult(item)
++                ? release.Task.WaitAsync(cancellationToken)
++                : Task.CompletedTask);
++        var window = new Window { Width = 900, Height = 650, Content = viewer };
++        window.Show();
++        Console.WriteLine("attempt-barrier mounted");
++
++        try
++        {
++            viewer.ScrollToAsset(ordinal);
++            await PumpUntil(() => viewer.SnapshotExactTileGeometryForDiagnostics(window)
++                .Any(item => item.Index == ordinal && item.AssetId == id
++                    && item.AttemptId is not null));
++            provider.Release();
++            Console.WriteLine("attempt-barrier foreground source released");
++            await PumpUntil(() => leaseReached.Task.IsCompleted);
++            var acquired = await leaseReached.Task;
++            Console.WriteLine($"attempt-barrier held attempt={acquired.AttemptId}");
++            var held = viewer.SnapshotExactTileAttemptTraceForDiagnostics();
++            var heldTile = viewer.SnapshotExactTileGeometryForDiagnostics(window)
++                .Single(item => item.Index == ordinal);
++            Require(acquired.SourceRevision == 1 && acquired.Index == ordinal
++                && held.Events.Count(item => item.AttemptId == acquired.AttemptId
++                    && item.Kind == ViewerExactTileAttemptKind.ForegroundLeaseAcquired) == 1
++                && held.Events.All(item => item.AttemptId != acquired.AttemptId
++                    || item.Kind != ViewerExactTileAttemptKind.ImageSourceAssigned)
++                && !heldTile.HasImageSource && heldTile.AssignedAttemptId is null
++                && heldTile.AttemptId == acquired.AttemptId && heldTile.SourceRevision == 1,
++                "Lease event was not independently observable before UI assignment.");
++
++            if (supersede)
++            {
++                // Reflow detaches the old tile while its acquired lease's
++                // UI callback has not been queued. A later layout may use
++                // the same asset ID, but may not claim the old attempt.
++                viewer.SetLayout(ViewerLayoutMode.Grid, densityLevel: 2);
++                await PumpUntil(() => viewer.SnapshotExactTileAttemptTraceForDiagnostics()
++                    .Events.Any(item => item.AttemptId == acquired.AttemptId
++                        && item.Kind == ViewerExactTileAttemptKind.Superseded));
++            }
++            else
++            {
++                release.TrySetResult();
++                await PumpUntil(() => viewer.SnapshotExactTileAttemptTraceForDiagnostics()
++                    .Events.Any(item => item.AttemptId == acquired.AttemptId
++                        && item.Kind == ViewerExactTileAttemptKind.ImageSourceAssigned));
++            }
++
++            ViewerExactTileAttemptSnapshot complete = default;
++            await PumpUntil(() => (complete = viewer.SnapshotExactTileAttemptTraceForDiagnostics())
++                .PendingWrites == 0);
++            var own = complete.Events.Where(item => item.AttemptId == acquired.AttemptId).ToArray();
++            var source = own.Single(item => item.Kind == ViewerExactTileAttemptKind.ForegroundThumbnailReady);
++            var terminal = own.Single(item => item.Kind == (supersede
++                ? ViewerExactTileAttemptKind.Superseded : ViewerExactTileAttemptKind.ImageSourceAssigned));
++            var geometry = viewer.SnapshotExactTileGeometryForDiagnostics(window);
++            Require(complete.Dropped == 0 && complete.PendingWrites == 0
++                && source.Ticks <= acquired.Ticks && acquired.Ticks <= terminal.Ticks
++                && terminal.AssetId == id && terminal.SourceRevision == acquired.SourceRevision
++                && terminal.LayoutEpoch == acquired.LayoutEpoch
++                && terminal.SessionEpoch == acquired.SessionEpoch
++                && (supersede
++                    ? !own.Any(item => item.Kind == ViewerExactTileAttemptKind.ImageSourceAssigned)
++                      && terminal.CurrentLayoutEpoch > terminal.LayoutEpoch
++                      && geometry.All(item => item.AttemptId != acquired.AttemptId)
++                    : terminal.MatchedImageSource
++                      && geometry.Any(item => item.Index == ordinal && item.HasImageSource
++                          && item.AssignedAttemptId == acquired.AttemptId && item.SourceRevision == 1)),
++                "Independent lease trace could not distinguish held, assigned, and superseded attempts.");
++            Console.WriteLine($"attempt-barrier {(supersede ? "superseded" : "released")}: id={id}; "
++                + $"sourceRevision={terminal.SourceRevision}; attempt={terminal.AttemptId}; "
++                + $"layout={terminal.LayoutEpoch}->{terminal.CurrentLayoutEpoch}; "
++                + $"lease={acquired.Ticks}; terminal={terminal.Ticks}; dropped={complete.Dropped}");
++        }
++        finally
++        {
++            release.TrySetResult();
++            provider.Release();
++            window.Close();
++            Dispatcher.UIThread.RunJobs();
++            Console.WriteLine("attempt-barrier window closed");
++        }
++
++        static async Task PumpUntil(Func<bool> predicate)
++        {
++            var end = Stopwatch.StartNew();
++            do
++            {
++                Dispatcher.UIThread.RunJobs();
++                if (predicate())
++                {
++                    return;
++                }
++
++                await Task.Delay(1);
++            }
++            while (end.Elapsed < TimeSpan.FromSeconds(3));
++
++            throw new InvalidOperationException("Exact lease control stage timed out.");
++        }
++    }
++
++    private sealed class ExactLeaseFenceThumbnailProvider(byte[] encoded, long heldAssetId) : IViewerThumbnailProvider
++    {
++        private readonly TaskCompletionSource _release =
++            new(TaskCreationOptions.RunContinuationsAsynchronously);
++
++        public void Release() => _release.TrySetResult();
++
++        public async ValueTask<ViewerThumbnail> RequestAsync(
++            ViewerAsset asset, ViewerThumbnailPriority priority,
++            CancellationToken cancellationToken = default)
++        {
++            if (asset.Id == heldAssetId)
++            {
++                await _release.Task.WaitAsync(cancellationToken);
++            }
++
++            return new ViewerThumbnail($"lease-control-{asset.Id}", "", 1, 1, EncodedBytes: encoded);
+         }
+     }
+ 
