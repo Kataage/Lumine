@@ -1,0 +1,60 @@
+name: Lumine 843 synthetic export versus local edit
+
+on:
+  push:
+    branches: [diagnostic/843-synthetic-overlay]
+
+permissions:
+  contents: read
+
+jobs:
+  native-aot-contrast:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: product/global.json
+      - name: Validate new synthetic fixture without altering the frozen oracle
+        shell: pwsh
+        run: |
+          $h = 'harness/tests/research/synthetic_overlay_843'
+          $fixture = "$env:RUNNER_TEMP/lumine-artificial-overlay"
+          python "$h/synthetic_overlay_843.py" --out $fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath "$fixture/synthetic-oracle.json").Hash -ne '8132e613a4eb221741adc57a6dc40944a9ef10bcfcfec23825137367a6b88add') { throw 'Wrong synthetic oracle' }
+      - name: Build isolated companion with unchanged product Image and Core sources
+        shell: pwsh
+        run: |
+          $head = (git -C product rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -ne '7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc') { throw 'Wrong product source' }
+          $h = 'harness/tests/research/synthetic_overlay_843'
+          $probe = 'product/tools/Lumine.SyntheticOverlayProbe'
+          New-Item -Path $probe -ItemType Directory | Out-Null
+          Copy-Item "$h/Program.cs", "$h/Lumine.SyntheticOverlayProbe.csproj" -Destination $probe
+          dotnet publish "$probe/Lumine.SyntheticOverlayProbe.csproj" -c Release -r win-x64 -o "$env:RUNNER_TEMP/lumine-overlay-exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compare exact bytes, near ranks and local differences separately
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP/lumine-overlay-evidence"
+          New-Item -Path $out -ItemType Directory | Out-Null
+          & "$env:RUNNER_TEMP/lumine-overlay-exe/Lumine.SyntheticOverlayProbe.exe" "$env:RUNNER_TEMP/lumine-artificial-overlay" "$out/contrast.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain numerical diagnostic only, no inputs or catalogs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-synthetic-overlay-843-${{ github.run_id }}
+          path: ${{ runner.temp }}/lumine-overlay-evidence/contrast.json
+          if-no-files-found: warn
+          retention-days: 14
