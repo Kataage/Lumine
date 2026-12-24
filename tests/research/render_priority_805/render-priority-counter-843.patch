@@ -1,0 +1,31 @@
+diff --git a/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs b/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs
+--- a/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs
++++ b/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs
+@@ -257,6 +257,15 @@
+                 drained, geometry_verified = geometryVerified, settled, provider,
+                 ready = viewer.ViewportReadiness, lookahead = viewer.LookaheadDiagnostics,
+                 ready_cache = viewer.WarmPresentationDiagnostics, sources = session.SourceRequestsByPriority,
++                // Same end-of-run reads in both arms, after the canonical 10s
++                // drain. Frozen Viewer has no candidate fields (zeros).
++                render_priority_lane = new
++                {
++                    Granted = ReadLaneCounter("_renderPublicationGranted"),
++                    Pending = ReadLaneCounter("_renderPublicationPending"),
++                    PeakPending = ReadLaneCounter("_renderPublicationPeakPending"),
++                    Limit = DecodedBitmapCache.DecodeConcurrencyLimit
++                },
+                 cache = new
+                 {
+                     end.DecodedBitmapBytes, end.DecodedBitmapEntries, end.PeakConcurrentBitmapDecodes,
+@@ -272,6 +281,11 @@
+             Dispatcher.UIThread.RunJobs();
+         }
+ 
++        long ReadLaneCounter(string name) => Convert.ToInt64(
++            typeof(ThumbnailViewerControl).GetField(name,
++                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
++                ?.GetValue(viewer) ?? 0L);
++
+         ResidentSample ObserveResidents(FrozenBurstResidency probe)
+         {
+             var entries = probe.Snapshot();

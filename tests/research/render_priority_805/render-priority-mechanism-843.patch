@@ -1,0 +1,222 @@
+diff --git a/src/Lumine.Viewer/ThumbnailViewerControl.cs b/src/Lumine.Viewer/ThumbnailViewerControl.cs
+--- a/src/Lumine.Viewer/ThumbnailViewerControl.cs
++++ b/src/Lumine.Viewer/ThumbnailViewerControl.cs
+@@ -97,6 +97,16 @@
+     // realized row. Fast scroll repeatedly supersedes the previous range.
+     private CancellationTokenSource? _lookaheadCancellation;
+     private Task? _lookaheadTask;
++
++    // Isolated mechanism candidate, not yet a shipping policy. Tile
++    // controls may be overscan; we do not infer actual viewport visibility
++    // from attachment. Bound elevated successful completion dispatches by
++    // current decoder concurrency, both per viewport change and in flight.
++    private RenderPublicationBudget? _renderPublicationBudget;
++    private long _renderPublicationLayout;
++    private int _renderPublicationPending;
++    private int _renderPublicationPeakPending;
++    private long _renderPublicationGranted;
+     // Monotonic admission timestamp distinguishes a seek's pending quiet
+     // period from already-running I/O when genuine wheel input arrives.
+     private long _lookaheadScheduledAt;
+@@ -200,6 +210,7 @@
+         AttachedToVisualTree += OnAttachedToVisualTree;
+         DetachedFromVisualTree += (_, _) =>
+         {
++            InvalidateRenderPublicationBudget();
+             CancelLookahead();
+             StopScrollTracking();
+         };
+@@ -322,6 +333,7 @@
+ 
+     public void PrepareForDetach()
+     {
++        InvalidateRenderPublicationBudget();
+         // Terminal shell teardown must detach realized rows synchronously.
+         // Relying only on visual-tree event delivery leaves a timing window
+         // where tile decode/file work can outlive the owning window.
+@@ -335,6 +347,7 @@
+ 
+     public async Task PrepareForSessionRebindAsync()
+     {
++        InvalidateRenderPublicationBudget();
+         CancelPendingAssetFocus();
+         CancelLookahead();
+         _rows.ItemsSource = null;
+@@ -1594,6 +1607,8 @@
+ 
+     private void RebuildRows(long? anchorAssetIndex = null)
+     {
++        Interlocked.Increment(ref _renderPublicationLayout);
++        ResetRenderPublicationBudget();
+         // #634: changing Grid density rebinds every virtual row, not just
+         // its visual size. Stop work planned for the OLD row geometry
+         // before detaching those tiles, otherwise stale speculative reads
+@@ -1942,6 +1957,10 @@
+         var next = scroller.Offset.Y;
+         var delta = next - _lastGalleryOffsetY;
+         _lastGalleryOffsetY = next;
++        if (Math.Abs(delta) > 0.01)
++        {
++            ResetRenderPublicationBudget();
++        }
+         var previousDirection = _lookaheadDirection;
+         SetLookaheadDirection(delta);
+ 
+@@ -3097,6 +3116,100 @@
+         }
+     }
+ 
++    private sealed class RenderPublicationBudget(
++        ViewerSession session, long layout, int count)
++    {
++        private int _remaining = count;
++        internal ViewerSession Session { get; } = session;
++        internal long Layout { get; } = layout;
++
++        internal bool TryTake()
++        {
++            while (true)
++            {
++                var remaining = Volatile.Read(ref _remaining);
++                if (remaining <= 0)
++                {
++                    return false;
++                }
++
++                if (Interlocked.CompareExchange(ref _remaining, remaining - 1, remaining) == remaining)
++                {
++                    return true;
++                }
++            }
++        }
++    }
++
++    private void ResetRenderPublicationBudget() =>
++        Volatile.Write(ref _renderPublicationBudget, new RenderPublicationBudget(
++            _session, Volatile.Read(ref _renderPublicationLayout), DecodedBitmapCache.DecodeConcurrencyLimit));
++
++    private void InvalidateRenderPublicationBudget()
++    {
++        Interlocked.Increment(ref _renderPublicationLayout);
++        Volatile.Write(ref _renderPublicationBudget, null);
++    }
++
++    private bool TryClaimRenderPublication(
++        ViewerSession session, long layout, long index, CancellationToken cancellationToken)
++    {
++        var budget = Volatile.Read(ref _renderPublicationBudget);
++        var target = Volatile.Read(ref _pendingFarProgrammaticTargetIndex);
++        if (budget is null || !ReferenceEquals(budget.Session, session)
++            || budget.Layout != layout || cancellationToken.IsCancellationRequested
++            || (target >= 0 && index != target))
++        {
++            return false;
++        }
++
++        int pending;
++        while (true)
++        {
++            pending = Volatile.Read(ref _renderPublicationPending);
++            if (pending >= DecodedBitmapCache.DecodeConcurrencyLimit)
++            {
++                return false;
++            }
++
++            if (Interlocked.CompareExchange(ref _renderPublicationPending, pending + 1, pending) == pending)
++            {
++                break;
++            }
++        }
++
++        target = Volatile.Read(ref _pendingFarProgrammaticTargetIndex);
++        if (!budget.TryTake()
++            || !ReferenceEquals(budget, Volatile.Read(ref _renderPublicationBudget))
++            || budget.Layout != Volatile.Read(ref _renderPublicationLayout)
++            || !ReferenceEquals(session, Volatile.Read(ref _session))
++            || cancellationToken.IsCancellationRequested
++            || (target >= 0 && index != target))
++        {
++            ReleaseRenderPublication();
++            return false;
++        }
++
++        Interlocked.Increment(ref _renderPublicationGranted);
++        var peak = Volatile.Read(ref _renderPublicationPeakPending);
++        while (pending + 1 > peak)
++        {
++            var old = Interlocked.CompareExchange(
++                ref _renderPublicationPeakPending, pending + 1, peak);
++            if (old == peak)
++            {
++                break;
++            }
++
++            peak = old;
++        }
++
++        return true;
++    }
++
++    private void ReleaseRenderPublication() =>
++        Interlocked.Decrement(ref _renderPublicationPending);
++
+     private sealed class ViewerRowControl : StackPanel
+     {
+         private readonly long _rowIndex;
+@@ -3160,6 +3273,7 @@
+         private readonly long _index;
+         private readonly ViewerLayoutMode _layoutMode;
+         private readonly Image _image;
++        private readonly long _publicationLayout;
+         private readonly TextBlock? _label;
+         private readonly TextBlock? _listSecondary;
+         private readonly TileCaptionOverlay? _captionOverlay;
+@@ -3208,6 +3322,7 @@
+             _session = session;
+             _index = index;
+             _layoutMode = layoutMode;
++            _publicationLayout = Volatile.Read(ref owner._renderPublicationLayout);
+ 
+             Width = tileWidth;
+             Height = tileHeight;
+@@ -4101,6 +4216,7 @@
+             CancellationToken cancellationToken)
+         {
+             DecodedBitmapLease? lease = null;
++            var renderPublication = false;
+ 
+             try
+             {
+@@ -4125,6 +4241,11 @@
+                         .ConfigureAwait(false);
+                 var afterBitmap = Stopwatch.GetTimestamp();
+ 
++                // Render priority is FIFO with the already queued normal
++                // render jobs (not BeforeRender or Send). No force, wait,
++                // timer or changed cold-source/lease acquisition policy.
++                renderPublication = _owner.TryClaimRenderPublication(
++                    _session, _publicationLayout, _index, cancellationToken);
+                 await Dispatcher.UIThread.InvokeAsync(
+                     () =>
+                     {
+@@ -4175,7 +4296,7 @@
+                                 afterSource,
+                                 afterBitmap).TotalMilliseconds);
+                         _isLoading = false;
+-                    });
++                    }, renderPublication ? DispatcherPriority.Render : DispatcherPriority.Default);
+             }
+             catch (OperationCanceledException)
+                 when (cancellationToken.IsCancellationRequested)
+@@ -4189,6 +4310,11 @@
+             }
+             finally
+             {
++                if (renderPublication)
++                {
++                    _owner.ReleaseRenderPublication();
++                }
++
+                 lease?.Dispose();
+             }
+         }

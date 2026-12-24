@@ -1,0 +1,55 @@
+name: Lumine 805 bounded Render-priority mechanism
+
+on:
+  push:
+    branches: [diagnostic/805-render-priority-mechanism]
+
+permissions:
+  contents: read
+
+jobs:
+  mechanism-ab:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_USE_MSBUILD_SERVER: '0'
+      MSBUILDDISABLENODEREUSE: '1'
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 0df0faeae85177cf865e2f35b6ccc1d8a1d45e85
+          path: canonical
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc
+          path: frozen
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: frozen/global.json
+      - name: Run preset AB BA AB and independent existing Viewer gates
+        timeout-minutes: 22
+        shell: pwsh
+        run: |
+          python -u harness/tests/research/render_priority_805/run_windows_ab.py --harness harness --canonical canonical --frozen frozen --scratch "$env:RUNNER_TEMP/lumine-priority-mechanism"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve all numeric measurements and failures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-render-priority-805-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lumine-priority-mechanism/evidence/*.json
+          if-no-files-found: warn
+          retention-days: 14
