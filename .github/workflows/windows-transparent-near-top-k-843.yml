@@ -1,0 +1,51 @@
+name: Lumine 843 transparent near top-K control
+
+on:
+  push:
+    branches: [diagnostic/843-transparent-near-top-k]
+
+permissions:
+  contents: read
+
+jobs:
+  transparent-near-top-k:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_USE_MSBUILD_SERVER: '0'
+      MSBUILDDISABLENODEREUSE: '1'
+      # Preserve pinned patch bytes even with Git for Windows defaults.
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc
+          path: frozen
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: frozen/global.json
+      - name: Build pinned NativeAOT Image smoke and run only the opt-in probe
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          python -u harness/tests/research/transparent_near_843/run_windows_top_k.py --harness harness --frozen frozen --scratch "$env:RUNNER_TEMP/lumine-transparent-top-k"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve synthetic numeric result only
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-transparent-near-top-k-843-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lumine-transparent-top-k/evidence/*.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,204 @@
+diff --git a/tests/Lumine.Image.NativeAot.Smoke/Program.cs b/tests/Lumine.Image.NativeAot.Smoke/Program.cs
+--- a/tests/Lumine.Image.NativeAot.Smoke/Program.cs
++++ b/tests/Lumine.Image.NativeAot.Smoke/Program.cs
+@@ -226,8 +226,14 @@
+     return;
+ }
+ 
+-Require(
+-    FullResolutionDecoder.ProductionAccessPolicy
++if (args is ["--transparent-near-top-k"])
++{
++    await Lumine.Image.SimilarityExperiment.ImageSimilarityComparison.RunTransparentNearTopKAsync();
++    return;
++}
++
++Require(
++    FullResolutionDecoder.ProductionAccessPolicy
+         == FullResolutionAccessPolicy.Adaptive,
+     "NativeAOT smoke expected Adaptive production access policy.");
+ 
+diff --git a/tests/Lumine.Image.NativeAot.Smoke/ImageSimilarityComparison.cs b/tests/Lumine.Image.NativeAot.Smoke/ImageSimilarityComparison.cs
+--- a/tests/Lumine.Image.NativeAot.Smoke/ImageSimilarityComparison.cs
++++ b/tests/Lumine.Image.NativeAot.Smoke/ImageSimilarityComparison.cs
+@@ -63,7 +63,8 @@
+         if(y>=67 && y<117 && Math.Abs(dx)<(y-47)/2) return ((byte)(56+id*13),94,147);
+         return bg;
+     }
+-    private static void WritePng(string path,int w,int h,byte[] rgb,int bands=3)
++    private static void WritePng(string path,int w,int h,byte[] rgb,int bands=3,
++        CompressionLevel compression=CompressionLevel.Fastest)
+     {
+         using var output=File.Create(path);
+         output.Write(new byte[]{137,80,78,71,13,10,26,10});
+@@ -74,7 +75,7 @@
+         header[8]=8; header[9]=(byte)(bands==4?6:2);
+         Chunk(output,"IHDR"u8,header);
+         using var compressed=new MemoryStream();
+-        using(var z=new ZLibStream(compressed,CompressionLevel.Fastest,leaveOpen:true))
++        using(var z=new ZLibStream(compressed,compression,leaveOpen:true))
+             for(int y=0;y<h;y++){z.WriteByte(0);z.Write(rgb,y*w*bands,w*bands);}
+         Chunk(output,"IDAT"u8,compressed.ToArray());
+         Chunk(output,"IEND"u8,ReadOnlySpan<byte>.Empty);
+@@ -749,7 +750,160 @@
+         Console.WriteLine("[similarity-843-product-local] PASS independent reference parity, copy/resize/edit/color/alpha and opt-in grid");
+     }
+ 
+-    private static async Task ComparePreviewRaster(string dir)
++    // Optional, deliberately saturated retrieval probe; not a corpus-quality gate.
++    // Real PNGs go through the production extractor. Candidate IDs model order
++    // only: this probe does not import files into a catalog or drive the dialog.
++    internal static async Task RunTransparentNearTopKAsync()
++    {
++        const int width = 64, height = 64, decoyCount = 64;
++        const long queryId = 1, earlyExportId = 2, lateExportId = 66, revision = 1;
++        var dir = Path.Combine(Path.GetTempPath(), $"lumine-transparent-top-k-{Guid.NewGuid():N}");
++        Directory.CreateDirectory(dir);
++        try
++        {
++            VipsRuntimePolicy.EnsureConfigured(Lumine.Core.CoreResourcePolicy.Default);
++            var queryPath = Path.Combine(dir, "query.png");
++            var exportPath = Path.Combine(dir, "lossless-reexport.png");
++            byte[] queryPixels = MakeRgba(mask: null);
++            WritePng(queryPath, width, height, queryPixels, bands: 4);
++            WritePng(exportPath, width, height, queryPixels, bands: 4, compression: CompressionLevel.NoCompression);
++            Require(Hash(queryPath) != Hash(exportPath), "a genuine PNG re-encode must change the encoded bytes");
++
++            var query = await ReadAsync(queryPath, detailed: false);
++            var export = await ReadAsync(exportPath, detailed: false);
++            Require(query.Fingerprint is not null && query.Fingerprint == export.Fingerprint &&
++                query.RasterSha256 == export.RasterSha256, "re-export normalized RGBA and search descriptor");
++            var queryFingerprint = query.Fingerprint!.Value;
++            var decoys = new Lumine.Core.Similarity.SimilarityFingerprint[decoyCount];
++            var normalized = new HashSet<string>(StringComparer.Ordinal) { query.RasterSha256! };
++            var decoyPath = "";
++            for (int mask = 0; mask < decoyCount; mask++)
++            {
++                string path = Path.Combine(dir, $"mask-{mask:D2}.png");
++                WritePng(path, width, height, MakeRgba(mask), bands: 4);
++                var actual = await ReadAsync(path, detailed: false);
++                Require(actual.Fingerprint == queryFingerprint, "same white-composite descriptor across masks");
++                Require(normalized.Add(actual.RasterSha256!), "distinct alpha masks survived normalized decode");
++                decoys[mask] = actual.Fingerprint!.Value;
++                if (mask == 0) decoyPath = path;
++            }
++            Require(normalized.Count == 65, "normalized query plus 64 distinct masks");
++
++            var late = Search(exportEarly: false, limit: 64);
++            var early = Search(exportEarly: true, limit: 64);
++            var widened = Search(exportEarly: false, limit: 65);
++            Require(late.MatchCount == 65 && late.HasMore && late.Candidates.Count == 64 &&
++                late.Candidates.All(c => c.AssetId != lateExportId), "late identical-pixel re-export truncated");
++            Require(early.MatchCount == 65 && early.HasMore && early.Candidates.Count == 64 &&
++                early.Candidates[0].AssetId == earlyExportId, "same re-export returned first when its modeled ID is early");
++            Require(widened.MatchCount == 65 && !widened.HasMore &&
++                widened.Candidates.Count == 65 && widened.Candidates[64].AssetId == lateExportId &&
++                widened.Candidates.Take(64).SequenceEqual(late.Candidates), "diagnostic limit 65 exposes rank 65");
++            foreach (var result in new[] { late, early, widened })
++            {
++                Require(result.Candidates.Select(c => c.AssetId).SequenceEqual(
++                    Enumerable.Range(2, result.Candidates.Count).Select(i => (long)i)) &&
++                    result.Candidates.All(c => c.SourceRevision == revision &&
++                        c.NormalizedRank == 0 && c.MatchedMetrics == 7 &&
++                        c.Distances == new Lumine.Core.Similarity.SimilarityDistances(0, 0, 0)),
++                    "zero-radius retrieval with self excluded and ascending ID tie-break");
++            }
++
++            var queryDetailed = await ReadAsync(queryPath, detailed: true);
++            var exportDetailed = await ReadAsync(exportPath, detailed: true);
++            var decoyDetailed = await ReadAsync(decoyPath, detailed: true);
++            var equivalent = Lumine.Image.Similarity.SimilarityVisualComparer.Compare(queryDetailed, exportDetailed);
++            var distinguish = Lumine.Image.Similarity.SimilarityVisualComparer.Compare(queryDetailed, decoyDetailed);
++            Require(equivalent.NormalizedRasterDigestMatches && equivalent.Local.MaxWhiteRgb == 0 &&
++                equivalent.Local.MaxAlpha == 0 && equivalent.Local.MaxBlackRgb == 0,
++                "lossless re-export matches full normalized raster and local alpha evidence");
++            Require(!distinguish.NormalizedRasterDigestMatches && distinguish.Local.MaxWhiteRgb == 0 &&
++                distinguish.Local.MaxAlpha == 255 && distinguish.Local.MaxBlackRgb == 255,
++                "selected decoy differs over alpha and black despite identical white composition");
++
++            // No byte-identical file in the near-search rows. This fixture is
++            // only a positive control for the separate product byte verifier.
++            var copyPath = Path.Combine(dir, "renamed-byte-control.png");
++            File.Copy(queryPath, copyPath);
++            var copied = await VerifyBytesAsync(copyPath);
++            var reencoded = await VerifyBytesAsync(exportPath);
++            Require(copied.Identical && copied.ComparedBytesPerSource == new FileInfo(queryPath).Length &&
++                copied.Sha256 == Hash(queryPath), "renamed exact byte control");
++            Require(!reencoded.Identical && reencoded.Sha256 is null, "near match is not byte identity");
++
++            Console.WriteLine(FormattableString.Invariant(
++                $"[similarity-843-transparent-top-k] PASS fixture_pngs=66 byte_only_control_pngs=1 actual_extractor=true modeled_ids=true catalog_import=false radius=0 matches={late.MatchCount} limit64_late_id={lateExportId} displayed=2..65 late_returned=false diagnostic_limit65_late_rank=65 limit64_early_id={earlyExportId} early_rank=1 selected_decoy_white={distinguish.Local.MaxWhiteRgb} alpha={distinguish.Local.MaxAlpha} black={distinguish.Local.MaxBlackRgb} reexport_same_raster=true reexport_exact_bytes=false byte_copy_exact=true"));
++
++            Lumine.Core.Similarity.SimilarityCandidateResult Search(bool exportEarly, int limit)
++            {
++                var rows = new Lumine.Core.Similarity.SimilarityCandidateRow[66];
++                rows[0] = new(queryId, revision, queryFingerprint);
++                long exportId = exportEarly ? earlyExportId : lateExportId;
++                rows[(int)exportId - 1] = new(exportId, revision, export.Fingerprint!.Value);
++                for (int mask = 0; mask < decoyCount; mask++)
++                {
++                    // Swap only decoy zero and the re-export to hold all
++                    // other file identities constant across the two orders.
++                    long id = exportEarly && mask == 0 ? lateExportId : mask + 2;
++                    rows[(int)id - 1] = new(id, revision, decoys[mask]);
++                }
++                return Lumine.Core.Similarity.SimilarityCandidateSearch.Search(
++                    rows, queryId, queryFingerprint, new(0, 0, 0, limit));
++            }
++
++            byte[] MakeRgba(int? mask)
++            {
++                byte[] data = new byte[width * height * 4];
++                for (int y = 0; y < height; y++)
++                for (int x = 0; x < width; x++)
++                {
++                    int off = (y * width + x) * 4;
++                    int dx = x - 32, dy = y - 32;
++                    bool disk = dx * dx + dy * dy < 15 * 15;
++                    bool opaqueWhite = mask is int bits && y < 16 &&
++                        (x >= 56 || (x >= 32 && (bits & (1 << ((y / 8) * 3 + (x - 32) / 8))) != 0));
++                    data[off] = disk ? (byte)35 : (byte)255;
++                    data[off + 1] = disk ? (byte)105 : (byte)255;
++                    data[off + 2] = disk ? (byte)210 : (byte)255;
++                    data[off + 3] = disk || opaqueWhite ? (byte)255 : (byte)0;
++                }
++                return data;
++            }
++
++            static FullResolutionSource Source(string path)
++            {
++                var file = new FileInfo(path);
++                var identity = Lumine.Core.FileSourceIdentityProbe.Read(path);
++                Require(identity.IsFastIdentity, "probe requires the production Windows fast source identity");
++                return new(path, file.Length, file.LastWriteTimeUtc.Ticks, identity.Value);
++            }
++
++            async Task<Lumine.Image.Similarity.SimilarityExtractionResult> ReadAsync(string path, bool detailed)
++            {
++                var actual = await Lumine.Image.Similarity.SimilarityImageExtractor.ExtractAndPublishAsync(
++                    Source(path), (value, _) => Task.FromResult(value), includeDetailedGrid: detailed);
++                Require(actual.Status == Lumine.Image.Similarity.SimilarityExtractionStatus.Ready &&
++                    actual.Width == width && actual.Height == height && actual.Fingerprint is { } fp && fp.IsCanonical &&
++                    actual.RasterSha256 is { Length: 64 } && (actual.DetailedGrid is not null) == detailed,
++                    "production extraction and detailed grid contract");
++                return actual;
++            }
++
++            Task<Lumine.Image.Similarity.SimilarityByteEvidence> VerifyBytesAsync(string path) =>
++                Lumine.Image.Similarity.SimilarityByteVerifier.CompareAndObserveAsync(
++                    Source(queryPath), Source(path), Budget, (value, _) => Task.FromResult(value));
++        }
++        finally
++        {
++            GC.Collect();
++            GC.WaitForPendingFinalizers();
++            GC.Collect();
++            VipsRuntimePolicy.ShutdownProcessLifetime();
++            Directory.Delete(dir, recursive: true);
++        }
++    }
++
++    private static async Task ComparePreviewRaster(string dir)
+     {
+         var fixture=Make(Path.Combine(dir,"preview-wide.png"),1024,64,
+             (x,y)=>((byte)(x%251),(byte)(y*3),(byte)((x+y)%253)));
