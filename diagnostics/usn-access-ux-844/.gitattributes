@@ -1,0 +1,2 @@
+# Preserve exact UTF-8 patch bytes on Windows.
+*.diff -text

@@ -1,0 +1,27 @@
+--- a/tests/Lumine.App.Smoke/Program.cs
++++ b/tests/Lumine.App.Smoke/Program.cs
+@@ -2256,7 +2256,24 @@
+                 Require(
+                     ReferenceEquals(unknown.Foreground, LumineDesign.Warning)
+                     && DiagnosticLabels(DiagnosticRow(1002)).All(label => label.Text != journalNotice),
+                     "An unexpected or absent journal diagnostic was changed.");
++
++                // Preserve the old help/tooltip and state for all non-matches.
++                foreach (var id in new[] { 1002L, 1004L })
++                {
++                    var row = DiagnosticRow(id);
++                    var primary = ((Grid)row.Child!).Children.OfType<Control>().First();
++                    var expectedHelp = $"フォルダーの場所: {diagnosticLibraries.Single(library => library.Id == id).RootPath}";
++                    var expectedState = id == 1002 ? "同期済み" : "同期済み · 無効";
++                    Require(
++                        AutomationProperties.GetHelpText(row) == expectedHelp
++                        && ToolTip.GetTip(row) as string == expectedHelp
++                        && ToolTip.GetTip(primary) as string == expectedHelp
++                        && DiagnosticLabels(row).Any(label => label.Text?.EndsWith(expectedState, StringComparison.Ordinal) == true),
++                        "A non-matching or clean library row changed its state or accessible location.");
++                }
++
++                Console.WriteLine("LUMINE_844_USN_ACCESS_UI_SMOKE_OK");
+             }
+             finally
+             {

@@ -1,0 +1,95 @@
+name: Diagnostic 844 NTFS access UX (not a release gate)
+
+on:
+  push:
+    branches:
+      - diagnostics/844-usn-access-ux-7963eda
+
+permissions:
+  contents: read
+
+jobs:
+  windows-app-smoke:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/diagnostics/844-usn-access-ux-7963eda'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        variant: [baseline, candidate]
+    steps:
+      - name: Checkout diagnostic control files
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+
+      - name: Checkout frozen PR 844 source
+        uses: actions/checkout@v7
+        with:
+          ref: 7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc
+          path: source
+          persist-credentials: false
+
+      - name: Setup pinned .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: source/global.json
+
+      - name: Full Windows App Smoke
+        id: verify
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          ./control/build/Run-UsnAccessUx844Diagnostic.ps1 -Variant '${{ matrix.variant }}' -SourceDirectory './source' -PatchDirectory './control/diagnostics/usn-access-ux-844' -EvidenceDirectory './evidence'
+
+      - name: Preserve stage outcome even on build, smoke or setup failure
+        if: always()
+        shell: pwsh
+        env:
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+          DIAGNOSTIC_VARIANT: ${{ matrix.variant }}
+        run: |
+          $path = Join-Path $PWD 'evidence/status.json'
+          if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $status = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+          }
+          else {
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
+            $status = [ordered]@{
+              schema = 1
+              variant = $env:DIAGNOSTIC_VARIANT
+              source_revision = '7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc'
+              control_revision = $env:GITHUB_SHA
+              state = 'runner-not-entered'
+            }
+          }
+          $status.verification_step_outcome = $env:VERIFY_OUTCOME
+          $status | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $path -Encoding utf8
+
+      - name: Retain numeric diagnostic status
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: usn844-app-smoke-${{ matrix.variant }}-status-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/status.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Retain existing synthetic UI visual regression evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: usn844-app-smoke-${{ matrix.variant }}-visual-${{ github.run_id }}-${{ github.run_attempt }}
+          path: source/artifacts/visual-regression/**
+          if-no-files-found: warn
+          retention-days: 14
