@@ -1,0 +1,807 @@
+diff --git a/src/Lumine.Viewer/ThumbnailViewerControl.cs b/src/Lumine.Viewer/ThumbnailViewerControl.cs
+--- a/src/Lumine.Viewer/ThumbnailViewerControl.cs
++++ b/src/Lumine.Viewer/ThumbnailViewerControl.cs
+@@ -97,6 +97,15 @@
+     // realized row. Fast scroll repeatedly supersedes the previous range.
+     private CancellationTokenSource? _lookaheadCancellation;
+     private Task? _lookaheadTask;
++    private ViewerSourceOnlyAdmissionWindow? _sourceOnlyAdmissionRelease;
++    private const int LookaheadAdmissionAttempts = 80;
++    private const int LookaheadAdmissionPollMs = 25;
++    private long _sourceOnlyPlans;
++    private long _sourceOnlyLastStart = -1;
++    private int _sourceOnlyLastCount;
++    private long _sourceOnlyFirstStart = -1;
++    private int _sourceOnlyFirstCount;
++    private long _sourceOnlyFirstTicks;
+     // Monotonic admission timestamp distinguishes a seek's pending quiet
+     // period from already-running I/O when genuine wheel input arrives.
+     private long _lookaheadScheduledAt;
+@@ -1757,6 +1766,18 @@
+     internal long IdleProgressiveRowsPreparedForSmoke =>
+         Interlocked.Read(ref _idleProgressiveRowsPrepared);
+ 
++    internal ViewerSourceOnlyPlanDiagnostics SourceOnlyPlansForDiagnostics =>
++        new(Interlocked.Read(ref _sourceOnlyPlans),
++            Interlocked.Read(ref _sourceOnlyLastStart),
++            Volatile.Read(ref _sourceOnlyLastCount),
++            Interlocked.Read(ref _sourceOnlyFirstStart),
++            Volatile.Read(ref _sourceOnlyFirstCount),
++            Interlocked.Read(ref _sourceOnlyFirstTicks));
++
++    internal readonly record struct ViewerSourceOnlyPlanDiagnostics(
++        long Plans, long LastStartIndex, int LastCount,
++        long FirstStartIndex, int FirstCount, long FirstTicks);
++
+     public ViewerLookaheadDiagnostics LookaheadDiagnostics =>
+         new(
+             _lookaheadScheduleCount,
+@@ -1943,6 +1964,7 @@
+         var delta = next - _lastGalleryOffsetY;
+         _lastGalleryOffsetY = next;
+         var previousDirection = _lookaheadDirection;
++        var sourceOnlyRelease = _sourceOnlyAdmissionRelease;
+         SetLookaheadDirection(delta);
+ 
+         // Direction changes already schedule lookahead above. But a
+@@ -1950,11 +1972,17 @@
+         // through pre-realized rows without attaching any new row.
+         // Schedule exactly once per newly observed viewport edge;
+         // otherwise small pixel deltas would churn background requests.
+-        if (Math.Abs(delta) <= 0.01
+-            || previousDirection != _lookaheadDirection)
++        if (Math.Abs(delta) <= 0.01)
+         {
+             return;
+         }
++        if (previousDirection != _lookaheadDirection)
++        {
++            // If direction change superseded the task, its original token
++            // was cancelled first. Do not release a newer plan's delay.
++            sourceOnlyRelease?.ReleaseForMovement();
++            return;
++        }
+ 
+         var visibleEdge = _lookaheadDirection < 0
+             ? GetFirstVisibleRowIndex()
+@@ -1965,11 +1993,15 @@
+                 _lastLookaheadOffsetEdge,
+                 _lastLookaheadOffsetDirection))
+         {
++            // Even when the row-edge scheduler coalesces movement within
++            // one row, the formerly source-only row can become imminent.
++            sourceOnlyRelease?.ReleaseForMovement();
+             return;
+         }
+ 
+         _lookaheadViewportEdgeReschedules++;
+         ScheduleLookahead(visibleEdge, _columns);
++        sourceOnlyRelease?.ReleaseForMovement();
+     }
+ 
+     private void SetLookaheadDirection(double deltaY)
+@@ -2008,6 +2040,7 @@
+         _lookaheadCancellation?.Dispose();
+         _lookaheadCancellation = null;
+         _lookaheadTask = null;
++        _sourceOnlyAdmissionRelease = null;
+     }
+ 
+     // Virtualized row attachments frequently repeat after offset-driven
+@@ -2220,10 +2253,124 @@
+             _lookaheadDirection,
+             delay,
+             farSeekTargetIndex,
++            isLargeJump,
+             _lookaheadCancellation.Token);
+         TrackTileLoad(_lookaheadTask);
+     }
+ 
++    internal static bool CanDeferSourceBeyondCoveredRowForSmoke(
++        long count, int columns, int direction, long visibleEdge,
++        long preferredSourceRow, IReadOnlySet<long> covered)
++    {
++        if (count <= 0 || columns <= 0 || direction is not (-1 or 1)
++            || visibleEdge < 0 || preferredSourceRow < 0)
++            return false;
++
++        var rowCount = count / columns + (count % columns == 0 ? 0 : 1);
++        if (visibleEdge >= rowCount || preferredSourceRow >= rowCount)
++            return false;
++
++        var adjacent = visibleEdge + direction;
++        if (adjacent < 0 || adjacent >= rowCount
++            || (direction > 0
++                ? preferredSourceRow <= adjacent
++                : preferredSourceRow >= adjacent))
++            return false;
++
++        var start = checked(adjacent * columns);
++        var available = (int)Math.Min(count - start, columns);
++        for (int i = 0; i < available; i++)
++        {
++            if (!covered.Contains(start + i))
++                return false;
++        }
++        return available > 0;
++    }
++
++    private ViewerSourceOnlyAdmissionWindow? TryCaptureSourceOnlyAdmission(
++        ViewerSession session, int columns, int direction,
++        long preferredSourceRow, CancellationToken cancellationToken)
++    {
++        Dispatcher.UIThread.VerifyAccess();
++        cancellationToken.ThrowIfCancellationRequested();
++        // Use exactly the tile-body intersection geometry of
++        // ViewportReadiness, not row-container overscan or inferred ordinals.
++        // Any incomplete, replaced, or unarranged geometry fails open.
++        if (!ReferenceEquals(session, _session) || _columns != columns
++            || columns <= 0 || direction is not (-1 or 1)
++            || _galleryScrollViewer is not { IsArrangeValid: true } scroller
++            || !session.HasSourceOnlyAdmissionPressure)
++            return null;
++
++        var width = scroller.Viewport.Width;
++        var height = scroller.Viewport.Height;
++        if (!double.IsFinite(width) || !double.IsFinite(height)
++            || width <= 0 || height <= 0)
++            return null;
++
++        var visibleEdge = direction > 0 ? -1L : long.MaxValue;
++        var seen = new HashSet<long>();
++        var seenRows = new HashSet<long>();
++        var covered = new HashSet<long>();
++        var rowCount = session.Count / columns
++            + (session.Count % columns == 0 ? 0 : 1);
++        foreach (var container in _rows.GetRealizedContainers())
++        {
++            var rowIndex = _rows.IndexFromContainer(container);
++            if (rowIndex < 0 || rowIndex >= rowCount || !seenRows.Add(rowIndex))
++                return null;
++            var expectedCount = (int)Math.Min(
++                session.Count - checked((long)rowIndex * columns), columns);
++            int actualCount = 0;
++            foreach (var tile in container.GetVisualDescendants().OfType<ViewerTileControl>())
++            {
++                actualCount++;
++                var index = tile.Index;
++                var bounds = tile.Bounds;
++                if (index < 0 || index >= session.Count || !seen.Add(index)
++                    || index / columns != rowIndex
++                    || !tile.HasCurrentSourceOnlyAttachment(this, session)
++                    || !tile.IsArrangeValid || !tile.IsEffectivelyVisible
++                    || !double.IsFinite(bounds.Width) || !double.IsFinite(bounds.Height)
++                    || bounds.Width <= 0 || bounds.Height <= 0
++                    || tile.TranslatePoint(default, scroller) is not { } point
++                    || !double.IsFinite(point.X) || !double.IsFinite(point.Y))
++                    return null;
++
++                // Every exact tile in the immediate offscreen row must
++                // already have the normal attached-tile load or lease.
++                if (tile.IsReady || tile.IsLoadingForDiagnostics)
++                    covered.Add(index);
++
++                if (point.Y + bounds.Height > 0 && point.Y < height
++                    && point.X + bounds.Width > 0 && point.X < width)
++                {
++                    var row = index / columns;
++                    visibleEdge = direction > 0
++                        ? Math.Max(visibleEdge, row) : Math.Min(visibleEdge, row);
++                }
++            }
++            // Empty/recycled/partially constructed realized containers
++            // are not evidence of current complete attached coverage.
++            if (actualCount != expectedCount)
++                return null;
++        }
++
++        if (!CanDeferSourceBeyondCoveredRowForSmoke(session.Count,
++                columns, direction, visibleEdge, preferredSourceRow, covered))
++            return null;
++
++        // This is no new product latency target. Bound the diagnostic
++        // admission delay by the existing 80 x 25 ms warmup window,
++        // measured once for the whole range, plus the unchanged outer CTS.
++        var deadline = Stopwatch.GetTimestamp()
++            + Stopwatch.Frequency * LookaheadAdmissionAttempts
++                * LookaheadAdmissionPollMs / 1000;
++        _sourceOnlyAdmissionRelease = new ViewerSourceOnlyAdmissionWindow(
++            session, deadline);
++        return _sourceOnlyAdmissionRelease;
++    }
++
+     private async Task PrefetchViewportLookaheadAsync(
+         ViewerSession session,
+         long attachedRow,
+@@ -2231,6 +2378,7 @@
+         int direction,
+         TimeSpan delay,
+         long farSeekTargetIndex,
++        bool isLargeJump,
+         CancellationToken cancellationToken)
+     {
+         try
+@@ -2277,7 +2425,7 @@
+             // Snapshot once, after the initial view has had a chance to
+             // finish layout. This dispatcher hop must not be bypassed:
+             // _rows.GetRealizedContainers and TranslatePoint are UI-only.
+-            var (beforeRow, afterRow, viewportRows) =
++            var (beforeRow, afterRow, viewportRows, sourceOnly) =
+                 await Dispatcher.UIThread.InvokeAsync(
+                     () =>
+                     {
+@@ -2285,12 +2433,21 @@
+                         var last = GetLastVisibleRowIndex();
+                         var outside = ResolveOffscreenLookaheadRowsForSmoke(
+                             attachedRow, first, last);
++                        var preferredSourceRow = direction < 0
++                            ? outside.BeforeRow : outside.AfterRow;
++                        var capturedSourceOnly = !isLargeJump
++                            && farSeekTargetIndex < 0
++                            && delay <= session.Options.PrefetchDelay
++                            ? TryCaptureSourceOnlyAdmission(session, columns,
++                                direction, preferredSourceRow, cancellationToken)
++                            : null;
+                         return (
+                             outside.BeforeRow,
+                             outside.AfterRow,
+                             first >= 0 && last >= first
+                                 ? last - first + 1
+-                                : 1);
++                                : 1,
++                            capturedSourceOnly);
+                     });
+             cancellationToken.ThrowIfCancellationRequested();
+ 
+@@ -2350,10 +2507,31 @@
+             // including reverse-wheel intent, not always row-before.
+             if (nearSources.PreferredCount > 0)
+             {
+-                var preferredSources = session.PrefetchAsync(
+-                    nearSources.PreferredStart,
+-                    nearSources.PreferredCount,
+-                    cancellationToken);
++                if (sourceOnly is not null)
++                {
++                    if (Interlocked.Increment(ref _sourceOnlyPlans) == 1)
++                    {
++                        Interlocked.Exchange(ref _sourceOnlyFirstStart,
++                            nearSources.PreferredStart);
++                        Volatile.Write(ref _sourceOnlyFirstCount,
++                            nearSources.PreferredCount);
++                        Interlocked.Exchange(ref _sourceOnlyFirstTicks, Stopwatch.GetTimestamp());
++                    }
++                    Interlocked.Exchange(ref _sourceOnlyLastStart,
++                        nearSources.PreferredStart);
++                    Volatile.Write(ref _sourceOnlyLastCount,
++                        nearSources.PreferredCount);
++                }
++
++                var preferredSources = sourceOnly is null
++                    ? session.PrefetchAsync(
++                        nearSources.PreferredStart,
++                        nearSources.PreferredCount,
++                        cancellationToken)
++                    : session.PrefetchSourceOnlyAsync(
++                        nearSources.PreferredStart,
++                        nearSources.PreferredCount,
++                        sourceOnly, cancellationToken);
+                 TrackTileLoad(preferredSources);
+                 nearSourceTasks.Add(preferredSources);
+             }
+@@ -2402,7 +2580,7 @@
+                 && warmStartIndex >= 0
+                 && warmStartIndex < session.Count)
+             {
+-                for (var attempt = 0; attempt < 80; attempt++)
++                for (var attempt = 0; attempt < LookaheadAdmissionAttempts; attempt++)
+                 {
+                     cancellationToken.ThrowIfCancellationRequested();
+                     var state = session.Diagnostics;
+@@ -2503,7 +2681,7 @@
+                     }
+ 
+                     await Task.Delay(
+-                        TimeSpan.FromMilliseconds(25),
++                        TimeSpan.FromMilliseconds(LookaheadAdmissionPollMs),
+                         cancellationToken).ConfigureAwait(false);
+                 }
+             }
+@@ -3379,6 +3557,13 @@
+             return button;
+         }
+ 
++        private bool _sourceOnlyAttached;
++
++        internal bool HasCurrentSourceOnlyAttachment(
++            ThumbnailViewerControl owner, ViewerSession session) =>
++            _sourceOnlyAttached && ReferenceEquals(_owner, owner)
++            && ReferenceEquals(_session, session);
++
+         public long Index => _index;
+ 
+         public bool IsReady => _isReady;
+@@ -3396,6 +3581,7 @@
+ 
+         private void OnAttached(object? sender, VisualTreeAttachmentEventArgs e)
+         {
++            _sourceOnlyAttached = true;
+             _owner.SelectionChanged += OnSelectionChanged;
+             UpdateSelection();
+             _owner.CompletePendingAssetFocus(this);
+@@ -3405,6 +3591,7 @@
+ 
+         private void OnDetached(object? sender, VisualTreeAttachmentEventArgs e)
+         {
++            _sourceOnlyAttached = false;
+             _owner.SelectionChanged -= OnSelectionChanged;
+             _session.NotifyTileDetached();
+             CancelLoad();
+diff --git a/src/Lumine.Viewer/ViewerSession.cs b/src/Lumine.Viewer/ViewerSession.cs
+--- a/src/Lumine.Viewer/ViewerSession.cs
++++ b/src/Lumine.Viewer/ViewerSession.cs
+@@ -1,3 +1,5 @@
++using System.Diagnostics;
++
+ namespace Lumine.Viewer;
+ 
+ // New thumbnail source requests, not waits or reused in-flight work.
+@@ -20,6 +22,29 @@
+     bool TaskCompleted,
+     bool CancellationRequested);
+ 
++// Diagnostic candidate: only source work proven beyond an already-covered
++// imminent row carries this bounded admission window. Movement releases the
++// delay, not the owning lookahead or the shared request token.
++internal sealed class ViewerSourceOnlyAdmissionWindow(
++    ViewerSession owner, long deadlineTimestamp)
++{
++    private int _movementReleased;
++    internal ViewerSession Owner { get; } = owner;
++    internal long DeadlineTimestamp { get; } = deadlineTimestamp;
++    internal bool MovementReleased => Volatile.Read(ref _movementReleased) != 0;
++    internal void ReleaseForMovement()
++    {
++        if (Interlocked.Exchange(ref _movementReleased, 1) == 0)
++            Owner.NotifySourceOnlyStateChanged();
++    }
++}
++
++internal readonly record struct ViewerSourceOnlyAdmissionDiagnostics(
++    long DeferredRequests, long BacklogReleased, long MovementReleased,
++    long DeadlineReleased, long JoinedDemandReleased, long PromotionBypasses,
++    long StaleSpeculativeSkipped, long FirstDeferredAssetId,
++    long FirstDeferredSourceRevision, long FirstDeferredTicks);
++
+ public sealed class ViewerSession : IAsyncDisposable
+ {
+     private readonly IViewerAssetProvider _assets;
+@@ -41,6 +66,17 @@
+     private long _thumbnailRequestsCoalesced;
+     private long _thumbnailRequestsCancelled;
+     private long _thumbnailRequestsFailed;
++    private long _sourceOnlyDeferred;
++    private long _sourceOnlyBacklogReleased;
++    private long _sourceOnlyMovementReleased;
++    private long _sourceOnlyDeadlineReleased;
++    private long _sourceOnlyJoinedDemandReleased;
++    private long _sourceOnlyPromotionBypasses;
++    private long _sourceOnlyStaleSpeculativeSkipped;
++    private long _sourceOnlyFirstDeferredAssetId = -1;
++    private long _sourceOnlyFirstDeferredSourceRevision;
++    private long _sourceOnlyFirstDeferredTicks;
++    private TaskCompletionSource? _sourceOnlyStateChanged;
+     private long _tileLoadFailures;
+     private string? _lastTileLoadError;
+     private int _attachedTiles;
+@@ -152,6 +188,54 @@
+             Interlocked.Read(ref _thumbnailRequestsBackground),
+             Interlocked.Read(ref _thumbnailRequestsInteractive));
+ 
++
++    internal ViewerSourceOnlyAdmissionDiagnostics SourceOnlyAdmissionForDiagnostics =>
++        new(Interlocked.Read(ref _sourceOnlyDeferred),
++            Interlocked.Read(ref _sourceOnlyBacklogReleased),
++            Interlocked.Read(ref _sourceOnlyMovementReleased),
++            Interlocked.Read(ref _sourceOnlyDeadlineReleased),
++            Interlocked.Read(ref _sourceOnlyJoinedDemandReleased),
++            Interlocked.Read(ref _sourceOnlyPromotionBypasses),
++            Interlocked.Read(ref _sourceOnlyStaleSpeculativeSkipped),
++            Interlocked.Read(ref _sourceOnlyFirstDeferredAssetId),
++            Interlocked.Read(ref _sourceOnlyFirstDeferredSourceRevision),
++            Interlocked.Read(ref _sourceOnlyFirstDeferredTicks));
++
++    internal bool HasSourceOnlyAdmissionPressure
++    {
++        get
++        {
++            lock (_gate) return HasSourceOnlyAdmissionPressureLocked();
++        }
++    }
++
++    private bool HasSourceOnlyAdmissionPressureLocked()
++    {
++        int pending = 0;
++        foreach (var request in _activeRequests)
++        {
++            if (request.HasForegroundDemand && !request.Task.IsCompleted
++                && ++pending > Options.BackgroundSourceRequestLimit)
++                return true;
++        }
++        return false;
++    }
++
++    internal void NotifySourceOnlyStateChanged()
++    {
++        lock (_gate) PulseSourceOnlyStateChangedLocked();
++    }
++
++    private void PulseSourceOnlyStateChangedLocked()
++    {
++        // One lazily allocated session signal: abandoned waiters leave no
++        // WhenAny registrations on indefinitely stalled provider tasks.
++        // Continuations run asynchronously, never under the session gate.
++        var signal = _sourceOnlyStateChanged;
++        _sourceOnlyStateChanged = null;
++        signal?.TrySetResult();
++    }
++
+     public void NotifyTileAttached() => Interlocked.Increment(ref _attachedTiles);
+ 
+     public void NotifyTileDetached() => Interlocked.Decrement(ref _attachedTiles);
+@@ -243,7 +327,14 @@
+     public ValueTask<ViewerThumbnail> GetThumbnailAsync(
+         ViewerAsset asset,
+         ViewerThumbnailPriority priority,
+-        CancellationToken cancellationToken = default)
++        CancellationToken cancellationToken = default) =>
++        GetThumbnailCoreAsync(asset, priority, cancellationToken, sourceOnly: null);
++
++    private ValueTask<ViewerThumbnail> GetThumbnailCoreAsync(
++        ViewerAsset asset,
++        ViewerThumbnailPriority priority,
++        CancellationToken cancellationToken,
++        ViewerSourceOnlyAdmissionWindow? sourceOnly)
+     {
+         cancellationToken.ThrowIfCancellationRequested();
+ 
+@@ -255,6 +346,30 @@
+ 
+             if (_inFlight.TryGetValue(asset.Id, out var existing))
+             {
++                // Delaying source-only admission must never let a later
++                // catalog revision inherit that delayed source. Keep older
++                // waiters on their original task, as with Interactive
++                // replacement. Ordinary same-revision coalescing remains.
++                if ((existing.HasSourceOnlyAdmission || sourceOnly is not null)
++                    && !existing.MatchesSource(asset))
++                {
++                    // A late speculative metadata snapshot is not authority
++                    // to replace an admitted current (especially foreground)
++                    // catalog request. Abandon just that speculative caller,
++                    // without touching the map, current waiters, or provider.
++                    // PrefetchOneAsync already treats cancellation as normal.
++                    if (sourceOnly is not null)
++                    {
++                        Interlocked.Increment(ref _sourceOnlyStaleSpeculativeSkipped);
++                        return ValueTask.FromCanceled<ViewerThumbnail>(
++                            new CancellationToken(canceled: true));
++                    }
++
++                    request = CreateRequestLocked(asset, priority);
++                    _inFlight[asset.Id] = request;
++                    return AwaitSharedAsync(asset.Id, request, cancellationToken);
++                }
++
+                 if (priority == ViewerThumbnailPriority.Interactive
+                     && existing.Priority
+                         != ViewerThumbnailPriority.Interactive)
+@@ -286,6 +401,13 @@
+                     existing.PromotePendingBackground();
+                 }
+ 
++                // A newer near/bitmap/background waiter must not inherit
++                // a different viewport's source-only delay. Keep it on the
++                // original Background semaphore unless Foreground promoted.
++                if (priority == ViewerThumbnailPriority.Background
++                    && existing.ReleaseSourceOnlyDelayForNewDemand(sourceOnly))
++                    PulseSourceOnlyStateChangedLocked();
++
+                 existing.Waiters++;
+                 Interlocked.Increment(
+                     ref _thumbnailRequestsCoalesced);
+@@ -298,7 +420,8 @@
+ 
+             request = CreateRequestLocked(
+                 asset,
+-                priority);
++                priority,
++                sourceOnly);
+             _inFlight[asset.Id] = request;
+         }
+ 
+@@ -310,7 +433,8 @@
+ 
+     private InFlightRequest CreateRequestLocked(
+         ViewerAsset asset,
+-        ViewerThumbnailPriority priority)
++        ViewerThumbnailPriority priority,
++        ViewerSourceOnlyAdmissionWindow? sourceOnly = null)
+     {
+         var requestCancellation =
+             CancellationTokenSource.CreateLinkedTokenSource(
+@@ -320,18 +444,24 @@
+         var backgroundPromotion = priority == ViewerThumbnailPriority.Background
+             ? new CancellationTokenSource()
+             : null;
++        var sourceOnlyJoinedDemand = sourceOnly is null ? null : new SourceOnlyJoinedDemand();
+         var task =
+             RequestCoreAsync(
+                 asset,
+                 priority,
+                 requestCancellation.Token,
+-                backgroundPromotion?.Token ?? CancellationToken.None);
++                backgroundPromotion?.Token ?? CancellationToken.None,
++                sourceOnly,
++                sourceOnlyJoinedDemand);
+         var request =
+             new InFlightRequest(
++                asset,
+                 requestCancellation,
+                 task,
+                 priority,
+-                backgroundPromotion)
++                backgroundPromotion,
++                sourceOnly,
++                sourceOnlyJoinedDemand)
+             {
+                 Waiters = 1
+             };
+@@ -357,11 +487,28 @@
+         return request;
+     }
+ 
+-    public async Task PrefetchAsync(
++    public Task PrefetchAsync(
+         long startIndex,
+         int count,
++        CancellationToken cancellationToken = default) =>
++        PrefetchCoreAsync(startIndex, count, cancellationToken, sourceOnly: null);
++
++    internal Task PrefetchSourceOnlyAsync(
++        long startIndex,
++        int count,
++        ViewerSourceOnlyAdmissionWindow sourceOnly,
+         CancellationToken cancellationToken = default)
+     {
++        if (!ReferenceEquals(sourceOnly.Owner, this))
++            throw new ArgumentException("Stale source-only admission session.",
++                nameof(sourceOnly));
++        return PrefetchCoreAsync(startIndex, count, cancellationToken, sourceOnly);
++    }
++
++    private async Task PrefetchCoreAsync(
++        long startIndex, int count, CancellationToken cancellationToken,
++        ViewerSourceOnlyAdmissionWindow? sourceOnly)
++    {
+         var operation = BeginOperation(
+             cancellationToken);
+ 
+@@ -393,7 +540,8 @@
+                 operationToken.ThrowIfCancellationRequested();
+                 tasks.Add(PrefetchOneAsync(
+                     index,
+-                    operationToken));
++                    operationToken,
++                    sourceOnly));
+             }
+ 
+             await Task.WhenAll(tasks)
+@@ -483,15 +631,17 @@
+         }
+     }
+ 
+-    private async Task PrefetchOneAsync(long index, CancellationToken cancellationToken)
++    private async Task PrefetchOneAsync(long index, CancellationToken cancellationToken,
++        ViewerSourceOnlyAdmissionWindow? sourceOnly)
+     {
+         try
+         {
+             var asset = await _assets.GetAssetAsync(index, cancellationToken).ConfigureAwait(false);
+-            _ = await GetThumbnailAsync(
++            _ = await GetThumbnailCoreAsync(
+                 asset,
+                 ViewerThumbnailPriority.Background,
+-                cancellationToken).ConfigureAwait(false);
++                cancellationToken,
++                sourceOnly).ConfigureAwait(false);
+         }
+         catch (OperationCanceledException)
+         {
+@@ -582,11 +732,87 @@
+         return signal;
+     }
+ 
++    private async Task WaitForSourceOnlyAdmissionAsync(
++        ViewerAsset asset,
++        ViewerSourceOnlyAdmissionWindow window,
++        SourceOnlyJoinedDemand joinedDemandReleased,
++        CancellationToken cancellationToken)
++    {
++        // Source queue pressure, NOT visible bitmap readiness. Keep the
++        // original native fairness and source semaphore. The absolute
++        // window is shared by all assets in this one source-only range.
++        var deferred = false;
++        while (true)
++        {
++            cancellationToken.ThrowIfCancellationRequested();
++            Task signal;
++            lock (_gate)
++            {
++                // Check release conditions while taking the shared lazy
++                // signal: no lost wake between snapshot and registration.
++                if (window.MovementReleased)
++                {
++                    if (deferred) Interlocked.Increment(ref _sourceOnlyMovementReleased);
++                    return;
++                }
++                if (joinedDemandReleased.IsReleased)
++                {
++                    if (deferred) Interlocked.Increment(ref _sourceOnlyJoinedDemandReleased);
++                    return;
++                }
++                if (Stopwatch.GetTimestamp() >= window.DeadlineTimestamp)
++                {
++                    if (deferred) Interlocked.Increment(ref _sourceOnlyDeadlineReleased);
++                    return;
++                }
++                if (!HasSourceOnlyAdmissionPressureLocked())
++                {
++                    if (deferred) Interlocked.Increment(ref _sourceOnlyBacklogReleased);
++                    return;
++                }
++                if (!deferred)
++                {
++                    deferred = true;
++                    if (Interlocked.Increment(ref _sourceOnlyDeferred) == 1)
++                    {
++                        Interlocked.Exchange(ref _sourceOnlyFirstDeferredAssetId, asset.Id);
++                        Interlocked.Exchange(ref _sourceOnlyFirstDeferredSourceRevision, asset.SourceRevision);
++                        Interlocked.Exchange(ref _sourceOnlyFirstDeferredTicks, Stopwatch.GetTimestamp());
++                    }
++                }
++                signal = (_sourceOnlyStateChanged ??= NewSignal()).Task;
++            }
++
++            // Recompute from the same deadline after lock acquisition.
++            var remaining = Stopwatch.GetElapsedTime(
++                Stopwatch.GetTimestamp(), window.DeadlineTimestamp);
++            if (remaining <= TimeSpan.Zero)
++            {
++                Interlocked.Increment(ref _sourceOnlyDeadlineReleased);
++                return;
++            }
++            try
++            {
++                // Source completion, viewport movement or a different
++                // Background waiter pulses this session signal. WaitAsync
++                // owns cancellation/expiry; no lock across any await.
++                await signal.WaitAsync(remaining, cancellationToken).ConfigureAwait(false);
++            }
++            catch (TimeoutException)
++            {
++                Interlocked.Increment(ref _sourceOnlyDeadlineReleased);
++                return;
++            }
++        }
++    }
++
+     private async Task<ViewerThumbnail> RequestCoreAsync(
+         ViewerAsset asset,
+         ViewerThumbnailPriority priority,
+         CancellationToken cancellationToken,
+-        CancellationToken backgroundPromotionToken)
++        CancellationToken backgroundPromotionToken,
++        ViewerSourceOnlyAdmissionWindow? sourceOnly,
++        SourceOnlyJoinedDemand? sourceOnlyJoinedDemand)
+     {
+         var ownsBackgroundSlot = false;
+         try
+@@ -601,14 +827,21 @@
+                 // even when the Cold library contains expensive images.
+                 // Cancellation remains linked to the owning lookahead,
+                 // and the released permit cannot strand a shutdown.
+-                // Foreground promotion cancels ONLY the Background
+-                // semaphore wait, never an already admitted native
+-                // source request or the original shared request token.
++                // Foreground promotion cancels ONLY pending Background
++                // admission, never an already admitted native source
++                // request or the original shared request token.
+                 using var slotWaitCancellation =
+                     CancellationTokenSource.CreateLinkedTokenSource(
+                         cancellationToken, backgroundPromotionToken);
+                 try
+                 {
++                    if (sourceOnly is not null)
++                    {
++                        await WaitForSourceOnlyAdmissionAsync(
++                            asset, sourceOnly, sourceOnlyJoinedDemand!,
++                            slotWaitCancellation.Token).ConfigureAwait(false);
++                        slotWaitCancellation.Token.ThrowIfCancellationRequested();
++                    }
+                     await _backgroundSourceSlots.WaitAsync(
+                         slotWaitCancellation.Token).ConfigureAwait(false);
+                     ownsBackgroundSlot = true;
+@@ -617,6 +850,8 @@
+                     when (backgroundPromotionToken.IsCancellationRequested
+                         && !cancellationToken.IsCancellationRequested)
+                 {
++                    if (sourceOnly is not null)
++                        Interlocked.Increment(ref _sourceOnlyPromotionBypasses);
+                     priority = ViewerThumbnailPriority.Foreground;
+                 }
+             }
+@@ -662,6 +897,7 @@
+             lock (_gate)
+             {
+                 _activeRequests.Remove(request);
++                PulseSourceOnlyStateChangedLocked();
+ 
+                 if (request.Waiters == 0
+                     && _inFlight.TryGetValue(
+@@ -711,11 +947,21 @@
+         }
+     }
+ 
++    private sealed class SourceOnlyJoinedDemand
++    {
++        private int _released;
++        public bool IsReleased => Volatile.Read(ref _released) != 0;
++        public bool Release() => Interlocked.Exchange(ref _released, 1) == 0;
++    }
++
+     private sealed class InFlightRequest(
++        ViewerAsset asset,
+         CancellationTokenSource cancellation,
+         Task<ViewerThumbnail> task,
+         ViewerThumbnailPriority priority,
+-        CancellationTokenSource? backgroundPromotion)
++        CancellationTokenSource? backgroundPromotion,
++        ViewerSourceOnlyAdmissionWindow? sourceOnly,
++        SourceOnlyJoinedDemand? sourceOnlyJoinedDemand)
+     {
+         private int _cancellationDisposed;
+ 
+@@ -728,11 +974,32 @@
+ 
+         public ViewerThumbnailPriority Priority { get; } = priority;
+ 
++        public bool HasForegroundDemand =>
++            Priority != ViewerThumbnailPriority.Background
++            || backgroundPromotion?.IsCancellationRequested == true;
++
++        public bool HasSourceOnlyAdmission => sourceOnly is not null;
++
++        public bool MatchesSource(ViewerAsset current) =>
++            current.Id == asset.Id
++            && current.SourceRevision == asset.SourceRevision
++            && current.FileSize == asset.FileSize
++            && current.ModifiedAtUtcTicks == asset.ModifiedAtUtcTicks
++            && string.Equals(current.RelativePath, asset.RelativePath,
++                StringComparison.Ordinal)
++            && string.Equals(current.SourceIdentity, asset.SourceIdentity,
++                StringComparison.Ordinal);
++
+         public Task CleanupTask { get; set; } =
+             System.Threading.Tasks.Task.CompletedTask;
+ 
+         public int Waiters { get; set; }
+ 
++        public bool ReleaseSourceOnlyDelayForNewDemand(
++            ViewerSourceOnlyAdmissionWindow? next) =>
++            sourceOnly is not null && !ReferenceEquals(sourceOnly, next)
++            && sourceOnlyJoinedDemand?.Release() == true;
++
+         public void PromotePendingBackground()
+         {
+             if (Volatile.Read(ref _cancellationDisposed) != 0)

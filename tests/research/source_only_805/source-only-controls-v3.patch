@@ -1,0 +1,370 @@
+diff --git a/tests/Lumine.Viewer.Smoke/Program.cs b/tests/Lumine.Viewer.Smoke/Program.cs
+--- a/tests/Lumine.Viewer.Smoke/Program.cs
++++ b/tests/Lumine.Viewer.Smoke/Program.cs
+@@ -31,6 +31,12 @@
+ 
+         try
+         {
++            if (Environment.GetEnvironmentVariable("LUMINE_SOURCE_ONLY_ADMISSION") == "1")
++            {
++                await VerifySourceOnlyAdmissionAsync(thumbnailPath);
++                Console.WriteLine("Source-only admission controls OK");
++                return;
++            }
+             VerifyViewportRequestPlanner();
+             VerifyViewportRequestCoordinator();
+             VerifyResourcePolicyMapping();
+@@ -933,6 +939,353 @@
+             "Foreground promotion left stale source slots occupied.");
+     }
+ 
++    private static async Task VerifySourceOnlyAdmissionAsync(string path)
++    {
++        var covered = Enumerable.Range(24, 6).Select(i => (long)i).ToHashSet();
++        Require(ThumbnailViewerControl.CanDeferSourceBeyondCoveredRowForSmoke(
++                96, 6, 1, 3, 5, covered),
++            "Qualified forward source-only row rejected.");
++        Require(!ThumbnailViewerControl.CanDeferSourceBeyondCoveredRowForSmoke(
++                96, 6, 1, 3, 4, covered),
++            "Imminent forward row was classified as source-only.");
++        Require(ThumbnailViewerControl.CanDeferSourceBeyondCoveredRowForSmoke(
++                96, 6, -1, 5, 3, covered),
++            "Qualified reverse source-only row rejected.");
++        Require(!ThumbnailViewerControl.CanDeferSourceBeyondCoveredRowForSmoke(
++                96, 6, -1, 5, 4, covered),
++            "Imminent reverse row was classified as source-only.");
++        covered.Remove(29);
++        Require(!ThumbnailViewerControl.CanDeferSourceBeyondCoveredRowForSmoke(
++                96, 6, 1, 3, 5, covered)
++            && !ThumbnailViewerControl.CanDeferSourceBeyondCoveredRowForSmoke(
++                96, 6, 1, -1, 5, covered)
++            && !ThumbnailViewerControl.CanDeferSourceBeyondCoveredRowForSmoke(
++                30, 6, 1, 3, 5, covered),
++            "Incomplete/unknown/out-of-range geometry did not fail open.");
++
++        await WithBacklog(async (session, provider) =>
++        {
++            var window = Window(session);
++            var pending = session.PrefetchSourceOnlyAsync(30, 1, window);
++            AssertDeferred(session, provider, pending);
++            provider.Release(1);
++            await pending.WaitAsync(TimeSpan.FromSeconds(3));
++            Require(provider.Count(31) == 1 &&
++                provider.Priority(31) == ViewerThumbnailPriority.Background &&
++                session.SourceOnlyAdmissionForDiagnostics.BacklogReleased == 1,
++                "Source-only backlog release changed priority or duplicated work.");
++        });
++
++        await WithBacklog(async (session, provider) =>
++        {
++            var pending = session.PrefetchSourceOnlyAsync(30, 1, Window(session));
++            AssertDeferred(session, provider, pending);
++            var asset = await session.GetAssetAsync(30);
++            var fg = session.GetThumbnailAsync(asset,
++                ViewerThumbnailPriority.Foreground).AsTask();
++            await Task.WhenAll(fg, pending).WaitAsync(TimeSpan.FromSeconds(3));
++            Require(provider.Count(31) == 1 &&
++                provider.Priority(31) == ViewerThumbnailPriority.Foreground &&
++                session.SourceOnlyAdmissionForDiagnostics.PromotionBypasses == 1 &&
++                session.Diagnostics.ThumbnailRequestsCoalesced >= 1,
++                "Exact foreground join was trapped behind source-only delay.");
++        });
++
++        await WithBacklog(async (session, provider) =>
++        {
++            // Ordinary BG does not inherit the special delay, but still
++            // obeys the original one-slot Background semaphore.
++            provider.Block(41);
++            var other = session.GetThumbnailAsync(await session.GetAssetAsync(40),
++                ViewerThumbnailPriority.Background).AsTask();
++            Require(provider.Count(41) == 1 && !other.IsCompleted,
++                "Ordinary immediate-row background admission changed.");
++            var pending = session.PrefetchSourceOnlyAsync(30, 1, Window(session));
++            AssertDeferred(session, provider, pending);
++            var near = session.GetThumbnailAsync(await session.GetAssetAsync(30),
++                ViewerThumbnailPriority.Background).AsTask();
++            Require(provider.Count(31) == 0,
++                "Ordinary join bypassed the occupied Background semaphore.");
++            provider.Release(41);
++            await Task.WhenAll(other, near, pending).WaitAsync(TimeSpan.FromSeconds(3));
++            Require(provider.Count(31) == 1 &&
++                provider.Priority(31) == ViewerThumbnailPriority.Background &&
++                session.SourceOnlyAdmissionForDiagnostics.JoinedDemandReleased == 1,
++                "Ordinary join inherited stale delay or duplicated native admission.");
++        });
++
++        await WithBacklog(async (session, provider) =>
++        {
++            var movement = Window(session);
++            var pending = session.PrefetchSourceOnlyAsync(30, 1, movement);
++            AssertDeferred(session, provider, pending);
++            movement.ReleaseForMovement();
++            await pending.WaitAsync(TimeSpan.FromSeconds(3));
++            Require(provider.Count(31) == 1 &&
++                session.SourceOnlyAdmissionForDiagnostics.MovementReleased == 1,
++                "Movement did not release only the existing source request.");
++        });
++
++        await WithBacklog(async (session, provider) =>
++        {
++            // New viewport coalesces exactly while old caller is cancelled.
++            // Block the provider after admission so ownership is observable.
++            using var abandon = new CancellationTokenSource();
++            provider.Block(31);
++            var old = session.PrefetchSourceOnlyAsync(30, 1, Window(session), abandon.Token);
++            AssertDeferred(session, provider, old);
++            var next = session.PrefetchSourceOnlyAsync(30, 1, Window(session));
++            await provider.Started(31).WaitAsync(TimeSpan.FromSeconds(3));
++            abandon.Cancel();
++            await old.WaitAsync(TimeSpan.FromSeconds(3));
++            Require(!next.IsCompleted && provider.Count(31) == 1,
++                "Old viewport closed the newer coalesced provider operation.");
++            provider.Release(31);
++            await next.WaitAsync(TimeSpan.FromSeconds(3));
++            Require(provider.Count(31) == 1 &&
++                provider.Priority(31) == ViewerThumbnailPriority.Background,
++                "New viewport inherited old deferral or duplicated source generation.");
++        });
++
++        await WithBacklog(async (session, provider) =>
++        {
++            using var abandon = new CancellationTokenSource();
++            var old = session.PrefetchSourceOnlyAsync(30, 1, Window(session), abandon.Token);
++            AssertDeferred(session, provider, old);
++            var updated = (await session.GetAssetAsync(30)) with { SourceRevision = 2 };
++            var result = await session.GetThumbnailAsync(updated,
++                ViewerThumbnailPriority.Foreground).AsTask().WaitAsync(TimeSpan.FromSeconds(3));
++            Require(result.CacheKey == "source-only-31-2"
++                && provider.Count(31, 2) == 1 && provider.Count(31, 1) == 0,
++                "A changed revision inherited the delayed stale source.");
++            abandon.Cancel();
++            await old.WaitAsync(TimeSpan.FromSeconds(3));
++            Require(provider.Count(31, 1) == 0,
++                "Abandoned stale deferred source entered the provider.");
++        });
++
++        await WithBacklog(async (session, provider) =>
++        {
++            // Inverse order: already admitted current rev2 Foreground
++            // must not be overwritten by late rev1 speculative metadata.
++            provider.Block(31);
++            var current = (await session.GetAssetAsync(30)) with { SourceRevision = 2 };
++            var first = session.GetThumbnailAsync(current,
++                ViewerThumbnailPriority.Foreground).AsTask();
++            await provider.Started(31).WaitAsync(TimeSpan.FromSeconds(3));
++            await session.PrefetchSourceOnlyAsync(30, 1, Window(session))
++                .WaitAsync(TimeSpan.FromSeconds(3));
++            var second = session.GetThumbnailAsync(current,
++                ViewerThumbnailPriority.Foreground).AsTask();
++            Require(provider.Count(31, 2) == 1 && provider.Count(31, 1) == 0
++                && !first.IsCompleted && !second.IsCompleted
++                && session.SourceOnlyAdmissionForDiagnostics.StaleSpeculativeSkipped == 1,
++                "Stale speculative revision replaced the active current source.");
++            provider.Release(31);
++            await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(3));
++            Require(provider.Count(31, 2) == 1 && provider.Count(31, 1) == 0,
++                "Current foreground revision generated duplicate native work.");
++        });
++
++        await WithBacklog(async (session, provider) =>
++        {
++            // A sole abandoned candidate must not admit future source work
++            // or retain the sole Background slot through a failed window.
++            using var abandon = new CancellationTokenSource();
++            var pending = session.PrefetchSourceOnlyAsync(30, 1, Window(session), abandon.Token);
++            AssertDeferred(session, provider, pending);
++            abandon.Cancel();
++            await pending.WaitAsync(TimeSpan.FromSeconds(3));
++            Require(provider.Count(31) == 0,
++                "Sole abandoned deferred request reached provider.");
++            _ = await session.GetThumbnailAsync(await session.GetAssetAsync(30),
++                ViewerThumbnailPriority.Background).AsTask().WaitAsync(TimeSpan.FromSeconds(3));
++            Require(provider.Count(31) == 1, "Sole abandoned request stranded Background admission.");
++        });
++
++        await WithBacklog(async (session, provider) =>
++        {
++            // Controlled timer case, not part of the real raster route.
++            var bounded = new ViewerSourceOnlyAdmissionWindow(session,
++                Stopwatch.GetTimestamp() + Stopwatch.Frequency / 2);
++            var pending = session.PrefetchSourceOnlyAsync(30, 1, bounded);
++            AssertDeferred(session, provider, pending);
++            await pending.WaitAsync(TimeSpan.FromSeconds(3));
++            Require(provider.Count(31) == 1 &&
++                provider.Priority(31) == ViewerThumbnailPriority.Background &&
++                session.SourceOnlyAdmissionForDiagnostics.DeadlineReleased == 1,
++                "Source-only expiry stranded speculative work or bypassed admission.");
++        });
++
++        await WithBacklog(async (session, provider) =>
++        {
++            var pending = session.PrefetchSourceOnlyAsync(30, 1, Window(session));
++            AssertDeferred(session, provider, pending);
++            provider.Fail(1);
++            await pending.WaitAsync(TimeSpan.FromSeconds(3));
++            Require(provider.Count(31) == 1
++                && session.SourceOnlyAdmissionForDiagnostics.BacklogReleased == 1,
++                "A failed foreground request stranded source-only admission.");
++        }, expectedFailure: true);
++
++        await WithBacklog(async (session, provider) =>
++        {
++            using var abandon = new CancellationTokenSource();
++            var old = session.PrefetchSourceOnlyAsync(30, 1, Window(session), abandon.Token);
++            AssertDeferred(session, provider, old);
++            var updated = (await session.GetAssetAsync(30)) with { SourceIdentity = "fixture-current-identity" };
++            _ = await session.GetThumbnailAsync(updated,
++                ViewerThumbnailPriority.Foreground).AsTask().WaitAsync(TimeSpan.FromSeconds(3));
++            Require(provider.Count(31) == 1 &&
++                provider.Priority(31) == ViewerThumbnailPriority.Foreground,
++                "Changed source identity inherited the deferred older source.");
++            abandon.Cancel();
++            await old.WaitAsync(TimeSpan.FromSeconds(3));
++            Require(provider.Count(31) == 1, "Abandoned prior identity was admitted.");
++        });
++
++        // Shutdown must itself cancel and drain the held providers and
++        // deferred source. Do not release the controlled gates before the
++        // successful DisposeAsync; ReleaseAll is only failure cleanup.
++        {
++            var provider = new SourceOnlyGateProvider(path);
++            provider.Block(1);
++            provider.Block(2);
++            var session = new ViewerSession(new DirectFixtureAssetProvider(96), provider,
++                new ViewerOptions { BackgroundSourceRequestLimit = 1, PrefetchRows = 0 });
++            try
++            {
++                var one = session.GetThumbnailAsync(await session.GetAssetAsync(0),
++                    ViewerThumbnailPriority.Foreground).AsTask();
++                var two = session.GetThumbnailAsync(await session.GetAssetAsync(1),
++                    ViewerThumbnailPriority.Foreground).AsTask();
++                var pending = session.PrefetchSourceOnlyAsync(30, 1, Window(session));
++                AssertDeferred(session, provider, pending);
++                await session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
++                foreach (var task in new[] { one, two })
++                {
++                    try
++                    {
++                        _ = await task.WaitAsync(TimeSpan.FromSeconds(3));
++                        throw new InvalidOperationException("Shutdown returned a held foreground thumbnail.");
++                    }
++                    catch (OperationCanceledException) { }
++                }
++                await pending.WaitAsync(TimeSpan.FromSeconds(3));
++                Require(provider.Active == 0 && provider.Count(31) == 0
++                    && session.SnapshotInFlightRequests().Count == 0,
++                    "Shutdown admitted deferred source or retained controlled work.");
++            }
++            finally
++            {
++                provider.ReleaseAll();
++                await session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
++            }
++        }
++
++        await using (var a = new ViewerSession(new DirectFixtureAssetProvider(96),
++            new SourceOnlyGateProvider(path)))
++        await using (var b = new ViewerSession(new DirectFixtureAssetProvider(96),
++            new SourceOnlyGateProvider(path)))
++        {
++            try
++            {
++                _ = b.PrefetchSourceOnlyAsync(30, 1, Window(a));
++                throw new InvalidOperationException("Foreign catalog session accepted.");
++            }
++            catch (ArgumentException) { }
++        }
++
++        async Task WithBacklog(Func<ViewerSession, SourceOnlyGateProvider, Task> test,
++            bool expectedFailure = false)
++        {
++            var provider = new SourceOnlyGateProvider(path);
++            provider.Block(1);
++            provider.Block(2);
++            await using var session = new ViewerSession(
++                new DirectFixtureAssetProvider(96), provider,
++                new ViewerOptions { BackgroundSourceRequestLimit = 1, PrefetchRows = 0 });
++            var one = session.GetThumbnailAsync(await session.GetAssetAsync(0),
++                ViewerThumbnailPriority.Foreground).AsTask();
++            var two = session.GetThumbnailAsync(await session.GetAssetAsync(1),
++                ViewerThumbnailPriority.Foreground).AsTask();
++            try
++            {
++                Require(provider.Count(1) == 1 && provider.Count(2) == 1
++                    && session.HasSourceOnlyAdmissionPressure,
++                    "Foreground pressure control did not hold two source requests.");
++                await test(session, provider);
++            }
++            finally
++            {
++                // Release all deliberate barriers even on assertion failure.
++                provider.ReleaseAll();
++                try
++                {
++                    await Task.WhenAll(one, two).WaitAsync(TimeSpan.FromSeconds(3));
++                }
++                catch (IOException) when (expectedFailure && one.IsFaulted && two.IsCompletedSuccessfully)
++                {
++                }
++            }
++            Require(session.Diagnostics.ThumbnailRequestsFailed == (expectedFailure ? 1 : 0),
++                "Unexpected source-only provider failure count.");
++            Require(provider.Active == 0 && session.SnapshotInFlightRequests().Count == 0,
++                "Source-only scenario did not drain.");
++        }
++
++        static ViewerSourceOnlyAdmissionWindow Window(ViewerSession session) =>
++            new(session, Stopwatch.GetTimestamp() + 2 * Stopwatch.Frequency);
++
++        static void AssertDeferred(ViewerSession session, SourceOnlyGateProvider provider,
++            Task pending) => Require(!pending.IsCompleted && provider.Count(31) == 0
++                && session.SourceOnlyAdmissionForDiagnostics.DeferredRequests == 1,
++                "Source-only control did not defer one exact request.");
++    }
++
++    private sealed class SourceOnlyGateProvider(string path) : IViewerThumbnailProvider
++    {
++        private readonly System.Collections.Concurrent.ConcurrentDictionary<long, TaskCompletionSource>
++            _blocks = new();
++        private readonly System.Collections.Concurrent.ConcurrentDictionary<long, TaskCompletionSource>
++            _started = new();
++        private readonly System.Collections.Concurrent.ConcurrentDictionary<(long, long), int>
++            _counts = new();
++        private readonly System.Collections.Concurrent.ConcurrentDictionary<long, ViewerThumbnailPriority>
++            _priorities = new();
++        private int _active;
++        private static TaskCompletionSource Signal() =>
++            new(TaskCreationOptions.RunContinuationsAsynchronously);
++        public int Active => Volatile.Read(ref _active);
++        public int Count(long id, long revision = 1) =>
++            _counts.TryGetValue((id, revision), out var count) ? count : 0;
++        public ViewerThumbnailPriority Priority(long id) => _priorities[id];
++        public void Block(long id) => _blocks[id] = Signal();
++        public Task Started(long id) => _started.GetOrAdd(id, _ => Signal()).Task;
++        public void Release(long id) => _blocks[id].TrySetResult();
++        public void Fail(long id) => _blocks[id].TrySetException(new IOException("Source-only control."));
++        public void ReleaseAll()
++        {
++            foreach (var block in _blocks.Values) block.TrySetResult();
++        }
++        public async ValueTask<ViewerThumbnail> RequestAsync(ViewerAsset asset,
++            ViewerThumbnailPriority priority, CancellationToken cancellationToken = default)
++        {
++            cancellationToken.ThrowIfCancellationRequested();
++            Interlocked.Increment(ref _active);
++            try
++            {
++                _counts.AddOrUpdate((asset.Id, asset.SourceRevision), 1, (_, n) => n + 1);
++                _priorities[asset.Id] = priority;
++                _started.GetOrAdd(asset.Id, _ => Signal()).TrySetResult();
++                if (_blocks.TryGetValue(asset.Id, out var block))
++                    await block.Task.WaitAsync(cancellationToken);
++                return new ViewerThumbnail($"source-only-{asset.Id}-{asset.SourceRevision}", path, 1, 1);
++            }
++            finally { Interlocked.Decrement(ref _active); }
++        }
++    }
++
+     private static async Task VerifyInteractivePromotionAsync(
+         string thumbnailPath)
+     {

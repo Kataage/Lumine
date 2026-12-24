@@ -1,0 +1,43 @@
+diff --git a/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs b/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs
+--- a/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs
++++ b/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs
+@@ -257,6 +257,7 @@
+                 drained, geometry_verified = geometryVerified, settled, provider,
+                 ready = viewer.ViewportReadiness, lookahead = viewer.LookaheadDiagnostics,
+                 ready_cache = viewer.WarmPresentationDiagnostics, sources = session.SourceRequestsByPriority,
++                source_only_admission = ReadSourceOnlyAdmissionEvidence(viewer, session),
+                 cache = new
+                 {
+                     end.DecodedBitmapBytes, end.DecodedBitmapEntries, end.PeakConcurrentBitmapDecodes,
+@@ -330,6 +331,31 @@
+         }
+     }
+ 
++    private static object? ReadSourceOnlyAdmissionEvidence(
++        ThumbnailViewerControl viewer, ViewerSession session)
++    {
++        const System.Reflection.BindingFlags flags =
++            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
++        var plan = typeof(ThumbnailViewerControl).GetProperty(
++            "SourceOnlyPlansForDiagnostics", flags);
++        var admission = typeof(ViewerSession).GetProperty(
++            "SourceOnlyAdmissionForDiagnostics", flags);
++        if (plan is null && admission is null)
++            return null; // unchanged frozen source arm
++        if (plan is null || admission is null)
++            throw new InvalidOperationException("Incomplete source-only admission overlay.");
++        var d = session.Diagnostics;
++        return new
++        {
++            Plans = plan.GetValue(viewer),
++            Admission = admission.GetValue(session),
++            Sources = session.SourceRequestsByPriority,
++            d.InFlightThumbnailRequests,
++            d.AttachedTiles,
++            d.ReadyTiles
++        };
++    }
++
+     private static Color Token(int n) => Color.FromRgb((byte)(1 + 3 * n), (byte)(255 - 3 * n), 67);
+     private static Color ToColor((byte R, byte G, byte B) rgb) => Color.FromRgb(rgb.R, rgb.G, rgb.B);
+     private static Color Pixel(ILockedFramebuffer fb, int x, int y)
