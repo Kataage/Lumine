@@ -1,0 +1,129 @@
+diff --git a/tests/Lumine.Viewer.Smoke/Program.cs b/tests/Lumine.Viewer.Smoke/Program.cs
+--- a/tests/Lumine.Viewer.Smoke/Program.cs
++++ b/tests/Lumine.Viewer.Smoke/Program.cs
+@@ -31,6 +31,18 @@
+ 
+         try
+         {
++            if (Environment.GetEnvironmentVariable("LUMINE_EXACT_DRAW_CONTROLS") == "1")
++            {
++                await using var drawHeadless = HeadlessUnitTestSession.StartNew(typeof(TestApplication));
++                await drawHeadless.Dispatch(
++                    () =>
++                    {
++                        VerifyExactAttemptDrawPassThrough(thumbnailPath);
++                        return Task.FromResult(0);
++                    }, CancellationToken.None);
++                return;
++            }
++
+             VerifyViewportRequestPlanner();
+             VerifyViewportRequestCoordinator();
+             VerifyResourcePolicyMapping();
+@@ -93,6 +105,106 @@
+         }
+     }
+ 
++    private static void VerifyExactAttemptDrawPassThrough(string thumbnailPath)
++    {
++        using var bitmap = new Bitmap(thumbnailPath);
++        var asset = new ViewerAsset(25, 7, "fixture.png", "fixture.png", 1, 1);
++        var attempts = new ViewerExactTileAttemptTrace(afterLeaseAcquired: null);
++        var trace = new ViewerExactTileAttemptDrawTrace();
++        var key = attempts.Begin(24, asset, attempts.Origin, isBackground: false)!.Value;
++        var wrapper = new ViewerExactTileAttemptDrawImage(bitmap, key, attempts, trace);
++        var image = new Image
++        {
++            Width = 48, Height = 32, Stretch = Avalonia.Media.Stretch.UniformToFill
++        };
++        WindowlessMeasure(image, wrapper);
++        Require(trace.Snapshot().Events.Length == 0,
++            "Assigning, measuring, and arranging a detached Image must not synthesize Draw.");
++        Require(wrapper.IsWrapping(bitmap) && wrapper.Size == bitmap.Size,
++            "Wrapper did not preserve the exact bitmap and its intrinsic size.");
++        image.Source = null;
++
++        var window = new Window
++        {
++            Width = 120, Height = 100,
++            Content = new Border { Background = Avalonia.Media.Brushes.Magenta, Child = image }
++        };
++        window.Show();
++        try
++        {
++            var emptyRaster = Capture(window);
++            image.Source = bitmap;
++            var rawRaster = Capture(window);
++            var rawBounds = image.Bounds;
++            Require(!rawRaster.SequenceEqual(emptyRaster),
++                "Mounted control never painted the plain Bitmap, so parity would be vacuous.");
++
++            image.Source = wrapper;
++            wrapper.SealAssignment();
++            var wrappedRaster = Capture(window);
++            var wrappedBounds = image.Bounds;
++            // Force a later capture too: repeat Draw calls still forward
++            // but cannot replace the first successful handoff witness.
++            _ = Capture(window);
++            var successful = trace.Snapshot();
++            var draw = successful.Events.Single();
++            Require(rawRaster.SequenceEqual(wrappedRaster) && rawBounds == wrappedBounds,
++                "Wrapper changed mounted image pixels or layout bounds.");
++            Require(successful.Dropped == 0 && successful.PendingWrites == 0
++                && draw.Ticks > 0 && draw.AssetId == 25 && draw.SourceRevision == 7
++                && draw.AttemptId == key.AttemptId && draw.Index == 24
++                && draw.AssignmentSealedAtDraw && !draw.WasSuperseded
++                && draw.SourceRect.Width > 0 && draw.SourceRect.Height > 0
++                && draw.DestinationRect.Width > 0 && draw.DestinationRect.Height > 0,
++                "Expected one exact, current, successful Draw handoff and nonempty crop/bounds.");
++
++            // Retain a borrowed old source in this isolated control and
++            // explicitly draw it after advancing layout. The old attempt
++            // must stay attributable, not suppress/change its pixels or
++            // masquerade as a current assignment.
++            var oldKey = attempts.Begin(24, asset, attempts.Origin, isBackground: false)!.Value;
++            var retired = new ViewerExactTileAttemptDrawImage(bitmap, oldKey, attempts, trace);
++            retired.Retire();
++            attempts.AdvanceLayout();
++            image.Source = retired;
++            var retiredRaster = Capture(window);
++            var final = trace.Snapshot();
++            var stale = final.Events.Single(item => item.AttemptId == oldKey.AttemptId);
++            Require(retiredRaster.SequenceEqual(rawRaster) && final.Events.Length == 2
++                && final.Dropped == 0 && final.PendingWrites == 0
++                && stale.WasSuperseded && !stale.AssignmentSealedAtDraw
++                && stale.CurrentLayoutEpoch > stale.LayoutEpoch && stale.AssetId == 25
++                && stale.SourceRevision == 7 && stale.SourceRect == draw.SourceRect
++                && stale.DestinationRect == draw.DestinationRect,
++                "Retired Draw was misattributed, suppressed, or changed the forwarded bitmap.");
++            Console.WriteLine($"attempt-draw controls: no-call=0; pass-through=1; stale=1; "
++                + $"raster_equal=True; bounds={rawBounds}; current={draw.AttemptId}; "
++                + $"stale={stale.AttemptId}; dropped={final.Dropped}");
++        }
++        finally
++        {
++            window.Close();
++            Dispatcher.UIThread.RunJobs();
++        }
++
++        static void WindowlessMeasure(Image image, Avalonia.Media.IImage source)
++        {
++            image.Source = source;
++            image.Measure(new Size(48, 32));
++            image.Arrange(new Rect(0, 0, 48, 32));
++        }
++
++        static byte[] Capture(Window window)
++        {
++            Dispatcher.UIThread.RunJobs();
++            using var frame = window.CaptureRenderedFrame()
++                ?? throw new InvalidOperationException("Mounted draw control returned no raster.");
++            using var bytes = new MemoryStream();
++            frame.Save(bytes);
++            return bytes.ToArray();
++        }
++    }
++
+     private static void Require(bool condition, string message)
+     {
+         if (!condition)

@@ -1,0 +1,208 @@
+diff --git a/src/Lumine.Viewer/ThumbnailViewerControl.cs b/src/Lumine.Viewer/ThumbnailViewerControl.cs
+--- a/src/Lumine.Viewer/ThumbnailViewerControl.cs
++++ b/src/Lumine.Viewer/ThumbnailViewerControl.cs
+@@ -98,6 +98,7 @@
+     private CancellationTokenSource? _lookaheadCancellation;
+     private Task? _lookaheadTask;
+     private ViewerExactTileAttemptTrace? _exactTileAttemptTrace;
++    private ViewerExactTileAttemptDrawTrace? _exactTileAttemptDrawTrace;
+     // Monotonic admission timestamp distinguishes a seek's pending quiet
+     // period from already-running I/O when genuine wheel input arrives.
+     private long _lookaheadScheduledAt;
+@@ -614,6 +615,17 @@
+         _exactTileAttemptTrace ??= new ViewerExactTileAttemptTrace(afterLeaseAcquired);
+     }
+ 
++    public void EnableExactTileAttemptDrawTraceForDiagnostics()
++    {
++        Dispatcher.UIThread.VerifyAccess();
++        EnableExactTileAttemptTraceForDiagnostics();
++        _exactTileAttemptDrawTrace ??= new ViewerExactTileAttemptDrawTrace();
++    }
++
++    public ViewerExactTileAttemptDrawSnapshot SnapshotExactTileAttemptDrawTraceForDiagnostics() =>
++        _exactTileAttemptDrawTrace?.Snapshot() ?? new ViewerExactTileAttemptDrawSnapshot(
++            [], 0, 0, Stopwatch.Frequency, ViewerExactTileAttemptTrace.Baseline);
++
+     public ViewerExactTileAttemptSnapshot SnapshotExactTileAttemptTraceForDiagnostics() =>
+         _exactTileAttemptTrace?.Snapshot() ?? new ViewerExactTileAttemptSnapshot(
+             [], 0, 0, Stopwatch.Frequency, ViewerExactTileAttemptTrace.Baseline);
+@@ -3251,6 +3263,7 @@
+         private CancellationTokenSource? _loadCancellation;
+         private DecodedBitmapLease? _bitmapLease;
+         private ViewerExactTileAttemptKey? _exactAssignedAttempt;
++        private ViewerExactTileAttemptDrawImage? _exactDrawImage;
+         private ViewerExactTileAttemptHolder? _exactPendingAttempt;
+         private ViewerAsset? _asset;
+         private string? _failureReason;
+@@ -3483,7 +3496,11 @@
+                 selected?.Origin.LayoutEpoch ?? current.LayoutEpoch,
+                 selected?.Origin.SessionEpoch ?? current.SessionEpoch,
+                 IsArrangeValid && _image.IsArrangeValid, _image.IsEffectivelyVisible,
+-                _image.Source is not null, bounds, clip);
++                _image.Source is not null, bounds, clip)
++            {
++                HasDiagnosticDrawWrapper = _exactDrawImage is not null
++                    && ReferenceEquals(_image.Source, _exactDrawImage)
++            };
+         }
+ 
+         public bool IsReady => _isReady;
+@@ -4145,14 +4162,34 @@
+         {
+             var previous = _bitmapLease;
+             _bitmapLease = next;
+-            _image.Source = next?.Bitmap;
++            ViewerExactTileAttemptDrawImage? drawImage = null;
++            if (next is not null && attempt is { } drawKey
++                && _owner._exactTileAttemptDrawTrace is { } drawTrace
++                && _image.Source is null)
++            {
++                // The existing load path clears Source before assigning
++                // each attempt. Do not wrap a non-null-to-non-null swap:
++                // making equal raw Sources distinct could force remeasure.
++                drawImage = new ViewerExactTileAttemptDrawImage(
++                    next.Bitmap, drawKey, trace!, drawTrace);
++            }
+ 
++            _exactDrawImage?.Retire();
++            _exactDrawImage = drawImage;
++            _image.Source = drawImage is not null ? drawImage : next?.Bitmap;
++
+             _exactAssignedAttempt = null;
+             if (attempt is { } key && next is not null)
+             {
+-                var matched = ReferenceEquals(_image.Source, next.Bitmap);
++                var matched = drawImage is null
++                    ? ReferenceEquals(_image.Source, next.Bitmap)
++                    : ReferenceEquals(_image.Source, drawImage) && drawImage.IsWrapping(next.Bitmap);
+                 _exactAssignedAttempt = matched ? key : null;
+                 trace!.Record(key, ViewerExactTileAttemptKind.ImageSourceAssigned, matched);
++                if (matched)
++                {
++                    drawImage?.SealAssignment();
++                }
+             }
+ 
+             if (previous is not null)
+diff --git a/src/Lumine.Viewer/ViewerExactTileAttemptTrace.cs b/src/Lumine.Viewer/ViewerExactTileAttemptTrace.cs
+--- a/src/Lumine.Viewer/ViewerExactTileAttemptTrace.cs
++++ b/src/Lumine.Viewer/ViewerExactTileAttemptTrace.cs
+@@ -30,7 +30,10 @@
+ public readonly record struct ViewerExactTileGeometry(
+     long Ticks, long Index, long? AssetId, long? SourceRevision, long? AttemptId,
+     long? AssignedAttemptId, long LayoutEpoch, long SessionEpoch, bool IsArrangeValid, bool IsVisible,
+-    bool HasImageSource, Rect? ImageBounds, Rect? ViewportClip);
++    bool HasImageSource, Rect? ImageBounds, Rect? ViewportClip)
++{
++    public bool HasDiagnosticDrawWrapper { get; init; }
++}
+ 
+ internal readonly record struct ViewerExactTileTraceOrigin(
+     long LayoutEpoch, long SessionEpoch, long LookaheadEpoch);
+diff --git a/src/Lumine.Viewer/ViewerExactTileAttemptDrawTrace.cs b/src/Lumine.Viewer/ViewerExactTileAttemptDrawTrace.cs
+new file mode 100644
+--- /dev/null
++++ b/src/Lumine.Viewer/ViewerExactTileAttemptDrawTrace.cs
+@@ -0,0 +1,101 @@
++using System.Diagnostics;
++using Avalonia;
++using Avalonia.Media;
++using Avalonia.Media.Imaging;
++
++namespace Lumine.Viewer;
++
++// Handoff through the concrete bitmap's IImage.Draw, not composition,
++// rasterization, frame presentation, or an assertion about monitor pixels.
++public readonly record struct ViewerExactTileAttemptDrawEvent(
++    long Ticks, long Index, long AssetId, long SourceRevision, long AttemptId,
++    long LayoutEpoch, long SessionEpoch, long CurrentLayoutEpoch, long CurrentSessionEpoch,
++    bool AssignmentSealedAtDraw, bool WasSuperseded, Rect SourceRect, Rect DestinationRect);
++
++public readonly record struct ViewerExactTileAttemptDrawSnapshot(
++    ViewerExactTileAttemptDrawEvent[] Events, long Dropped, int PendingWrites,
++    long StopwatchFrequency, string BaselineRevision);
++
++internal sealed class ViewerExactTileAttemptDrawTrace
++{
++    private sealed record Slot(ViewerExactTileAttemptDrawEvent Value);
++
++    private readonly Slot?[] _events = new Slot[2048];
++    private long _claimed;
++
++    internal void Record(ViewerExactTileAttemptDrawEvent item)
++    {
++        var index = Interlocked.Increment(ref _claimed) - 1;
++        if ((ulong)index < (ulong)_events.Length)
++        {
++            Volatile.Write(ref _events[index], new Slot(item));
++        }
++    }
++
++    internal ViewerExactTileAttemptDrawSnapshot Snapshot()
++    {
++        var claimed = Volatile.Read(ref _claimed);
++        var count = (int)Math.Min(claimed, _events.Length);
++        var result = new List<ViewerExactTileAttemptDrawEvent>(count);
++        for (var index = 0; index < count; index++)
++        {
++            if (Volatile.Read(ref _events[index]) is { } slot)
++            {
++                result.Add(slot.Value);
++            }
++        }
++
++        return new ViewerExactTileAttemptDrawSnapshot(result.ToArray(),
++            Math.Max(0, claimed - _events.Length), count - result.Count,
++            Stopwatch.Frequency, ViewerExactTileAttemptTrace.Baseline);
++    }
++}
++
++// Borrowed view of the exact leased Bitmap. Image only queries IImage.Size
++// and calls IImage.Draw for this source. No extra lease, copy, disposal,
++// bitmap substitution, render option, dispatcher hop or render suppression.
++internal sealed class ViewerExactTileAttemptDrawImage(
++    Bitmap bitmap, ViewerExactTileAttemptKey key,
++    ViewerExactTileAttemptTrace attempts, ViewerExactTileAttemptDrawTrace trace) : IImage
++{
++    private int _assignmentSealed;
++    private int _retired;
++    private int _recorded;
++
++    public Size Size => bitmap.Size;
++
++    internal bool IsWrapping(Bitmap candidate) => ReferenceEquals(bitmap, candidate);
++
++    internal void SealAssignment() => Volatile.Write(ref _assignmentSealed, 1);
++
++    internal void Retire() => Volatile.Write(ref _retired, 1);
++
++    public void Draw(DrawingContext context, Rect sourceRect, Rect destRect)
++    {
++        if (Volatile.Read(ref _recorded) != 0)
++        {
++            ((IImage)bitmap).Draw(context, sourceRect, destRect);
++            return;
++        }
++
++        var ticks = Stopwatch.GetTimestamp();
++        var current = attempts.Origin;
++        var sealedAtDraw = Volatile.Read(ref _assignmentSealed) != 0;
++        var wasSuperseded = Volatile.Read(ref _retired) != 0
++            || current.LayoutEpoch != key.Origin.LayoutEpoch
++            || current.SessionEpoch != key.Origin.SessionEpoch;
++
++        // Forward the same instance, context and rectangles. Publish only
++        // after forwarding returns; an exception cannot masquerade as a
++        // successful handoff. Later draws still forward unchanged.
++        ((IImage)bitmap).Draw(context, sourceRect, destRect);
++        if (Interlocked.Exchange(ref _recorded, 1) == 0)
++        {
++            trace.Record(new ViewerExactTileAttemptDrawEvent(
++                ticks, key.Index, key.AssetId, key.SourceRevision, key.AttemptId,
++                key.Origin.LayoutEpoch, key.Origin.SessionEpoch,
++                current.LayoutEpoch, current.SessionEpoch,
++                sealedAtDraw, wasSuperseded, sourceRect, destRect));
++        }
++    }
++}

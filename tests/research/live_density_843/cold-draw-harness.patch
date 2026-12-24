@@ -1,0 +1,152 @@
+diff --git a/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs b/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs
+--- a/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs
++++ b/tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs
+@@ -33,7 +33,7 @@
+         1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1];
+ 
+     internal static async Task RunAsync(string root, string output, string? mode,
+-        string? start, bool trace, bool coldStage)
++        string? start, bool trace, bool coldStage, bool drawTrace)
+     {
+         if (mode is not ("fixed" or "switch"))
+             throw new ArgumentException("Specify --burst-density-mode fixed or switch.");
+@@ -43,23 +43,26 @@
+         if (coldStage && (mode != "fixed" || start != "immediate" || trace))
+             throw new ArgumentException("--burst-density-cold-stage requires fixed immediate route, without the older trace.");
+ 
++        if (drawTrace && !coldStage)
++            throw new ArgumentException("--burst-density-draw-trace requires --burst-density-cold-stage 1.");
++
+         await using var heavy = await HeavyProvider.CreateAsync(root);
+         await using var headless = HeadlessUnitTestSession.StartNew(typeof(BenchmarkApplication));
+         var result = await headless.Dispatch(
+-            () => MeasureAsync(heavy, mode, start, trace, coldStage), CancellationToken.None);
++            () => MeasureAsync(heavy, mode, start, trace, coldStage, drawTrace), CancellationToken.None);
+         await using var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+         await JsonSerializer.SerializeAsync(file, result);
+     }
+ 
+     private static async Task<object> MeasureAsync(HeavyProvider heavy, string mode,
+-        string? start, bool trace, bool coldStage)
++        string? start, bool trace, bool coldStage, bool drawTrace)
+     {
+         var options = ViewerOptions.FromResourcePolicy(CoreResourcePolicy.Default);
+         await using var session = new ViewerSession(heavy, heavy, options);
+         var viewer = new ThumbnailViewerControl(session, ViewerLayoutMode.Grid, mode == "switch" ? 0 : 1);
+         var exact = start is null ? null : new FrozenBurstResidency(viewer, session);
+         var tileTrace = trace ? new OptionalBurstTileTrace(viewer) : null;
+-        var cold = coldStage ? new ColdTileStageProbe(viewer) : null;
++        var cold = coldStage ? new ColdTileStageProbe(viewer, drawTrace) : null;
+         var marker = new Border
+         {
+             Width = 12, Height = 12, Background = new SolidColorBrush(Token(0)), IsHitTestVisible = false,
+@@ -250,6 +253,7 @@
+             {
+                 version = 1, mode, start_condition = start, pre_burst = preBurst,
+                 exact_cold_attempts = cold?.Events(),
++                exact_cold_draws = cold?.DrawEvents(),
+                 OriginTicks = origin, TickFrequency = Stopwatch.Frequency, exact_tile_trace = tileTrace?.Snapshot(), cad_ms = CadenceMs, later_at_ms = LaterMs, min_visible_px = VisiblePx,
+                 width = Width, height = Height, initial_columns = initialColumns, columns = viewer.Columns,
+                 initial, rebind_ms = rebindEnded - rebindStarted, top_ids = topIds, rebind, steps,
+diff --git a/tools/Lumine.Viewer.Benchmarks/ColdTileStageProbe.cs b/tools/Lumine.Viewer.Benchmarks/ColdTileStageProbe.cs
+--- a/tools/Lumine.Viewer.Benchmarks/ColdTileStageProbe.cs
++++ b/tools/Lumine.Viewer.Benchmarks/ColdTileStageProbe.cs
+@@ -13,11 +13,13 @@
+ {
+     private static readonly JsonSerializerOptions TraceOptions = new()
+     {
+-        Converters = { new JsonStringEnumConverter() }
++        Converters = { new JsonStringEnumConverter(), new RectWriteConverter() }
+     };
+     private readonly ThumbnailViewerControl _viewer;
+     private readonly MethodInfo _geometry;
+     private readonly MethodInfo _events;
++    private readonly MethodInfo? _drawEvents;
++    private readonly PropertyInfo? _drawWrapper;
+     private readonly PropertyInfo _ticks;
+     private readonly PropertyInfo _index;
+     private readonly PropertyInfo _id;
+@@ -32,7 +34,7 @@
+     private readonly PropertyInfo _bounds;
+     private readonly PropertyInfo _clip;
+ 
+-    internal ColdTileStageProbe(ThumbnailViewerControl viewer)
++    internal ColdTileStageProbe(ThumbnailViewerControl viewer, bool observeDraw)
+     {
+         _viewer = viewer;
+         var t = typeof(ThumbnailViewerControl);
+@@ -59,6 +61,15 @@
+         _bounds = Property("ImageBounds");
+         _clip = Property("ViewportClip");
+         activate.Invoke(viewer, activate.GetParameters().Length == 0 ? null : [null]);
++        if (observeDraw)
++        {
++            var enableDraw = t.GetMethod("EnableExactTileAttemptDrawTraceForDiagnostics", flags,
++                binder: null, types: Type.EmptyTypes, modifiers: null) ?? throw MissingDrawApi();
++            _drawEvents = t.GetMethod("SnapshotExactTileAttemptDrawTraceForDiagnostics", flags,
++                binder: null, types: Type.EmptyTypes, modifiers: null) ?? throw MissingDrawApi();
++            _drawWrapper = type.GetProperty("HasDiagnosticDrawWrapper") ?? throw MissingDrawApi();
++            enableDraw.Invoke(viewer, null);
++        }
+     }
+ 
+     internal GeometrySample Sample(Window window)
+@@ -78,6 +89,7 @@
+                 ReadMaybeLong(_attempt, item!), ReadMaybeLong(_assignedAttempt, item!), ReadLong(_layout, item!),
+                 ReadLong(_session, item!), ReadBool(_arranged, item!),
+                 ReadBool(_visible, item!), ReadBool(_source, item!),
++                _drawWrapper is null ? null : ReadBool(_drawWrapper, item!),
+                 ReadRect(_bounds, item!), ReadRect(_clip, item!)));
+         }
+         return new GeometrySample(began, Stopwatch.GetTimestamp(), result.ToArray());
+@@ -96,6 +108,28 @@
+     internal JsonElement Events() => JsonSerializer.SerializeToElement(
+         _events.Invoke(_viewer, null) ?? throw MissingApi(), TraceOptions);
+ 
++    internal JsonElement? DrawEvents() => _drawEvents is null ? null : JsonSerializer.SerializeToElement(
++        _drawEvents.Invoke(_viewer, null) ?? throw MissingDrawApi(), TraceOptions);
++
++    private static InvalidOperationException MissingDrawApi() =>
++        new("Cold Draw evidence requires the opt-in exact IImage.Draw witness overlay.");
++
++    private sealed class RectWriteConverter : JsonConverter<Avalonia.Rect>
++    {
++        public override Avalonia.Rect Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
++            throw new NotSupportedException("Cold Draw evidence only writes rectangle coordinates.");
++
++        public override void Write(Utf8JsonWriter writer, Avalonia.Rect value, JsonSerializerOptions options)
++        {
++            writer.WriteStartObject();
++            writer.WriteNumber("X", value.X);
++            writer.WriteNumber("Y", value.Y);
++            writer.WriteNumber("Width", value.Width);
++            writer.WriteNumber("Height", value.Height);
++            writer.WriteEndObject();
++        }
++    }
++
+     private static InvalidOperationException MissingApi() =>
+         new("Cold-stage evidence requires the standalone exact tile attempt/geometry overlay.");
+ 
+@@ -103,6 +137,7 @@
+     internal sealed record TileGeometry(long Ticks, long Index, long? AssetId, long? SourceRevision,
+         long? AttemptId, long? AssignedAttemptId, long LayoutEpoch, long SessionEpoch,
+         bool IsArrangeValid, bool IsVisible,
+-        bool HasImageSource, GeometryRect? ImageBounds, GeometryRect? ViewportClip);
++        bool HasImageSource, bool? HasDiagnosticDrawWrapper,
++        GeometryRect? ImageBounds, GeometryRect? ViewportClip);
+     internal sealed record GeometrySample(long BeginTicks, long EndTicks, TileGeometry[] Tiles);
+ }
+diff --git a/tools/Lumine.Viewer.Benchmarks/Program.cs b/tools/Lumine.Viewer.Benchmarks/Program.cs
+--- a/tools/Lumine.Viewer.Benchmarks/Program.cs
++++ b/tools/Lumine.Viewer.Benchmarks/Program.cs
+@@ -31,7 +31,8 @@
+                 ReadOption(args, "--burst-density-mode"),
+                 ReadOption(args, "--burst-density-start"),
+                 trace == "1" || (trace is null && Environment.GetEnvironmentVariable("LUMINE_EXACT_TILE_TRACE") == "1"),
+-                ReadOption(args, "--burst-density-cold-stage") == "1");
++                ReadOption(args, "--burst-density-cold-stage") == "1",
++                ReadOption(args, "--burst-density-draw-trace") == "1");
+             return;
+         }
+ 
