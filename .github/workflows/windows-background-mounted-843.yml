@@ -1,7 +1,7 @@
 name: Lumine 843 mounted background-color review
 on:
   push:
-    branches: [diagnostic/843-background-mounted-dec25]
+    branches: [diagnostic/843-background-mounted-manifest-dec25]
 permissions:
   contents: read
 env:
@@ -29,7 +29,7 @@ jobs:
         run: |
           ./tests/research/background-integration/apply_integration.ps1
           $patch = 'tests/research/background-mounted/mounted.patch'
-          if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash.ToLowerInvariant() -ne '4a4c2e92ec8cc5118b97997852cb5dad0d623cfc3cb1827c2a005d153cea03e3') { throw 'Mounted patch pin mismatch' }
+          if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash.ToLowerInvariant() -ne '311c2b7c1dbf309e3421bf2f0c3728eef806a0fab2ab51ee973deb6945adae14') { throw 'Mounted patch pin mismatch' }
           git apply --check $patch
           if ($LASTEXITCODE -ne 0) { throw 'Mounted patch check failed' }
           git apply $patch
@@ -38,7 +38,7 @@ jobs:
           if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() -ne '359b6b8f5ff0ae78e41210dc9b9516cea6ff20e13b1c17ff29b0e425cb603d13') { throw 'Mounted test source pin mismatch' }
           Copy-Item -LiteralPath $p -Destination tests/Lumine.App.Smoke/SimilarityBackgroundUiSmoke.cs
           if ((Get-FileHash -LiteralPath src/Lumine.App/SimilaritySearchDialog.cs -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2f92e4881018ee91a2abd9f3367a7e4f7323c75c36e54a562a14dedc12328365') { throw 'Mounted dialog pin mismatch' }
-          if ((Get-FileHash -LiteralPath tests/Lumine.App.Smoke/Program.cs -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'ccd68abde2a460060191b604dc70716130d0c1509eaa6cf8bf0198a85ae8c44d') { throw 'Mounted App smoke pin mismatch' }
+          if ((Get-FileHash -LiteralPath tests/Lumine.App.Smoke/Program.cs -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'ac5e76d0547e1e87eba734a30de12e355d404123ceb061a7961e47baa7b59329') { throw 'Mounted App smoke pin mismatch' }
       - name: Run entire Windows App smoke with actual mounted background dialog
         shell: pwsh
         run: |
