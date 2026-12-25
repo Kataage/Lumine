@@ -1,7 +1,7 @@
 name: Lumine 843 explicit background analysis and review integration
 on:
   push:
-    branches: [diagnostic/843-background-integration-dec25]
+    branches: [diagnostic/843-background-integration-typefix-dec25]
 permissions:
   contents: read
 env:

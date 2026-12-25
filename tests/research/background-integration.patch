@@ -150,8 +150,8 @@
                          throw new IOException("Discovered source identity changed before publication.");
                  }
 +                SimilarityBackgroundSignature? background=includeBackgroundFingerprint
-+                    ?new(result.BlackBackgroundFingerprint.HasValue?SimilarityBackgroundStatus.Transparent:
-+                        SimilarityBackgroundStatus.Opaque,result.BlackBackgroundFingerprint):null;
++                    ?new(result.BlackBackgroundFingerprint.HasValue?Lumine.Library.SimilarityBackgroundStatus.Transparent:
++                        Lumine.Library.SimilarityBackgroundStatus.Opaque,result.BlackBackgroundFingerprint):null;
                  bool stored=await repository.StoreSimilaritySignatureAsync(stamp,
 -                    SimilaritySignatureStatus.Ready,fingerprint,ct,technical).ConfigureAwait(false);
 +                    SimilaritySignatureStatus.Ready,fingerprint,ct,technical,background).ConfigureAwait(false);
@@ -285,7 +285,7 @@
 +                {
 +                    using var guard=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
 +                    if(!MatchesGuard(guard,path,stamp,token))return SimilarityObservationStatus.SourceUnavailable;
-+                    SimilarityBackgroundSnapshot snapshot;
++                    Lumine.Library.SimilarityBackgroundSnapshot snapshot;
 +                    try{snapshot=await repository.LoadSimilarityBackgroundSnapshotAsync(stamp.LibraryId,token).ConfigureAwait(false);}
 +                    catch(InvalidOperationException){return SimilarityObservationStatus.RefreshRequired;}
 +                    if(!snapshot.ContainsReadyRevision(stamp.AssetId,stamp.Revision)||
