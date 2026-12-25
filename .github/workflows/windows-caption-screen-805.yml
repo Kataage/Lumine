@@ -1,0 +1,52 @@
+name: Lumine 805 identical caption formatting screen
+on:
+  push:
+    branches: [diagnostic/805-caption-screen-dec25]
+permissions:
+  contents: read
+jobs:
+  heavy-compare:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_USE_MSBUILD_SERVER: '0'
+      MSBUILDDISABLENODEREUSE: '1'
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: bddaa4d771ea93882cfbcbd039dd651f3ccc7dfb
+          path: reference
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 0df0faeae85177cf865e2f35b6ccc1d8a1d45e85
+          path: canonical
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: reference/global.json
+      - name: Alternate identical caption formatting guard with same two-worker 20MB fixture
+        timeout-minutes: 22
+        shell: pwsh
+        run: |
+          python -u harness/tests/research/caption_screen_805/run_workers.py --harness harness --canonical canonical --reference reference --scratch "$env:RUNNER_TEMP/lumine-caption-screen"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve numeric evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-805-caption-screen-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lumine-caption-screen/evidence/*.json
+          if-no-files-found: warn
+          retention-days: 14

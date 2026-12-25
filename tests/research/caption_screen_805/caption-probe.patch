@@ -1,0 +1,114 @@
+diff --git a/src/Lumine.Viewer/ThumbnailViewerControl.cs b/src/Lumine.Viewer/ThumbnailViewerControl.cs
+index d33b48b..4ef3706 100644
+--- a/src/Lumine.Viewer/ThumbnailViewerControl.cs
++++ b/src/Lumine.Viewer/ThumbnailViewerControl.cs
+@@ -4334,6 +4334,10 @@ public sealed class ThumbnailViewerControl : UserControl
+             ?? throw new ArgumentNullException(nameof(anchor));
+     }
+ 
++    // Isolated benchmark probe: not a product release change.
++    public static object CaptionWorkForProbe => TileCaptionOverlay.ProbeCounters();
++    public static void VerifyCaptionWorkForProbe() => TileCaptionOverlay.ProbeControl();
++
+     private sealed class TileCaptionOverlay : Control
+     {
+         private static readonly IBrush CaptionGradient =
+@@ -4347,6 +4351,57 @@ public sealed class ThumbnailViewerControl : UserControl
+         private FormattedText? _name;
+         private FormattedText? _size;
+         private FormattedText? _organization;
++        private System.Globalization.CultureInfo? _lastCulture;
++        private static readonly bool SkipIdenticalForProbe =
++            Environment.GetEnvironmentVariable("LUMINE_DIAGNOSTIC_CAPTION_SKIP") == "1";
++        private static long _callsForProbe, _eligibleForProbe, _skippedForProbe, _formattedForProbe;
++        private static double _millisecondsForProbe;
++        private static bool _controlVerified;
++
++        public static object ProbeCounters() => new
++        {
++            Calls=_callsForProbe, Eligible=_eligibleForProbe, Skipped=_skippedForProbe,
++            Formatted=_formattedForProbe, Milliseconds=_millisecondsForProbe,
++            Candidate=SkipIdenticalForProbe, ControlVerified=_controlVerified
++        };
++
++        public static void ProbeControl()
++        {
++            var previous=System.Globalization.CultureInfo.CurrentUICulture;
++            try
++            {
++                System.Globalization.CultureInfo.CurrentUICulture=
++                    System.Globalization.CultureInfo.GetCultureInfo("ja-JP");
++                var c=new TileCaptionOverlay(200);
++                c.SetText("alpha","20 MB",1,false);
++                var first=c._name;
++                c.SetText("alpha","20 MB",1,false);
++                if (ReferenceEquals(first,c._name)!=SkipIdenticalForProbe)
++                    throw new InvalidOperationException("Identical caption reuse control failed");
++                var next=c._name;
++                c.SetText("beta","20 MB",1,false);
++                if (ReferenceEquals(next,c._name)||c.NameText!="beta")
++                    throw new InvalidOperationException("Caption name refresh failed");
++                next=c._name;
++                var oldOrg=c.OrganizationText;
++                c.SetText("beta","21 MB",5,true);
++                if (ReferenceEquals(next,c._name)||c.SizeText!="21 MB"||c.OrganizationText==oldOrg)
++                    throw new InvalidOperationException("Caption metadata refresh failed");
++                next=c._name;
++                System.Globalization.CultureInfo.CurrentUICulture=
++                    System.Globalization.CultureInfo.GetCultureInfo("en-US");
++                c.SetText("beta","21 MB",5,true);
++                if (ReferenceEquals(next,c._name))
++                    throw new InvalidOperationException("Caption culture refresh failed");
++                _controlVerified=true;
++            }
++            finally
++            {
++                System.Globalization.CultureInfo.CurrentUICulture=previous;
++                _callsForProbe=_eligibleForProbe=_skippedForProbe=_formattedForProbe=0;
++                _millisecondsForProbe=0;
++            }
++        }
+ 
+         public string NameText { get; private set; } =
+             string.Empty;
+@@ -4368,12 +4423,28 @@ public sealed class ThumbnailViewerControl : UserControl
+             int? rating,
+             bool favorite)
+         {
++            var probeStart=Stopwatch.GetTimestamp();
++            _callsForProbe++;
++            var culture=System.Globalization.CultureInfo.CurrentUICulture;
++            var organization=FormatOrganizationCue(rating,favorite);
++            bool identical=_name is not null && culture.IsReadOnly &&
++                ReferenceEquals(culture,_lastCulture) &&
++                name==NameText && size==SizeText && organization==OrganizationText;
++            if(identical)
++            {
++                _eligibleForProbe++;
++                if(SkipIdenticalForProbe)
++                {
++                    _skippedForProbe++;
++                    _millisecondsForProbe+=Stopwatch.GetElapsedTime(probeStart).TotalMilliseconds;
++                    return;
++                }
++            }
++            _formattedForProbe++;
++            _lastCulture=culture;
+             NameText = name;
+             SizeText = size;
+-            OrganizationText =
+-                FormatOrganizationCue(
+-                    rating,
+-                    favorite);
++            OrganizationText = organization;
+ 
+             _name =
+                 CreateText(
+@@ -4399,6 +4470,7 @@ public sealed class ThumbnailViewerControl : UserControl
+                         ViewerVisualTokens.Foreground,
+                         FontWeight.SemiBold);
+             InvalidateVisual();
++            _millisecondsForProbe+=Stopwatch.GetElapsedTime(probeStart).TotalMilliseconds;
+         }
+ 
+         private FormattedText CreateText(
