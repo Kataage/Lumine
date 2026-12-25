@@ -1,7 +1,7 @@
 name: Lumine 843 separate background supplement screen
 on:
   push:
-    branches: [diagnostic/843-background-supplement-dec25]
+    branches: [diagnostic/843-background-supplement-pin-dec25]
 permissions:
   contents: read
 jobs:
@@ -39,7 +39,14 @@ jobs:
           python tests/research/make_background_alternatives.py --fixture "$work/fixture" --out "$work/alternatives"
           if ($LASTEXITCODE -ne 0) { throw 'Pinned alternative fixture failed' }
           New-Item -ItemType Directory -Path artifacts/background-numeric | Out-Null
-          & artifacts/background-probe/BackgroundScreen.exe "$work/fixture" "$work/alternatives" tests/research/xcvg-background-reference.json artifacts/background-numeric/result.json
+          # Preserve the immutable Git blob bytes. Windows checkout can translate LF to CRLF.
+          git ls-files --eol tests/research/xcvg-background-reference.json
+          Get-FileHash -LiteralPath tests/research/xcvg-background-reference.json -Algorithm SHA256 | Format-List
+          $ref = Join-Path $work "reference.json"
+          python -c "import pathlib, subprocess, sys; pathlib.Path(sys.argv[1]).write_bytes(subprocess.check_output(['git', 'show', 'HEAD:tests/research/xcvg-background-reference.json']))" "$ref"
+          if ($LASTEXITCODE -ne 0) { throw 'Reference blob extraction failed' }
+          if ((Get-FileHash -LiteralPath $ref -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd26d0841beca6bf380517d5a0dd64442365bb80f9860171a78a547ee70055b23') { throw 'Immutable reference blob differs from expected pin' }
+          & artifacts/background-probe/BackgroundScreen.exe "$work/fixture" "$work/alternatives" "$ref" artifacts/background-numeric/result.json
           if ($LASTEXITCODE -ne 0) { throw 'Separate candidate comparison failed' }
       - name: Upload numeric-only result
         if: always()
