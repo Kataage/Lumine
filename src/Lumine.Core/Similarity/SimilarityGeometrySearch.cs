@@ -2,7 +2,12 @@ using System.Numerics;
 
 namespace Lumine.Core.Similarity;
 
-public readonly record struct SimilarityGeometryQueryPolicy(int? P63Radius,int? P255Radius,int Limit);
+public readonly record struct SimilarityGeometryQueryPolicy(int? P63Radius,int? P255Radius,int Limit)
+{
+    // Presentation-only: prioritize candidates whose existing best hypothesis
+    // is transformed. Eligibility, best hypothesis and count stay unchanged.
+    public bool PreferTransformedHypotheses {get;init;}
+}
 public readonly record struct SimilarityGeometryCandidate(long AssetId,long SourceRevision,
     int HypothesisId,int P63Distance,int P255Distance,int NormalizedRank,int MatchedMetrics);
 public sealed record SimilarityGeometrySearchResult(long MatchCount,IReadOnlyList<SimilarityGeometryCandidate> Candidates)
@@ -58,7 +63,13 @@ public static class SimilarityGeometrySearch
             }
             if(best.MatchedMetrics==0)continue;
             count++;
-            var priority=(-best.NormalizedRank,-best.P255Distance,-best.P63Distance,-best.HypothesisId,-best.AssetId);
+            // Every normalized rank is in [0, Scale]. A single disjoint
+            // rank interval gives the optional transformed-first ordering
+            // without changing candidate evidence, best-hypothesis selection,
+            // default ordering, heap size, or the distinct match count.
+            int presentationRank=best.NormalizedRank+
+                (policy.PreferTransformedHypotheses&&best.HypothesisId==0?Scale+1:0);
+            var priority=(-presentationRank,-best.P255Distance,-best.P63Distance,-best.HypothesisId,-best.AssetId);
             if(queue.Count<policy.Limit)queue.Enqueue(best,priority);
             else if(queue.TryPeek(out _,out var worst)&&priority.CompareTo(worst)>0)
             {queue.Dequeue();queue.Enqueue(best,priority);}

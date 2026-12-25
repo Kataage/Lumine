@@ -113,9 +113,12 @@ internal sealed class SimilaritySearchDialog
         var searches=new WrapPanel();
         searches.Children.Add(ButtonFor("類似画像を検索",()=>SearchAsync(0)));
         searches.Children.Add(ButtonFor("派生画像を検索",()=>SearchAsync(1)));
+        var transformedSearch=ButtonFor("変形仮説を優先して検索",()=>SearchAsync(5));
+        AutomationProperties.SetName(transformedSearch,"変形仮説を優先して検索");searches.Children.Add(transformedSearch);
         searches.Children.Add(ButtonFor("完全重複候補を検索",()=>SearchAsync(2)));
         searches.Children.Add(ButtonFor("背景違い候補を検索",()=>SearchAsync(4)));
         body.Children.Add(Text("背景違い候補は透過画像と不透明画像の間での追加候補です。通常の類似順位とは別で、完全一致を示すものではありません。"));
+        body.Children.Add(Text("変形仮説を優先する場合も候補の条件は同じです。検索元を回転・反転・切り抜いた仮説に合う候補を先に表示します。派生の証明ではありません。"));
         body.Children.Add(searches);
         body.Children.Add(_coverage);
         AutomationProperties.SetName(_list,"画像候補");
@@ -364,13 +367,13 @@ internal sealed class SimilaritySearchDialog
     {
         ObserveCatalogVersion();long startedAt=_seenCatalogVersion;
         SimilarityQueryPolicy near=default;SimilarityGeometryQueryPolicy geometry=default;
-        if(mode<2||mode==4)
+        if(mode<2||mode is 4 or 5)
         {
             try
             {
                 int? d=(mode is 0 or 4)?ReadRadius(_d,64):null,p=ReadRadius(_p,63),q=ReadRadius(_q,255);
                 if(d is null&&p is null&&q is null)throw new ArgumentException();
-                near=new(d,p,q,64);geometry=new(p,q,64);
+                near=new(d,p,q,64);geometry=new(p,q,64){PreferTransformedHypotheses=mode==5};
             }
             catch(ArgumentException){_status.Text="距離上限を範囲内の整数で1つ以上指定してください。";return;}
         }
@@ -378,7 +381,7 @@ internal sealed class SimilaritySearchDialog
         var completion=mode switch
         {
             0=>await _session.SearchNearAsync(near,_lifetime.Token),
-            1=>await _session.SearchGeometryAsync(geometry,_lifetime.Token),
+            1 or 5=>await _session.SearchGeometryAsync(geometry,_lifetime.Token),
             4=>await _session.SearchBackgroundAsync(near,_lifetime.Token),
             _=>await _session.SearchExactAsync(nextPage:mode==3,token:_lifetime.Token)
         };
@@ -396,8 +399,9 @@ internal sealed class SimilaritySearchDialog
         else if(s.Geometry?.Results is { } g&&s.Geometry.Observation is { } go)
         {
             rows.AddRange(g.Candidates.Select(c=>(new SimilarityReviewTarget(c.AssetId,c.SourceRevision),
-                $"p63 {c.P63Distance} / p255 {c.P255Distance} / 仮説 {c.HypothesisId}")));
+                $"p63 {c.P63Distance} / p255 {c.P255Distance} / 仮説 {c.HypothesisId}（{GeometryHypothesisLabel(c.HypothesisId)}）")));
             Coverage(go.Snapshot,g.MatchCount,g.Candidates.Count,g.HasMore);
+            _coverage.Text+=mode==5?" 変形仮説を優先（同じ条件と画像状態なら候補総数は同じ。上位のみの場合は表示候補が変わります）。":" 距離順（通常の派生候補）。";
         }
         else if(s.Background?.Results is { } bg&&s.Background.Observation is { } bo)
         {
@@ -427,6 +431,23 @@ internal sealed class SimilaritySearchDialog
         try{_list.ItemsSource=rows.Select(x=>new Candidate(x.Target,byId[x.Target.AssetId].RelativePath,x.Evidence)).ToArray();}
         finally{_binding=false;}
         _status.Text=rows.Count==0?"候補はありません。解析範囲を確認してください。":"候補を選んで照合してください。";
+    }
+    private static string GeometryHypothesisLabel(int id)
+    {
+        if(id==0)return "変形なし";
+        if(id is >=1 and <=7)
+        {
+            int degrees=id/2*90;
+            return degrees==0?"左右反転":FormattableString.Invariant($"回転{degrees}°")+(id%2==1?"・左右反転":"");
+        }
+        if(id is >=8 and <=16)
+        {
+            int offset=id-8;
+            string horizontal=(offset%3) switch{0=>"左",1=>"中央",_=>"右"};
+            string vertical=(offset/3) switch{0=>"上",1=>"中央",_=>"下"};
+            return $"75%切り抜き {horizontal}/{vertical}";
+        }
+        return "不明";
     }
     private void Coverage(SimilaritySnapshotEvidence e,long matches,int shown,bool more)
     {

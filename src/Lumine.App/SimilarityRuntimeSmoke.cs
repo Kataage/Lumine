@@ -360,7 +360,7 @@ internal static class SimilarityRuntimeSmoke
     // Static, opaque 24-bit BMP with deterministic nonperiodic coordinates.
     // Same-size shifted fixtures enter the exact-size candidate list without
     // any search-policy tuning; the originals remain unrelated byte streams.
-    internal static byte[] RegistrationFixture(int shift=0,int height=128)
+    internal static byte[] RegistrationFixture(int shift=0,int height=128,bool mirror=false)
     {
         const int width=128, stride=width*3;
         using var memory=new MemoryStream();
@@ -372,7 +372,7 @@ internal static class SimilarityRuntimeSmoke
             for(int y=0;y<height;y++)
                 for(int x=0;x<width;x++)
                 {
-                    int sx=x-shift;
+                    int sx=(mirror?width-1-x:x)-shift;
                     uint h=sx<0||sx>=width?0:unchecked((uint)(sx+1)*0x9E3779B9u^(uint)(y+1)*0x85EBCA6Bu);
                     h^=h>>16;h=unchecked(h*0x7FEB352Du);h^=h>>15;
                     w.Write((byte)h);w.Write((byte)(h>>8));w.Write((byte)(h>>16));
@@ -399,7 +399,28 @@ internal static class SimilarityRuntimeSmoke
         var different=await Asset("different.bmp",RegistrationFixture(0,96));
         byte[] flat=Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAAVklEQVR42u3BMQEAAADCoPVPbQwfoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOBvAI8AAYr5gj4AAAAASUVORK5CYII=");
         var f=await Asset("flat-a.png",flat);var g=await Asset("flat-b.png",flat);
+        var duplicate=await Asset("copy.bmp",left);var mirrored=await Asset("mirror.bmp",RegistrationFixture(mirror:true));
         var snapshot=await repo.LoadSimilaritySnapshotAsync(lib.Id,token).ConfigureAwait(false);
+        var distancePolicy=new SimilarityGeometryQueryPolicy(0,0,64);
+        var distance=await coordinator.FindGeometryCandidatesAsync(snapshot.CatalogIdentity,lib.Id,a.Id,a.SourceRevision,distancePolicy,token).ConfigureAwait(false);
+        var preference=await coordinator.FindGeometryCandidatesAsync(snapshot.CatalogIdentity,lib.Id,a.Id,a.SourceRevision,
+            distancePolicy with{PreferTransformedHypotheses=true},token).ConfigureAwait(false);
+        Require(distance.Status==SimilarityVisualPairStatus.Compared&&preference.Status==SimilarityVisualPairStatus.Compared&&
+            distance.Results is not null&&preference.Results is not null,"actual geometry preference query");
+        var normalCandidates=distance.Results??throw new InvalidOperationException("normal geometry missing");
+        var preferredCandidates=preference.Results??throw new InvalidOperationException("preferred geometry missing");
+        Require(normalCandidates.MatchCount==preferredCandidates.MatchCount&&!normalCandidates.HasMore&&!preferredCandidates.HasMore&&
+            normalCandidates.Candidates.OrderBy(x=>x.AssetId).SequenceEqual(preferredCandidates.Candidates.OrderBy(x=>x.AssetId))&&
+            distance.Observation==preference.Observation,"same scope/count/evidence");
+        var defaultRows=normalCandidates.Candidates.ToArray();var preferredRows=preferredCandidates.Candidates.ToArray();
+        int normalCopy=Array.FindIndex(defaultRows,x=>x.AssetId==duplicate.Id),normalMirror=Array.FindIndex(defaultRows,x=>x.AssetId==mirrored.Id);
+        int preferredCopy=Array.FindIndex(preferredRows,x=>x.AssetId==duplicate.Id),preferredMirror=Array.FindIndex(preferredRows,x=>x.AssetId==mirrored.Id);
+        Require(normalCopy>=0&&normalMirror>normalCopy&&preferredMirror>=0&&preferredCopy>preferredMirror&&
+            defaultRows[normalCopy].HypothesisId==0&&defaultRows[normalMirror].HypothesisId==1,"mirror evidence first only when explicit");
+        Require((await coordinator.VerifyExactPairAsync(snapshot.CatalogIdentity,lib.Id,a.Id,a.SourceRevision,mirrored.Id,mirrored.SourceRevision,token).ConfigureAwait(false)).Status==SimilarityExactPairStatus.Different,"transformation evidence is not byte identity");
+        Require((await coordinator.FindGeometryCandidatesAsync(snapshot.CatalogIdentity,lib.Id,a.Id,a.SourceRevision+1,
+            distancePolicy with{PreferTransformedHypotheses=true},token).ConfigureAwait(false)).Status==SimilarityVisualPairStatus.CatalogChanged,"stale preference rejected");
+        log.Write("product-smoke","[similarity-843-geometry-preference-aot] PASS default and opt-in order, identical candidate evidence and count, byte separation, stale guard");
         async Task<SimilarityVisualPairResult> Compare(AssetInfo x,AssetInfo y,bool include,CancellationToken ct)
             =>await coordinator.CompareVisualPairAsync(snapshot.CatalogIdentity,lib.Id,x.Id,x.SourceRevision,y.Id,y.SourceRevision,ct,includePreview:true,includeRegistration:include).ConfigureAwait(false);
         var normal=await Compare(a,b,false,token).ConfigureAwait(false);
