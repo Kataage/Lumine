@@ -1,0 +1,298 @@
+{
+  "commit": "66a88d8f7ffe4907a9697e4f39ca24ea722c2d6e",
+  "tree": "ce56d94a2f8583da08e12ab6ce8cac0066182492",
+  "author": "XCVG",
+  "source": "https://github.com/XCVG/apocalypse-and-chill_public",
+  "files": [
+    {
+      "path": "Assets/Resources/Dialogue/char/gina.png",
+      "blob_sha": "01bdd7e016fc5cf9ca1bfcf9a23f95ae23b1e03a",
+      "sha256": "9830c53730c69847d841e91b80e9d277e343677b3ccabd7635fbeab80ef296f7",
+      "length": 18795,
+      "width": 600,
+      "height": 720,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/gina_talk.png",
+      "blob_sha": "1506ccea398494f651de57209b02b6e751c9b1a3",
+      "sha256": "aa4b1f19d0de28ad778798a5d30c69b47ea3b816b52e5a3a144b38ca7b0f9b70",
+      "length": 18841,
+      "width": 600,
+      "height": 720,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/mitch.png",
+      "blob_sha": "da6451c6159ae1d7dba577406ebe3848e4d3ced7",
+      "sha256": "dfb2eee21fb53db6f9a14abde420aa6671649260ed2479a82b8d5c27362459be",
+      "length": 10863,
+      "width": 400,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/mitch_angry.png",
+      "blob_sha": "c31558bd20ae7476abfc4c6d3f4fc248060e2770",
+      "sha256": "7e4bec0733292d5d83640bcfb31f3fa3297edd2bce0a1d431ff6a47f4417545c",
+      "length": 10923,
+      "width": 400,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/mitch_pale.png",
+      "blob_sha": "f01b35d34be2729ad78c1a7f74079ff948da4b2b",
+      "sha256": "1aa73b11078b730129cd72be56092512cbe430e692b44a80cdf2eba41b0da3a0",
+      "length": 11130,
+      "width": 400,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/mitch_pale_reversed.png",
+      "blob_sha": "0cc6c4d63206e572d3af193363144147e227922f",
+      "sha256": "df481379b3a764777aca6d6e8190a016dcdaed33c3e19b73d9d3722f07c135cf",
+      "length": 11329,
+      "width": 400,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/mitch_pale_talk.png",
+      "blob_sha": "129ae438edc6e6ed1d4a29349ae143da7438189f",
+      "sha256": "6b279ffc33aa185d6c241a9741b98c2415cee504ea62e88516bc31c20b417b60",
+      "length": 11158,
+      "width": 400,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/mitch_reversed.png",
+      "blob_sha": "4a7cea270ea2fd3bcaf97c9e26a84eefa34b3a06",
+      "sha256": "e7292daef68f6453529bb396b8bff5a7c69b6b8757a1e3755874fe0d9a854977",
+      "length": 11106,
+      "width": 400,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/mitch_talk.png",
+      "blob_sha": "e47bcc8b575ac595f8b9078dbe6d5935e5351a7b",
+      "sha256": "c48ecca7720e891e2a2eca44685802566b7d020f22823369e68c2e9018bfd521",
+      "length": 11243,
+      "width": 400,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/mitch_tense.png",
+      "blob_sha": "856cbb3da61d2c8489793fb34ebe56047deb3f71",
+      "sha256": "cef2cbdbe73c8b971dbae502ae07f794954424d2bd6a3ac6e2804b7a4691ec8b",
+      "length": 10860,
+      "width": 400,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/mitch_terrified.png",
+      "blob_sha": "995b19f2db2af8cba83f6ff04427617b66394a40",
+      "sha256": "4c103a88c66ab6cad993e6b5b673ecd7df9ccd532bfc4acf424413e3202e6309",
+      "length": 11305,
+      "width": 400,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/mitch_whisper.png",
+      "blob_sha": "a0dc3305224c82a5076267a1c5e3bcad24e00e59",
+      "sha256": "853c89a66a2fe7e927c72c85597d7eee34147e8c789f4c5c43eec06a179c3b99",
+      "length": 10943,
+      "width": 400,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/mitch_yelling.png",
+      "blob_sha": "872972e873ab97dbcd844b27b7fca97f0fe07f36",
+      "sha256": "1e739752d3b39b1737e60ac5ccaa9ed19191078b7d90f6116a8e7d6aca25f709",
+      "length": 11015,
+      "width": 400,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/nguyen.png",
+      "blob_sha": "ce8235df8beee0ff54c29adca169c56f9ea99c4f",
+      "sha256": "293490b6ed7bfe77aaba985d4d1f88534ad922dc978626b826e0689889c10b7f",
+      "length": 12502,
+      "width": 440,
+      "height": 640,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/nguyen_talk.png",
+      "blob_sha": "46d33604f60a377282188d978fe96dca7463483d",
+      "sha256": "b868ca3cf4583097705d286e4ece7704b04ab73360a0ad7cc4b562465bfb4213",
+      "length": 12558,
+      "width": 440,
+      "height": 640,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/sakura.png",
+      "blob_sha": "c1761891384f26e3b448a34a96efc24bb0a9d0b3",
+      "sha256": "d8ee8c74a3b569d8e32ac3ed2793a0f9fac74f462b3fd2d65a871e61eeff5bb8",
+      "length": 13043,
+      "width": 380,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/sakura_talk.png",
+      "blob_sha": "18185b54125a6bd0f3846bd5af75921ce32defb5",
+      "sha256": "1c9d938db667ec4c1e21cca19421b4e31ef2fd44dbcc5a3918862296c88fb6dd",
+      "length": 13065,
+      "width": 380,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/steph.png",
+      "blob_sha": "11b7cb418892c2c031b3a1a34c83c84b6bdcc80d",
+      "sha256": "9b623ade01208d254d695f74e580148ad400545bb3d4b89cefad73fcf9c88cae",
+      "length": 10680,
+      "width": 380,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/steph_concerned.png",
+      "blob_sha": "1c7fea9ecd080777806e4fe15ea3338e15f9e791",
+      "sha256": "0efc928f677e995d7b22d7f6efa47a54d62684c11518ae9e20bb2828071ab843",
+      "length": 11011,
+      "width": 380,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/steph_happytalk.png",
+      "blob_sha": "22e2f137e2ff2f55491794d35e002b3cfcf3c57d",
+      "sha256": "1fe553586b58258cb2f320f9c5da66fc32bc111e72613e14ba20be0a35942c7e",
+      "length": 10990,
+      "width": 380,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/steph_panicked.png",
+      "blob_sha": "2c18b8e1514d007d7fa5ffbe4cf89153fae61a30",
+      "sha256": "475604348959b29b9760cdfe2dbcdb9370e9dfc1109732930cce6fb93ec9d50e",
+      "length": 11037,
+      "width": 380,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/steph_talk.png",
+      "blob_sha": "18717623e557046fa1e6d94559b19eef930ffba6",
+      "sha256": "c65fcaa8c1eb33b05420d132bac0afd38e60035e471d6322ead534c74d7f0e1a",
+      "length": 10994,
+      "width": 380,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/steph_terrified.png",
+      "blob_sha": "c9db1bded5a51e2f6edb57072e0ba082acd73c71",
+      "sha256": "64ca39d015325900045369838b57448fc0b4ff7afaa903000d8086451b7365f1",
+      "length": 11022,
+      "width": 380,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/steve.png",
+      "blob_sha": "cfda8e0c8179f2dd6713ed2278df109d23bbd375",
+      "sha256": "9c6405e412b39f9e6dccefdb45d5f2138b921db261bc6f69588eefe99eb5a63b",
+      "length": 7876,
+      "width": 300,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/steve_neutral.png",
+      "blob_sha": "f23576204f91cbf8001c5d24a82293280c4a7e02",
+      "sha256": "67cec328cf19ff6f6f3198b52647ded957784285bcdf7f5f855edd9c98753d23",
+      "length": 7842,
+      "width": 300,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/steve_sad.png",
+      "blob_sha": "5f6e8975742d2e2fa649a12971968ea2a237a836",
+      "sha256": "0f3bb3c6e42dd9c815a1922c32b212f445d3aaa8a4db88e56e9e82f425d462f6",
+      "length": 8135,
+      "width": 300,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/steve_terrified.png",
+      "blob_sha": "b18453abc6d3c3ba1d3b9dbf12d3bbead5bebef1",
+      "sha256": "c4ac11c33fa9af0568a3bf79ea935d2ef14655c70898f7a9a6ebca8dc757fb37",
+      "length": 8183,
+      "width": 300,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/tiff.png",
+      "blob_sha": "a84c49f217719b3255abc63a737ab0c25ead7d02",
+      "sha256": "0889e3f314ea949d06a272cd3d50c0f11774f1c5bcb059c2938b148d5d7b48d4",
+      "length": 11225,
+      "width": 380,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    },
+    {
+      "path": "Assets/Resources/Dialogue/char/tiff_talk.png",
+      "blob_sha": "fca4c227f7b9b6dbf9320abb200cd2b4d0f1ef5a",
+      "sha256": "f85478fb568544f83124174251bef626ccdaac25afcab3a7c75a07ea485763e7",
+      "length": 11274,
+      "width": 380,
+      "height": 600,
+      "mode": "RGBA",
+      "icc": false
+    }
+  ]
+}

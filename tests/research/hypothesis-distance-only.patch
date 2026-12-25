@@ -1,0 +1,30 @@
+diff --git a/src/Lumine.App/SimilarityPilotRuntime.cs b/src/Lumine.App/SimilarityPilotRuntime.cs
+--- a/src/Lumine.App/SimilarityPilotRuntime.cs
++++ b/src/Lumine.App/SimilarityPilotRuntime.cs
+@@ -117,6 +117,26 @@
+                 if(geo.Results is { } g)
+                     foreach(var item in g.Candidates)w.WriteStringValue(reverse[item.AssetId]);
+                 w.WriteEndArray();
++                w.WriteStartArray("near_distance_evidence");
++                if(near.Results is { } nearDetail)
++                    foreach(var item in nearDetail.Candidates)
++                    {
++                        w.WriteStartObject();w.WriteString("id",reverse[item.AssetId]);
++                        w.WriteNumber("d64",item.Distances.D64);w.WriteNumber("p63",item.Distances.P63);
++                        w.WriteNumber("p255",item.Distances.P255);w.WriteEndObject();
++                    }
++                w.WriteEndArray();
++                w.WriteStartArray("geometry_hypothesis_evidence");
++                if(geo.Results is { } geometryDetail)
++                    foreach(var item in geometryDetail.Candidates)
++                    {
++                        w.WriteStartObject();w.WriteString("id",reverse[item.AssetId]);
++                        w.WriteNumber("best_hypothesis",item.HypothesisId);w.WriteNumber("p63",item.P63Distance);
++                        w.WriteNumber("p255",item.P255Distance);w.WriteNumber("normalized_rank",item.NormalizedRank);
++                        w.WriteNumber("matched_metrics",item.MatchedMetrics);w.WriteEndObject();
++                    }
++                w.WriteEndArray();
++                w.WriteNumber("geometry_match_count",geo.Results?.MatchCount??0);
+                 w.WriteStartObject("exact");
+                 foreach(string candidate in p.Value)
+                 {
