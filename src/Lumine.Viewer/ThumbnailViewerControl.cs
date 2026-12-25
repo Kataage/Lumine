@@ -106,6 +106,9 @@ public sealed class ThumbnailViewerControl : UserControl
     private long _lookaheadPredecodeEligible;
     private long _lookaheadBitmapsPredecoded;
     private long _idleProgressiveRowsPrepared;
+    private long _diagnosticLateIdleMissTarget = -1;
+    internal long DiagnosticLateIdleMissTarget => Interlocked.Read(ref _diagnosticLateIdleMissTarget);
+    internal static bool DiagnosticRecoverNearIdleOffset { get; set; }
     private long _lookaheadLastRow = -1;
     private long _lookaheadLastPredecodeStartIndex = -1;
     private int _lookaheadLastScheduledDirection = 1;
@@ -2423,6 +2426,7 @@ public sealed class ThumbnailViewerControl : UserControl
                     beforeRow, afterRow, totalRows, direction);
 
             var warmStartIndex = checked(preferredRow * columns);
+            var admittedInitialBitmapPlan = false;
             if (nextRowCount > 0
                 && warmStartIndex >= 0
                 && warmStartIndex < session.Count)
@@ -2436,6 +2440,7 @@ public sealed class ThumbnailViewerControl : UserControl
                             state.ReadyTiles,
                             state.ActiveBitmapDecodes))
                     {
+                        admittedInitialBitmapPlan = true;
                         Interlocked.Increment(
                             ref _lookaheadPredecodeEligible);
                         Interlocked.Exchange(
@@ -2541,6 +2546,9 @@ public sealed class ThumbnailViewerControl : UserControl
                 }
             }
 
+            if (!admittedInitialBitmapPlan && warmStartIndex >= 0 && warmStartIndex < session.Count)
+                Interlocked.Exchange(ref _diagnosticLateIdleMissTarget, warmStartIndex);
+
             // The near requests were started before Bitmap warmup; join
             // them now so any source error is still reported, without
             // imposing an all-tiles-ready barrier on visible-ahead Bitmaps.
@@ -2595,7 +2603,9 @@ public sealed class ThumbnailViewerControl : UserControl
                 await Task.Delay(
                     TimeSpan.FromMilliseconds(300),
                     cancellationToken).ConfigureAwait(false);
-                var nextIdleOffset = plan.PreferredBitmapRows;
+                // Diagnostic-only A/B: do not skip rows that were never admitted.
+                var nextIdleOffset = DiagnosticRecoverNearIdleOffset && !admittedInitialBitmapPlan
+                    ? 0 : plan.PreferredBitmapRows;
 
                 while (true)
                 {
