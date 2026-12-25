@@ -29,6 +29,21 @@ internal static class Program
             Convert.FromBase64String(
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="));
 
+        var lateIdleMode = Environment.GetEnvironmentVariable("LUMINE_LATE_IDLE_PRODUCT_GATE");
+        if (lateIdleMode is not null)
+        {
+            try
+            {
+                await LateIdleNearestSmoke.RunAsync(thumbnailPath, lateIdleMode);
+            }
+            finally
+            {
+                if (Directory.Exists(tempRoot))
+                    Directory.Delete(tempRoot, recursive: true);
+            }
+            return;
+        }
+
         var mountedBoundaryMode = Environment.GetEnvironmentVariable("LUMINE_MOUNTED_BOUNDARY_GUARD");
         if (mountedBoundaryMode is not null)
         {

@@ -2,7 +2,7 @@ name: generation-metadata-ingestion-benchmark
 
 on:
   push:
-    branches: [diagnostic/844-background-reviewed-dec25]
+    branches: [diagnostic/844-nearest-review-dec25]
   pull_request:
     branches: [develop]
     paths:

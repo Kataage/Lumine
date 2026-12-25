@@ -106,6 +106,8 @@ public sealed class ThumbnailViewerControl : UserControl
     private long _lookaheadPredecodeEligible;
     private long _lookaheadBitmapsPredecoded;
     private long _idleProgressiveRowsPrepared;
+    private long _lateLookaheadAdmissionMissTarget = -1;
+    private long _earlyNearestRowsAttempted;
     private long _lookaheadLastRow = -1;
     private long _lookaheadLastPredecodeStartIndex = -1;
     private int _lookaheadLastScheduledDirection = 1;
@@ -1757,6 +1759,12 @@ public sealed class ThumbnailViewerControl : UserControl
     internal long IdleProgressiveRowsPreparedForSmoke =>
         Interlocked.Read(ref _idleProgressiveRowsPrepared);
 
+    internal long LateLookaheadAdmissionMissTargetForSmoke =>
+        Interlocked.Read(ref _lateLookaheadAdmissionMissTarget);
+
+    internal long EarlyNearestRowsAttemptedForSmoke =>
+        Interlocked.Read(ref _earlyNearestRowsAttempted);
+
     public ViewerLookaheadDiagnostics LookaheadDiagnostics =>
         new(
             _lookaheadScheduleCount,
@@ -2423,6 +2431,7 @@ public sealed class ThumbnailViewerControl : UserControl
                     beforeRow, afterRow, totalRows, direction);
 
             var warmStartIndex = checked(preferredRow * columns);
+            var admittedInitialBitmapPlan = false;
             if (nextRowCount > 0
                 && warmStartIndex >= 0
                 && warmStartIndex < session.Count)
@@ -2436,6 +2445,7 @@ public sealed class ThumbnailViewerControl : UserControl
                             state.ReadyTiles,
                             state.ActiveBitmapDecodes))
                     {
+                        admittedInitialBitmapPlan = true;
                         Interlocked.Increment(
                             ref _lookaheadPredecodeEligible);
                         Interlocked.Exchange(
@@ -2541,10 +2551,49 @@ public sealed class ThumbnailViewerControl : UserControl
                 }
             }
 
+            if (!admittedInitialBitmapPlan && warmStartIndex >= 0 && warmStartIndex < session.Count)
+                Interlocked.Exchange(ref _lateLookaheadAdmissionMissTarget, warmStartIndex);
+
             // The near requests were started before Bitmap warmup; join
             // them now so any source error is still reported, without
             // imposing an all-tiles-ready barrier on visible-ahead Bitmaps.
             await Task.WhenAll(nearSourceTasks).ConfigureAwait(false);
+
+            // #805: if the initial bitmap admission window was missed,
+            // allow the immediate adjacent row one bounded readiness
+            // recheck before distant cold sources consume the original
+            // five-second viewport CTS. Keep the original foreground
+            // predicate, worker/cache bounds and cancellation semantics.
+            var attemptedEarlyNearest = false;
+            if (!admittedInitialBitmapPlan
+                && session.Options.PrefetchRows >= 2
+                && plan.PreferredBitmapRows > 0
+                && heading == direction
+                && warmStartIndex >= 0
+                && warmStartIndex < session.Count)
+            {
+                for (var attempt = 0; attempt < 12; attempt++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var state = session.Diagnostics;
+                    if (CanWarmAheadOfViewportForSmoke(
+                            state.AttachedTiles, state.ReadyTiles,
+                            state.ActiveBitmapDecodes))
+                    {
+                        attemptedEarlyNearest = true;
+                        Interlocked.Increment(ref _earlyNearestRowsAttempted);
+                        Interlocked.Increment(ref _lookaheadPredecodeEligible);
+                        Interlocked.Exchange(ref _lookaheadLastPredecodeStartIndex, warmStartIndex);
+                        await PredecodeNextRowAsync(
+                            session, warmStartIndex,
+                            checked((int)Math.Min(session.Count - warmStartIndex, nextRowCount)),
+                            cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+                    await Task.Delay(TimeSpan.FromMilliseconds(25),
+                        cancellationToken).ConfigureAwait(false);
+                }
+            }
 
             // Longer-range source prefetch still runs, but only after the
             // near rows have had an opportunity to become decoded Bitmaps.
@@ -2595,7 +2644,12 @@ public sealed class ThumbnailViewerControl : UserControl
                 await Task.Delay(
                     TimeSpan.FromMilliseconds(300),
                     cancellationToken).ConfigureAwait(false);
-                var nextIdleOffset = plan.PreferredBitmapRows;
+                // An initial readiness miss must not skip unprepared
+                // adjacent rows. The bounded early attempt accounts for
+                // just the first row; the original cursor otherwise applies.
+                var nextIdleOffset = !admittedInitialBitmapPlan
+                    ? (attemptedEarlyNearest ? 1 : 0)
+                    : plan.PreferredBitmapRows;
 
                 while (true)
                 {
