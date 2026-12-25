@@ -1,0 +1,101 @@
+name: Lumine 805 bounded edge source correction
+on:
+  push:
+    branches: [diagnostic/805-range-corrected-abba]
+permissions:
+  contents: read
+jobs:
+  heavy-compare:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_USE_MSBUILD_SERVER: '0'
+      MSBUILDDISABLENODEREUSE: '1'
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 19c7b55d4a4338cd3ea5df17054b5dbe051c61f6
+          path: reference
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: bddaa4d771ea93882cfbcbd039dd651f3ccc7dfb
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 0df0faeae85177cf865e2f35b6ccc1d8a1d45e85
+          path: canonical
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: reference/global.json
+      - name: Alternating four browsing blocks on identical marked 20MB PNG originals
+        timeout-minutes: 22
+        shell: pwsh
+        run: |
+          python -u harness/tests/research/range_compare_805/run_heavy_compare.py --harness harness --canonical canonical --reference reference --candidate candidate --scratch "$env:RUNNER_TEMP/lumine-range-heavy"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve numeric evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-805-range-heavy-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lumine-range-heavy/evidence/*.json
+          if-no-files-found: warn
+          retention-days: 14
+  mounted-range:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_USE_MSBUILD_SERVER: '0'
+      MSBUILDDISABLENODEREUSE: '1'
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 19c7b55d4a4338cd3ea5df17054b5dbe051c61f6
+          path: old
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: bddaa4d771ea93882cfbcbd039dd651f3ccc7dfb
+          path: corrected
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: old/global.json
+      - name: Reproduce old out-of-range admission and prove corrected mirrored reuse
+        timeout-minutes: 17
+        shell: pwsh
+        run: |
+          python -u harness/tests/research/range_compare_805/run_mounted_limit.py --old old --corrected corrected --scratch "$env:RUNNER_TEMP/lumine-range-mounted"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve numeric mounted evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-805-range-mounted-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lumine-range-mounted/evidence/*.json
+          if-no-files-found: warn
+          retention-days: 14
