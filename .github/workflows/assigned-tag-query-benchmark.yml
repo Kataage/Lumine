@@ -2,7 +2,7 @@ name: assigned-tag-query-benchmark
 
 on:
   push:
-    branches: [diagnostic/844-nearest-review-dec25]
+    branches: [diagnostic/844-registration-review-dec25]
   pull_request:
     branches: [develop]
     paths:

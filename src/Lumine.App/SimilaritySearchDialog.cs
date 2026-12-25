@@ -54,7 +54,7 @@ internal sealed class SimilaritySearchDialog
     private readonly TextBox _d=Radius("0～64");
     private readonly TextBox _p=Radius("0～63");
     private readonly TextBox _q=Radius("0～255");
-    private Button _next=null!,_exact=null!,_visual=null!,_geometry=null!,_check=null!;
+    private Button _next=null!,_exact=null!,_visual=null!,_geometry=null!,_registration=null!,_check=null!;
     private Task _operation=Task.CompletedTask;
     private SimilarityBatchCursor? _batchCursor;
     private CancellationTokenSource? _batchCancellation;
@@ -127,6 +127,8 @@ internal sealed class SimilaritySearchDialog
         _exact=ButtonFor("実バイト照合",()=>CompareAsync(0));actions.Children.Add(_exact);
         _visual=ButtonFor("画像を並べて比較",()=>CompareAsync(1));actions.Children.Add(_visual);
         _geometry=ButtonFor("回転・切り抜きを比較",()=>CompareAsync(2));actions.Children.Add(_geometry);
+        _registration=ButtonFor("位置ずれを補正して比較",()=>CompareAsync(3));
+        AutomationProperties.SetName(_registration,"位置ずれを補正して比較");actions.Children.Add(_registration);
         body.Children.Add(actions);body.Children.Add(_preview.Control);body.Children.Add(_details);body.Children.Add(_status);
         _openRelation=ButtonFor("比較した画像を関連付ける",OpenRelationAsync);
         body.Children.Add(_openRelation);
@@ -256,7 +258,7 @@ internal sealed class SimilaritySearchDialog
         var s=_session.State;bool target=enabled&&s.Target is not null;
         _next.IsEnabled=enabled&&s.ExactPage?.NextAfterAssetId is not null;
         _check.IsEnabled=enabled&&(s.Background?.Observation is not null||(s.Near?.Observation??s.Geometry?.Observation) is not null);
-        _exact.IsEnabled=target;_visual.IsEnabled=target;_geometry.IsEnabled=target;
+        _exact.IsEnabled=target;_visual.IsEnabled=target;_geometry.IsEnabled=target;_registration.IsEnabled=target;
         _batchStop.IsEnabled=!_closed&&_batchCancellation is {IsCancellationRequested:false};
         _batchContinue.IsEnabled=enabled&&_batchHasMore&&_batchCursor is not null;
         _continuousResume.IsEnabled=_batchContinue.IsEnabled;
@@ -461,7 +463,7 @@ internal sealed class SimilaritySearchDialog
         ObserveCatalogVersion();long startedAt=_seenCatalogVersion;
         ClearRelationReview();_preview.Clear();_details.Text="";
         var completion=mode==0?await _session.VerifyExactAsync(_lifetime.Token):
-            await _session.CompareVisualAsync(mode==2,_lifetime.Token,includePreview:true);
+            await _session.CompareVisualAsync(mode==2,_lifetime.Token,includePreview:true,includeRegistration:mode==3);
         if(!AcceptCatalogRead(startedAt))return;
         if(completion!=SimilarityRequestCompletion.Applied){_status.Text="比較できませんでした。";return;}
         var s=_session.State;
@@ -482,6 +484,8 @@ internal sealed class SimilaritySearchDialog
             if(!AcceptCatalogRead(startedAt)){_preview.Clear();return;}
             var l=visual.Local;
             _details.Text=FormattableString.Invariant($"局所差分（0～255） 平均 {l.MeanWhiteRgb:F2} / 最大 {l.MaxWhiteRgb:F2} / 上位4平均 {l.TopFourMeanWhiteRgb:F2}\n透過 {l.MaxAlpha:F2} / 黒背景 {l.MaxBlackRgb:F2}。画素ダイジェスト一致: {visual.NormalizedRasterDigestMatches}。同一性の確定ではありません。");
+            if(s.Visual.Registration is { } registration)
+                _details.Text+="\n"+FormatRegistration(registration);
             if(s.Visual.Geometry is { } hypotheses)
             {
                 var best=hypotheses.OrderBy(x=>x.Local.MeanWhiteRgb).ThenBy(x=>x.RelativeAspectError).First();
@@ -492,6 +496,19 @@ internal sealed class SimilaritySearchDialog
         if(mode!=0&&s.Visual?.Review is not null)
             _displayedReview=_session.State.Visual;
         _status.Text="比較結果（比較時点の情報）";
+    }
+
+    private static string FormatRegistration(SimilarityRegistrationReview registration)
+    {
+        if(registration.Status==SimilarityRegistrationStatus.DifferentCanvas)
+            return "位置ずれ補正は同じ画素寸法の画像に限ります。通常比較結果を表示しています。";
+        if(registration.Status==SimilarityRegistrationStatus.RasterBudgetUnavailable)
+            return "位置ずれ補正は片画像800万画素までです。通常比較結果を表示しています。";
+        if(registration.Evidence is not { } r)return "位置ずれ補正結果を取得できませんでした。";
+        string text=FormattableString.Invariant($"位置ずれ補正：右画像を X {r.ShiftX:+0;-0;0}px / Y {r.ShiftY:+0;-0;0}px 移動（正は右・下）。重なり {r.Registered.Overlap*100:F3}%\n元画素の局所差分・上位4平均 {r.Unregistered.TopFourMeanWhiteRgb:F2} → {r.Registered.TopFourMeanWhiteRgb:F2}（0～255）\n重なり外の不透明度総量の割合：左 {r.Registered.AlphaLossLeft*100:F2}% / 右 {r.Registered.AlphaLossRight*100:F2}%（不透明度総量が0の場合も0%。重なり外は比較対象外）。");
+        if(r.AtSearchBoundary)text+="\n探索範囲の端に達しました。範囲外の位置ずれは確認できません。";
+        if(r.ExactObjectiveTie)text+="\n同じ評価値の候補があり、位置を一意に決められません。";
+        return text+"\n±24px、重なり95%以上の平行移動のみ。表示画像は補正前です。順位・同一性・派生方向を確定するものではありません。";
     }
 
     private void ResetRelationForm()

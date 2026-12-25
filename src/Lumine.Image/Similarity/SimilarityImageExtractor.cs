@@ -20,6 +20,8 @@ public sealed record SimilarityExtractionResult(
     // Optional second optical descriptor; not part of v1 primary storage
     // or exact identity. Null for unrequested or actually opaque sources.
     public SimilarityFingerprint? BlackBackgroundFingerprint { get; init; }
+    // Explicit selected-pair comparison only; never durable or default.
+    public SimilarityRegistrationRaster? RegistrationRaster { get; init; }
 }
 
 /// <summary>
@@ -41,7 +43,7 @@ public static class SimilarityImageExtractor
     public static Task<T> ExtractAndPublishAsync<T>(
         FullResolutionSource source, Func<SimilarityExtractionResult,CancellationToken,Task<T>> publish,
         CancellationToken token=default,bool includeDetailedGrid=false,bool includePreview=false,
-        bool includeBlackBackgroundFingerprint=false)
+        bool includeBlackBackgroundFingerprint=false,bool includeRegistrationRaster=false)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(publish);
@@ -53,12 +55,12 @@ public static class SimilarityImageExtractor
            !string.Equals(FileSourceIdentityProbe.Normalize(identity),identity,StringComparison.Ordinal))
             throw new ArgumentException("Canonical fast source identity required.",nameof(source));
         return Task.Run(()=>RunAsync(source,publish,token,includeDetailedGrid,includePreview,
-            includeBlackBackgroundFingerprint),token);
+            includeBlackBackgroundFingerprint,includeRegistrationRaster),token);
     }
 
     private static async Task<T> RunAsync<T>(FullResolutionSource source,
         Func<SimilarityExtractionResult,CancellationToken,Task<T>> publish,CancellationToken token,bool includeDetailedGrid,bool includePreview,
-        bool includeBlackBackgroundFingerprint)
+        bool includeBlackBackgroundFingerprint,bool includeRegistrationRaster)
     {
         token.ThrowIfCancellationRequested();
         using var guard=new FileStream(source.SourcePath,FileMode.Open,FileAccess.Read,FileShare.Read,
@@ -91,7 +93,7 @@ public static class SimilarityImageExtractor
                     result=Unavailable(SimilarityExtractionStatus.Unsupported,"minimum-grid-dimension",info.Width,info.Height);
                 else
                     result=await ExtractPrepared(prepared,token,includeDetailedGrid,includePreview,
-                        includeBlackBackgroundFingerprint).ConfigureAwait(false);
+                        includeBlackBackgroundFingerprint,includeRegistrationRaster).ConfigureAwait(false);
             }
         }
         Validate(guard,source,token);
@@ -149,7 +151,7 @@ public static class SimilarityImageExtractor
     }
 
     private static async Task<SimilarityExtractionResult> ExtractPrepared(FullResolutionPreparedSource prepared,CancellationToken token,bool includeDetailedGrid,bool includePreview,
-        bool includeBlackBackgroundFingerprint)
+        bool includeBlackBackgroundFingerprint,bool includeRegistrationRaster)
     {
         int w=prepared.Info.Width,h=prepared.Info.Height;
         double[] gray=new double[Grid*Grid],dh=new double[72];
@@ -160,6 +162,11 @@ public static class SimilarityImageExtractor
         bool hasNonOpaque=false;
         double[]? detailed=includeDetailedGrid?new double[Grid*Grid*4]:null;
         var preview=includePreview?new SimilarityPreviewBuilder(w,h):null;
+        // At most 32 MB per explicitly requested raster, no extra native
+        // decode or filesystem read. Oversized originals retain ordinary
+        // comparison evidence without raw position registration.
+        byte[]? registration=includeRegistrationRaster&&(long)w*h<=SimilarityRegistrationRaster.MaximumPixels
+            ?new byte[checked(w*h*4)]:null;
         using var digest=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] shape=new byte[8];
         BinaryPrimitives.WriteInt32LittleEndian(shape.AsSpan(0,4),w);
@@ -177,6 +184,9 @@ public static class SimilarityImageExtractor
                 int y=stripe.Y+row;
                 digest.AppendData(stripe.RgbaBytes,row*stripe.RowBytes,stripe.RowBytes);
                 preview?.AddRow(y,stripe.RgbaBytes.AsSpan(row*stripe.RowBytes,stripe.RowBytes));
+                if(registration is not null)
+                    stripe.RgbaBytes.AsSpan(row*stripe.RowBytes,stripe.RowBytes)
+                        .CopyTo(registration.AsSpan(y*w*4,w*4));
                 for(int x=0;x<w;x++)
                 {
                     int i=row*stripe.RowBytes+x*4;
@@ -243,7 +253,8 @@ public static class SimilarityImageExtractor
         return new(SimilarityExtractionStatus.Ready,fingerprint,
             Convert.ToHexString(digest.GetHashAndReset()),w,h,"static-raster-v1",prepared.Info,
             detailed is null?null:new SimilarityRasterGrid(detailed),preview?.Finish())
-            {BlackBackgroundFingerprint=blackFingerprint};
+            {BlackBackgroundFingerprint=blackFingerprint,
+                RegistrationRaster=registration is null?null:new SimilarityRegistrationRaster(w,h,registration)};
     }
 
     internal static SimilarityFingerprint DescribeFrequency(double[] gray,ulong d64=0)

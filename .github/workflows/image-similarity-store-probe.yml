@@ -2,7 +2,7 @@ name: image-similarity-store-probe
 
 on:
   push:
-    branches: [diagnostic/844-nearest-review-dec25]
+    branches: [diagnostic/844-registration-review-dec25]
   pull_request:
     branches: [develop]
     paths:

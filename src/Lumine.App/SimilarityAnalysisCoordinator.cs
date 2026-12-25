@@ -31,7 +31,12 @@ internal enum SimilarityVisualPairStatus { Compared, Unsupported, BudgetExceeded
 internal sealed record SimilarityReviewedPair(SimilaritySourceStamp Left,SimilaritySourceStamp Right);
 internal sealed record SimilarityVisualPairResult(SimilarityVisualPairStatus Status,SimilarityVisualEvidence? Evidence=null,
     IReadOnlyList<SimilarityGeometryEvidence>? Geometry=null,SimilarityReviewedPair? Review=null,
-    SimilarityPreviewPair? Previews=null);
+    SimilarityPreviewPair? Previews=null)
+{
+    public SimilarityRegistrationReview? Registration {get;init;}
+}
+internal enum SimilarityRegistrationStatus { Compared, DifferentCanvas, RasterBudgetUnavailable }
+internal sealed record SimilarityRegistrationReview(SimilarityRegistrationStatus Status,SimilarityRegistrationEvidence? Evidence=null);
 internal sealed record SimilarityPreviewPair(SimilarityPreviewRaster Left,SimilarityPreviewRaster Right);
 internal enum SimilarityRelationActionStatus { Created, AlreadyExists, ReviewRequired, SourceUnavailable, CatalogChanged, Busy }
 internal sealed record SimilarityRelationActionResult(SimilarityRelationActionStatus Status,SimilarityRelationReceipt? Receipt=null);
@@ -341,7 +346,7 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
     // technical metadata, signature writes or stored detailed grid.
     internal async Task<SimilarityVisualPairResult> CompareVisualPairAsync(
         string catalogIdentity,long libraryId,long leftId,long leftRevision,
-        long rightId,long rightRevision,CancellationToken token=default,bool includeGeometry=false,bool includePreview=false)
+        long rightId,long rightRevision,CancellationToken token=default,bool includeGeometry=false,bool includePreview=false,bool includeRegistration=false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(catalogIdentity);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
@@ -382,6 +387,13 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                                     if(y.Status!=SimilarityExtractionStatus.Ready)return Unavailable(y);
                                     var evidence=SimilarityVisualComparer.Compare(x,y,innerToken);
                                     var geometry=includeGeometry?SimilarityGeometryComparer.Compare(x,y,innerToken):null;
+                                    SimilarityRegistrationReview? registration=null;
+                                    if(includeRegistration)
+                                        registration=x.Width!=y.Width||x.Height!=y.Height
+                                            ?new(SimilarityRegistrationStatus.DifferentCanvas)
+                                            :x.RegistrationRaster is not { } leftRaster||y.RegistrationRaster is not { } rightRaster
+                                                ?new(SimilarityRegistrationStatus.RasterBudgetUnavailable)
+                                                :new(SimilarityRegistrationStatus.Compared,SimilarityRegistrationComparer.Compare(leftRaster,rightRaster,innerToken));
                                     if(!TryResolve(a,out string currentLeft)||!TryResolve(b,out string currentRight)||
                                         !string.Equals(left,currentLeft,StringComparison.Ordinal)||
                                         !string.Equals(right,currentRight,StringComparison.Ordinal))
@@ -391,9 +403,9 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                                     var previews=includePreview?new SimilarityPreviewPair(
                                         x.Preview??throw new InvalidDataException("Left preview missing."),
                                         y.Preview??throw new InvalidDataException("Right preview missing.")):null;
-                                    return new(SimilarityVisualPairStatus.Compared,evidence,geometry,new SimilarityReviewedPair(a,b),previews);
-                                },ct,includeDetailedGrid:true,includePreview:includePreview).ConfigureAwait(false);
-                        },token,includeDetailedGrid:true,includePreview:includePreview).ConfigureAwait(false);
+                                    return new(SimilarityVisualPairStatus.Compared,evidence,geometry,new SimilarityReviewedPair(a,b),previews){Registration=registration};
+                                },ct,includeDetailedGrid:true,includePreview:includePreview,includeRegistrationRaster:includeRegistration).ConfigureAwait(false);
+                        },token,includeDetailedGrid:true,includePreview:includePreview,includeRegistrationRaster:includeRegistration).ConfigureAwait(false);
                 }
                 catch(IOException){return new(SimilarityVisualPairStatus.SourceUnavailable);}
                 catch(UnauthorizedAccessException){return new(SimilarityVisualPairStatus.SourceUnavailable);}

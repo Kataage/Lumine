@@ -116,9 +116,9 @@ internal sealed class SimilarityReviewSession(SimilarityAnalysisCoordinator coor
             s.Source.AssetId,s.Source.Revision,s.Target!.AssetId,s.Target.Revision,ct),
             (s,r)=>s with{ExactPair=r,Visual=null},true,false,token);
 
-    internal Task<SimilarityRequestCompletion> CompareVisualAsync(bool geometry=false,CancellationToken token=default,bool includePreview=false)
+    internal Task<SimilarityRequestCompletion> CompareVisualAsync(bool geometry=false,CancellationToken token=default,bool includePreview=false,bool includeRegistration=false)
         =>RunAsync((s,ct)=>coordinator.CompareVisualPairAsync(s.Source!.CatalogIdentity,s.Source.LibraryId,
-            s.Source.AssetId,s.Source.Revision,s.Target!.AssetId,s.Target.Revision,ct,includeGeometry:geometry,includePreview:includePreview),
+            s.Source.AssetId,s.Source.Revision,s.Target!.AssetId,s.Target.Revision,ct,includeGeometry:geometry,includePreview:includePreview,includeRegistration:includeRegistration),
             (s,r)=>s with{Visual=r,ExactPair=null},true,false,token);
 
     internal SimilarityPreviewPair? TakePreviews()

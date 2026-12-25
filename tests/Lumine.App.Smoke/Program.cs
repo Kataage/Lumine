@@ -1709,6 +1709,7 @@ try
             fatalStartup.Close();
             await GenerationSearchUiSmoke.RunAsync(root, CaptureVisualEvidence);
             await SimilarityBackgroundUiSmoke.RunAsync(root, CaptureVisualEvidence);
+            await SimilarityRegistrationUiSmoke.RunAsync(root, CaptureVisualEvidence);
 
             // Strict navigation acceptance: large secondary collections must
             // stay virtualized, active/offline/disabled library rows must
@@ -16744,7 +16745,7 @@ try
                 "error-900x600-text225"
             };
         if (OperatingSystem.IsWindows())
-            expectedVisualEvidence = expectedVisualEvidence.Append("similarity-background-review").ToArray();
+            expectedVisualEvidence = expectedVisualEvidence.Append("similarity-background-review").Append("similarity-registration-review").ToArray();
         var missingEvidence =
             expectedVisualEvidence
                 .Where(

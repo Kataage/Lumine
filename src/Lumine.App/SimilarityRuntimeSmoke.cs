@@ -348,6 +348,7 @@ internal static class SimilarityRuntimeSmoke
             Require(different.Status==SimilarityExactPairStatus.Different&&different.Evidence is {Identical:false,Sha256:null},
                 "fresh different encoded source");
             log.Write("product-smoke","[similarity-843-exact-pair-aot] PASS actual byte equality, scope/catalog/revision guards, unsynced change unknown, fresh mismatch");
+            await CheckRegistrationAsync(repo,root,log,token).ConfigureAwait(false);
             log.Write("product-smoke","[similarity-843-product-aot] PASS actual App/Image/Library/Core extraction including unprobed source, persisted reopen, scope, revision and source preservation");
         }
         finally
@@ -356,4 +357,76 @@ internal static class SimilarityRuntimeSmoke
             if(Directory.Exists(root))Directory.Delete(root,true);
         }
     }
+    // Static, opaque 24-bit BMP with deterministic nonperiodic coordinates.
+    // Same-size shifted fixtures enter the exact-size candidate list without
+    // any search-policy tuning; the originals remain unrelated byte streams.
+    internal static byte[] RegistrationFixture(int shift=0,int height=128)
+    {
+        const int width=128, stride=width*3;
+        using var memory=new MemoryStream();
+        using(var w=new BinaryWriter(memory,System.Text.Encoding.UTF8,leaveOpen:true))
+        {
+            w.Write((ushort)0x4d42);w.Write(54+stride*height);w.Write(0);w.Write(54);
+            w.Write(40);w.Write(width);w.Write(-height);w.Write((ushort)1);w.Write((ushort)24);
+            w.Write(0);w.Write(stride*height);w.Write(0);w.Write(0);w.Write(0);w.Write(0);
+            for(int y=0;y<height;y++)
+                for(int x=0;x<width;x++)
+                {
+                    int sx=x-shift;
+                    uint h=sx<0||sx>=width?0:unchecked((uint)(sx+1)*0x9E3779B9u^(uint)(y+1)*0x85EBCA6Bu);
+                    h^=h>>16;h=unchecked(h*0x7FEB352Du);h^=h>>15;
+                    w.Write((byte)h);w.Write((byte)(h>>8));w.Write((byte)(h>>16));
+                }
+        }
+        return memory.ToArray();
+    }
+    private static async Task CheckRegistrationAsync(LibraryRepository repo,string root,AppEventLog log,CancellationToken token)
+    {
+        string directory=Path.Combine(root,"registration");Directory.CreateDirectory(directory);
+        var lib=await repo.RegisterLibraryAsync("Registration AOT",directory,token).ConfigureAwait(false);
+        var coordinator=new SimilarityAnalysisCoordinator(repo);
+        async Task<AssetInfo> Asset(string name,byte[] bytes)
+        {
+            string path=Path.Combine(directory,name);await File.WriteAllBytesAsync(path,bytes,token).ConfigureAwait(false);
+            var info=new FileInfo(path);
+            await repo.UpsertAssetsAsync(lib.Id,[new AssetUpsert(name,info.Length,new DateTimeOffset(info.LastWriteTimeUtc))],token).ConfigureAwait(false);
+            var a=await repo.GetAssetAsync(lib.Id,name,token).ConfigureAwait(false)??throw new InvalidOperationException("registration asset missing");
+            Require((await coordinator.AnalyzeAsync(lib.Id,a.Id,token).ConfigureAwait(false)).Status==SimilarityAnalysisStatus.Stored,"registration fixture analyzed");
+            return a;
+        }
+        byte[] left=RegistrationFixture(),right=RegistrationFixture(4);
+        var a=await Asset("a.bmp",left);var b=await Asset("b.bmp",right);
+        var different=await Asset("different.bmp",RegistrationFixture(0,96));
+        byte[] flat=Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAAVklEQVR42u3BMQEAAADCoPVPbQwfoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOBvAI8AAYr5gj4AAAAASUVORK5CYII=");
+        var f=await Asset("flat-a.png",flat);var g=await Asset("flat-b.png",flat);
+        var snapshot=await repo.LoadSimilaritySnapshotAsync(lib.Id,token).ConfigureAwait(false);
+        async Task<SimilarityVisualPairResult> Compare(AssetInfo x,AssetInfo y,bool include,CancellationToken ct)
+            =>await coordinator.CompareVisualPairAsync(snapshot.CatalogIdentity,lib.Id,x.Id,x.SourceRevision,y.Id,y.SourceRevision,ct,includePreview:true,includeRegistration:include).ConfigureAwait(false);
+        var normal=await Compare(a,b,false,token).ConfigureAwait(false);
+        Require(normal.Status==SimilarityVisualPairStatus.Compared&&normal.Registration is null,"ordinary comparison does not register");
+        var result=await Compare(a,b,true,token).ConfigureAwait(false);
+        Require(result is {Status:SimilarityVisualPairStatus.Compared,Review:not null,Previews:not null,Registration:{Status:SimilarityRegistrationStatus.Compared,Evidence:{ } evidence}}
+            &&evidence.ShiftX==-4&&evidence.ShiftY==0&&Math.Abs(evidence.Registered.Overlap-.96875)<1e-9
+            &&evidence.Registered.TopFourMeanWhiteRgb==0&&evidence.Unregistered.TopFourMeanWhiteRgb>0,
+            "explicit guarded registration correct shift and overlap");
+        Require(normal.Evidence is { } normalEvidence&&result.Evidence is { } registeredEvidence&&normalEvidence.NormalizedRasterDigestMatches==registeredEvidence.NormalizedRasterDigestMatches&&normalEvidence.Local==registeredEvidence.Local&&normal.Review==result.Review,"normal comparison evidence unchanged");
+        Require((await coordinator.VerifyExactPairAsync(snapshot.CatalogIdentity,lib.Id,a.Id,a.SourceRevision,b.Id,b.SourceRevision,token).ConfigureAwait(false)).Status==SimilarityExactPairStatus.Different,"registration never proves byte identity");
+        var mismatch=await Compare(a,different,true,token).ConfigureAwait(false);
+        Require(mismatch is {Status:SimilarityVisualPairStatus.Compared,Evidence:not null,Previews:not null,Registration:{Status:SimilarityRegistrationStatus.DifferentCanvas,Evidence:null}},"different canvas preserves ordinary evidence");
+        var ambiguous=await Compare(f,g,true,token).ConfigureAwait(false);
+        Require(ambiguous.Registration?.Evidence is {ExactObjectiveTie:true,Registered:{AlphaLossLeft:0,AlphaLossRight:0}},"transparent tie and no omitted opacity");
+        using(var c=new CancellationTokenSource())
+        {
+            c.Cancel();
+            try{await Compare(a,b,true,c.Token).ConfigureAwait(false);throw new InvalidOperationException("registration ignored cancellation");}
+            catch(OperationCanceledException) when(c.IsCancellationRequested){}
+        }
+        Require((await repo.LoadSimilaritySnapshotAsync(lib.Id,token).ConfigureAwait(false)).GetEvidence(token)==snapshot.GetEvidence(token),"registration never persists evidence");
+        Require((await File.ReadAllBytesAsync(Path.Combine(directory,a.RelativePath),token).ConfigureAwait(false)).SequenceEqual(left)&&
+            (await File.ReadAllBytesAsync(Path.Combine(directory,b.RelativePath),token).ConfigureAwait(false)).SequenceEqual(right),"registration leaves originals unchanged");
+        await File.AppendAllTextAsync(Path.Combine(directory,b.RelativePath),"changed",token).ConfigureAwait(false);
+        Require((await Compare(a,b,true,token).ConfigureAwait(false)) is {Status:SimilarityVisualPairStatus.SourceUnavailable,Registration:null},"stale source never publishes registration");
+        log.Write("product-smoke","[similarity-843-registration-aot] PASS explicit pair, shift, overlap, ordinary parity, transparent tie, mismatch, cancellation and stale source");
+    }
+
 }
