@@ -1,0 +1,114 @@
+name: Lumine 843 one-pass background descriptor screen
+on:
+  push:
+    branches: [diagnostic/843-onepass-background-dec25]
+permissions:
+  contents: read
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_CLI_USE_MSBUILD_SERVER: '0'
+  MSBUILDDISABLENODEREUSE: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+  GIT_CONFIG_COUNT: '2'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  GIT_CONFIG_KEY_1: core.eol
+  GIT_CONFIG_VALUE_1: lf
+jobs:
+  windows-onepass:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify and apply isolated extractor candidate
+        shell: pwsh
+        run: |
+          $p = 'src/Lumine.Image/Similarity/SimilarityImageExtractor.cs'
+          if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() -ne '069bedcc91183a1bf03bc4e01d1d45d83b065d18aabfc0a6748903057270829d') { throw 'Original extractor differs' }
+          git apply --check tests/research/onepass-background.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Patch check failed' }
+          git apply tests/research/onepass-background.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Patch apply failed' }
+          if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() -ne '09ccc73240b6f1e7ea27672be92efd4a6af8b245ee9aa4db97b99f05928f3ee2') { throw 'Candidate extractor differs' }
+          if (@(git diff --name-only).Count -ne 1 -or (git diff --name-only) -ne $p) { throw 'Unexpected product modifications' }
+      - name: Compile NativeAOT one-pass probe
+        run: dotnet publish tools/Lumine.Similarity.OnePassScreen/OnePassScreen.csproj -c Release -r win-x64 --self-contained true -o artifacts/onepass-probe
+      - name: Exact authored and large-alpha parity, ranking and timing
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r tests/research/similarity_calibration_requirements_win_843.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Pillow dependency failed' }
+          $work = Join-Path $env:RUNNER_TEMP "lumine-onepass-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $work | Out-Null
+          python tests/research/prepare_xcvg_exploratory.py --manifest tests/research/xcvg-manifest.json --raw "$work/raw" --out "$work/fixture" --fetch
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned source retrieval failed' }
+          python tests/research/make_background_alternatives.py --fixture "$work/fixture" --out "$work/alternatives"
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned alternate fixture failed' }
+          python tests/research/make_large_alpha_fixture.py --out "$work/large"
+          if ($LASTEXITCODE -ne 0) { throw 'Large fixture failed' }
+          $ref = Join-Path $work "reference.json"
+          python -c "import pathlib, subprocess, sys; pathlib.Path(sys.argv[1]).write_bytes(subprocess.check_output(['git', 'show', 'HEAD:tests/research/xcvg-background-reference.json']))" "$ref"
+          if ($LASTEXITCODE -ne 0) { throw 'Reference blob extraction failed' }
+          New-Item -ItemType Directory -Path artifacts/onepass-numeric | Out-Null
+          & artifacts/onepass-probe/OnePassScreen.exe "$work/fixture" "$work/alternatives" "$ref" "$work/large" artifacts/onepass-numeric/result.json
+          if ($LASTEXITCODE -ne 0) { throw 'One-pass parity failed' }
+      - name: Upload numeric-only result
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-843-onepass-screen-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/onepass-numeric/*.json
+          if-no-files-found: warn
+          retention-days: 14
+  windows-legacy-image:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Verify and apply isolated extractor candidate
+        shell: pwsh
+        run: |
+          $p = 'src/Lumine.Image/Similarity/SimilarityImageExtractor.cs'
+          if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() -ne '069bedcc91183a1bf03bc4e01d1d45d83b065d18aabfc0a6748903057270829d') { throw 'Original extractor differs' }
+          git apply --check tests/research/onepass-background.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Patch check failed' }
+          git apply tests/research/onepass-background.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Patch apply failed' }
+          if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() -ne '09ccc73240b6f1e7ea27672be92efd4a6af8b245ee9aa4db97b99f05928f3ee2') { throw 'Candidate extractor differs' }
+          if (@(git diff --name-only).Count -ne 1 -or (git diff --name-only) -ne $p) { throw 'Unexpected product modifications' }
+      - name: Publish NativeAOT Image runtime smoke
+        run: dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o artifacts/native-aot-image-smoke
+      - name: Run unchanged NativeAOT Image runtime smoke
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD "artifacts/native-aot-image-smoke/Lumine.Image.NativeAot.Smoke.exe"
+          if (-not (Test-Path $exe)) { throw "NativeAOT Image smoke executable was not produced: $exe" }
+          $env:VIPS_DISC_THRESHOLD = "67108864"
+          $env:LUMINE_EXPECT_DISC_THRESHOLD_BYTES = "67108864"
+          foreach ($launch in 1..3) {
+            Write-Host "NativeAOT Image shutdown launch A/$launch"
+            & $exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $env:VIPS_DISC_THRESHOLD = "84934656"
+          $env:LUMINE_EXPECT_DISC_THRESHOLD_BYTES = "84934656"
+          foreach ($launch in 1..3) {
+            Write-Host "NativeAOT Image shutdown launch B/$launch"
+            & $exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

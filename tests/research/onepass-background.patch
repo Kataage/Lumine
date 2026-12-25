@@ -1,0 +1,120 @@
+diff --git a/src/Lumine.Image/Similarity/SimilarityImageExtractor.cs b/src/Lumine.Image/Similarity/SimilarityImageExtractor.cs
+index 2ef7266..80496d6 100644
+--- a/src/Lumine.Image/Similarity/SimilarityImageExtractor.cs
++++ b/src/Lumine.Image/Similarity/SimilarityImageExtractor.cs
+@@ -15,7 +15,12 @@ public enum SimilarityExtractionStatus
+ public sealed record SimilarityExtractionResult(
+     SimilarityExtractionStatus Status, SimilarityFingerprint? Fingerprint,
+     string? RasterSha256, int Width, int Height, string Reason, FullResolutionInfo? TechnicalInfo=null,
+-    SimilarityRasterGrid? DetailedGrid=null,SimilarityPreviewRaster? Preview=null);
++    SimilarityRasterGrid? DetailedGrid=null,SimilarityPreviewRaster? Preview=null)
++{
++    // Optional second optical descriptor; not part of v1 primary storage
++    // or exact identity. Null for unrequested or actually opaque sources.
++    public SimilarityFingerprint? BlackBackgroundFingerprint { get; init; }
++}
+ 
+ /// <summary>
+ /// Explicit single-source v1 extraction, supported static PNG/BMP/JPEG/WebP. No
+@@ -35,7 +40,8 @@ public static class SimilarityImageExtractor
+ 
+     public static Task<T> ExtractAndPublishAsync<T>(
+         FullResolutionSource source, Func<SimilarityExtractionResult,CancellationToken,Task<T>> publish,
+-        CancellationToken token=default,bool includeDetailedGrid=false,bool includePreview=false)
++        CancellationToken token=default,bool includeDetailedGrid=false,bool includePreview=false,
++        bool includeBlackBackgroundFingerprint=false)
+     {
+         ArgumentNullException.ThrowIfNull(source);
+         ArgumentNullException.ThrowIfNull(publish);
+@@ -46,11 +52,13 @@ public static class SimilarityImageExtractor
+            FileSourceIdentityProbe.GetKind(identity)==FileSourceIdentityKind.Sha256 ||
+            !string.Equals(FileSourceIdentityProbe.Normalize(identity),identity,StringComparison.Ordinal))
+             throw new ArgumentException("Canonical fast source identity required.",nameof(source));
+-        return Task.Run(()=>RunAsync(source,publish,token,includeDetailedGrid,includePreview),token);
++        return Task.Run(()=>RunAsync(source,publish,token,includeDetailedGrid,includePreview,
++            includeBlackBackgroundFingerprint),token);
+     }
+ 
+     private static async Task<T> RunAsync<T>(FullResolutionSource source,
+-        Func<SimilarityExtractionResult,CancellationToken,Task<T>> publish,CancellationToken token,bool includeDetailedGrid,bool includePreview)
++        Func<SimilarityExtractionResult,CancellationToken,Task<T>> publish,CancellationToken token,bool includeDetailedGrid,bool includePreview,
++        bool includeBlackBackgroundFingerprint)
+     {
+         token.ThrowIfCancellationRequested();
+         using var guard=new FileStream(source.SourcePath,FileMode.Open,FileAccess.Read,FileShare.Read,
+@@ -82,7 +90,8 @@ public static class SimilarityImageExtractor
+                 else if(info.Width<Grid||info.Height<Grid)
+                     result=Unavailable(SimilarityExtractionStatus.Unsupported,"minimum-grid-dimension",info.Width,info.Height);
+                 else
+-                    result=await ExtractPrepared(prepared,token,includeDetailedGrid,includePreview).ConfigureAwait(false);
++                    result=await ExtractPrepared(prepared,token,includeDetailedGrid,includePreview,
++                        includeBlackBackgroundFingerprint).ConfigureAwait(false);
+             }
+         }
+         Validate(guard,source,token);
+@@ -139,11 +148,16 @@ public static class SimilarityImageExtractor
+         return "png-chunk-budget";
+     }
+ 
+-    private static async Task<SimilarityExtractionResult> ExtractPrepared(FullResolutionPreparedSource prepared,CancellationToken token,bool includeDetailedGrid,bool includePreview)
++    private static async Task<SimilarityExtractionResult> ExtractPrepared(FullResolutionPreparedSource prepared,CancellationToken token,bool includeDetailedGrid,bool includePreview,
++        bool includeBlackBackgroundFingerprint)
+     {
+         int w=prepared.Info.Width,h=prepared.Info.Height;
+         double[] gray=new double[Grid*Grid],dh=new double[72];
+         int[] counts=new int[gray.Length],dc=new int[dh.Length];
++        bool wantBlack=includeBlackBackgroundFingerprint&&prepared.Info.HasAlpha;
++        double[]? blackGray=wantBlack?new double[Grid*Grid]:null;
++        double[]? blackDh=wantBlack?new double[72]:null;
++        bool hasNonOpaque=false;
+         double[]? detailed=includeDetailedGrid?new double[Grid*Grid*4]:null;
+         var preview=includePreview?new SimilarityPreviewBuilder(w,h):null;
+         using var digest=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+@@ -179,6 +193,25 @@ public static class SimilarityImageExtractor
+                     }
+                     int d=(y*8/h)*9+x*9/w;
+                     dh[d]+=l;dc[d]++;
++                    if(blackGray is not null)
++                    {
++                        int alpha=stripe.RgbaBytes[i+3];
++                        double blackLuma=l;
++                        if(alpha!=255)
++                        {
++                            hasNonOpaque=true;
++                            // Composite normalized sRGB8 onto opaque black,
++                            // round each output channel to nearest byte.
++                            // Match a saved opaque PNG rather than an unrounded
++                            // floating-point alpha product.
++                            int br=(stripe.RgbaBytes[i]*alpha+127)/255;
++                            int bg=(stripe.RgbaBytes[i+1]*alpha+127)/255;
++                            int bb=(stripe.RgbaBytes[i+2]*alpha+127)/255;
++                            blackLuma=.2126*br+.7152*bg+.0722*bb;
++                        }
++                        blackGray[c]+=blackLuma;
++                        blackDh![d]+=blackLuma;
++                    }
+                 }
+             }
+             nextY+=stripe.Height;
+@@ -197,9 +230,20 @@ public static class SimilarityImageExtractor
+         for(int y=0;y<8;y++)for(int x=0;x<8;x++)
+             if(dh[y*9+x+1]>dh[y*9+x])d64|=1UL<<(y*8+x);
+         var fingerprint=DescribeFrequency(gray,d64);
++        SimilarityFingerprint? blackFingerprint=null;
++        if(hasNonOpaque&&blackGray is not null&&blackDh is not null)
++        {
++            for(int i=0;i<blackGray.Length;i++)blackGray[i]/=counts[i];
++            for(int i=0;i<blackDh.Length;i++)blackDh[i]/=dc[i];
++            ulong blackD64=0;
++            for(int y=0;y<8;y++)for(int x=0;x<8;x++)
++                if(blackDh[y*9+x+1]>blackDh[y*9+x])blackD64|=1UL<<(y*8+x);
++            blackFingerprint=DescribeFrequency(blackGray,blackD64);
++        }
+         return new(SimilarityExtractionStatus.Ready,fingerprint,
+             Convert.ToHexString(digest.GetHashAndReset()),w,h,"static-raster-v1",prepared.Info,
+-            detailed is null?null:new SimilarityRasterGrid(detailed),preview?.Finish());
++            detailed is null?null:new SimilarityRasterGrid(detailed),preview?.Finish())
++            {BlackBackgroundFingerprint=blackFingerprint};
+     }
+ 
+     internal static SimilarityFingerprint DescribeFrequency(double[] gray,ulong d64=0)
