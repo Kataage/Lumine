@@ -12,5 +12,6 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Lumine.Viewer/Lumine.Viewer.csproj" />
+    <ProjectReference Include="../../src/Lumine.Image/Lumine.Image.csproj" />
   </ItemGroup>
 </Project>
