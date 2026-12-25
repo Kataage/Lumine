@@ -15,10 +15,11 @@ internal static class LateIdleNearestProbe
     public static async Task RunAsync(string thumbnailPath, string mode)
     {
         var parts = mode.Split('-');
-        if (parts.Length != 2 || parts[0] is not ("A" or "B")
+        if (parts.Length != 2 || parts[0] is not ("A" or "B" or "C")
             || parts[1] is not ("late" or "normal" or "move" or "detach"))
             throw new ArgumentException("Invalid late idle probe mode");
-        ThumbnailViewerControl.DiagnosticRecoverNearIdleOffset = parts[0] == "B";
+        ThumbnailViewerControl.DiagnosticRecoverNearIdleOffset = parts[0] is "B" or "C";
+        ThumbnailViewerControl.DiagnosticRecoverNearBeforeFar = parts[0] == "C";
         await using var headless = HeadlessUnitTestSession.StartNew(typeof(TestApplication));
         await headless.Dispatch(async () =>
         {
@@ -100,11 +101,12 @@ internal static class LateIdleNearestProbe
                 {
                     mode, target, columns, first, last, scheduled, missedAt, warm, forward, exactReuse,
                     idleRows = viewer.IdleProgressiveRowsPreparedForSmoke,
+                    earlyNearestRows = viewer.DiagnosticEarlyNearestRows,
                     pending = idlePending, activeDecodes = idleDecodes,
                     backgroundRequests = provider.Background, foregroundRequests = provider.Foreground
                 }));
                 if (parts[1] == "normal") Require(warm == columns && exactReuse, "normal adjacent warm control failed");
-                if (parts[1] == "late" && parts[0] == "B") Require(warm == columns && exactReuse, "candidate failed late exact adjacent reuse");
+                if (parts[1] == "late" && parts[0] is ("B" or "C")) Require(warm == columns && exactReuse, "candidate failed late exact adjacent reuse");
                 return 0;
             }
             finally

@@ -29,10 +29,11 @@ internal static class LateIdleHeavyProbe
             return;
         }
         var parts = mode.Split('-');
-        if (parts.Length != 3 || parts[0] is not ("A" or "B") ||
+        if (parts.Length != 3 || parts[0] is not ("A" or "B" or "C") ||
             parts[1] is not ("fixed" or "dense") || parts[2] is not ("normal" or "late"))
             throw new ArgumentException("Invalid heavy probe mode");
-        ThumbnailViewerControl.DiagnosticRecoverNearIdleOffset = parts[0] == "B";
+        ThumbnailViewerControl.DiagnosticRecoverNearIdleOffset = parts[0] is "B" or "C";
+        ThumbnailViewerControl.DiagnosticRecoverNearBeforeFar = parts[0] == "C";
         await using var headless = HeadlessUnitTestSession.StartNew(typeof(TestApplication));
         var measurement = await headless.Dispatch(async () =>
         {
@@ -101,6 +102,7 @@ internal static class LateIdleHeavyProbe
                     missed = missTarget >= 0, missTarget, releasedAt, gateCompleted,
                     gateEligible, gateDecoded, gateAttached = gateState.AttachedTiles, gateReady = gateState.ReadyTiles,
                     readyObserved, readyMs, near, after, idleRows, sourceComplete,
+                    earlyNearestRows = viewer.DiagnosticEarlyNearestRows,
                     idlePending = idle.InFlightThumbnailRequests, idleDecodes = idle.ActiveBitmapDecodes,
                     idleBitmapEntries = idle.DecodedBitmapEntries, idleBitmapBytes = idle.DecodedBitmapBytes,
                     options.DecodedBitmapEntryLimit, options.DecodedBitmapByteLimit,

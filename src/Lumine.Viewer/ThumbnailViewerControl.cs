@@ -109,6 +109,9 @@ public sealed class ThumbnailViewerControl : UserControl
     private long _diagnosticLateIdleMissTarget = -1;
     internal long DiagnosticLateIdleMissTarget => Interlocked.Read(ref _diagnosticLateIdleMissTarget);
     internal static bool DiagnosticRecoverNearIdleOffset { get; set; }
+    internal static bool DiagnosticRecoverNearBeforeFar { get; set; }
+    private long _diagnosticEarlyNearestRows;
+    internal long DiagnosticEarlyNearestRows => Interlocked.Read(ref _diagnosticEarlyNearestRows);
     private long _lookaheadLastRow = -1;
     private long _lookaheadLastPredecodeStartIndex = -1;
     private int _lookaheadLastScheduledDirection = 1;
@@ -2554,6 +2557,43 @@ public sealed class ThumbnailViewerControl : UserControl
             // imposing an all-tiles-ready barrier on visible-ahead Bitmaps.
             await Task.WhenAll(nearSourceTasks).ConfigureAwait(false);
 
+            // Diagnostic C: recover just the adjacent row before distant
+            // cold source requests can consume the original 5s CTS.
+            // Only a missed admission on the normal inward route, the
+            // original foreground readiness predicate, and at most a
+            // short bounded recheck. No new generation, CTS or workers.
+            var attemptedEarlyNearest = false;
+            if (DiagnosticRecoverNearBeforeFar
+                && !admittedInitialBitmapPlan
+                && session.Options.PrefetchRows >= 2
+                && plan.PreferredBitmapRows > 0
+                && heading == direction
+                && warmStartIndex >= 0
+                && warmStartIndex < session.Count)
+            {
+                for (var attempt = 0; attempt < 12; attempt++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var state = session.Diagnostics;
+                    if (CanWarmAheadOfViewportForSmoke(
+                            state.AttachedTiles, state.ReadyTiles,
+                            state.ActiveBitmapDecodes))
+                    {
+                        attemptedEarlyNearest = true;
+                        Interlocked.Increment(ref _diagnosticEarlyNearestRows);
+                        Interlocked.Increment(ref _lookaheadPredecodeEligible);
+                        Interlocked.Exchange(ref _lookaheadLastPredecodeStartIndex, warmStartIndex);
+                        await PredecodeNextRowAsync(
+                            session, warmStartIndex,
+                            checked((int)Math.Min(session.Count - warmStartIndex, nextRowCount)),
+                            cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+                    await Task.Delay(TimeSpan.FromMilliseconds(25),
+                        cancellationToken).ConfigureAwait(false);
+                }
+            }
+
             // Longer-range source prefetch still runs, but only after the
             // near rows have had an opportunity to become decoded Bitmaps.
             // Keep both directions bounded by the original PrefetchRows.
@@ -2605,7 +2645,7 @@ public sealed class ThumbnailViewerControl : UserControl
                     cancellationToken).ConfigureAwait(false);
                 // Diagnostic-only A/B: do not skip rows that were never admitted.
                 var nextIdleOffset = DiagnosticRecoverNearIdleOffset && !admittedInitialBitmapPlan
-                    ? 0 : plan.PreferredBitmapRows;
+                    ? (attemptedEarlyNearest ? 1 : 0) : plan.PreferredBitmapRows;
 
                 while (true)
                 {

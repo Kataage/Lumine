@@ -30,9 +30,9 @@ manifest = fixture / 'lumine-grid-843-solid-v1.sha256'
 report['fixture_manifest_sha256'] = sha(manifest)
 report['fixture_sources'] = len(manifest.read_text().splitlines())
 assert report['fixture_sources'] == 96
-modes = ['A-fixed-normal','B-fixed-normal','A-dense-normal','B-dense-normal',
-         'A-fixed-late','A-dense-late','B-fixed-late','B-dense-late',
-         'B-dense-late','B-fixed-late','A-dense-late','A-fixed-late']
+modes = ['B-fixed-normal','C-fixed-normal','B-dense-normal','C-dense-normal',
+         'B-fixed-late','B-dense-late','C-fixed-late','C-dense-late',
+         'C-dense-late','C-fixed-late','B-dense-late','B-fixed-late']
 for i, mode in enumerate(modes,1):
     dest = evidence / f'{i:02d}-{mode}.json'
     entry = {'mode': mode, 'status': 'running'}
@@ -62,10 +62,12 @@ for i, mode in enumerate(modes,1):
                  not d['targetAlreadyReady'] and d['scrollReady'] and
                  d['idlePending'] == d['idleDecodes'] == 0 and drained and gate and
                  d['idleBitmapEntries'] <= d['DecodedBitmapEntryLimit'] and
-                 d['idleBitmapBytes'] <= d['DecodedBitmapByteLimit'])
+                 d['idleBitmapBytes'] <= d['DecodedBitmapByteLimit'] and
+                 (0 <= d['earlyNearestRows'] <= 1) and
+                 (d['earlyNearestRows'] == 0 if mode.startswith('B-') or not late else True))
         entry.update(status='validated' if valid else 'control_invalid', target=d['target'],
                      near=len(d['near']), after=len(d['after']), exactReuse=d['exactReuse'],
-                     idleRows=d['idleRows'], sourceComplete=d['sourceComplete'],
+                     idleRows=d['idleRows'], sourceComplete=d['sourceComplete'], earlyNearestRows=d['earlyNearestRows'],
                      releasedAt=d['releasedAt'], readyMs=d['readyMs'], scrollReadyMs=d['scrollReadyMs'],
                      pending=d['idlePending'], queueDrained=drained, gate=gate,
                      geometryMatched=d['geometryMatched'], alreadyReady=d['targetAlreadyReady'],
