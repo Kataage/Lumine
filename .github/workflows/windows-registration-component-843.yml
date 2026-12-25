@@ -1,7 +1,7 @@
 name: Lumine 843 optional raw registration component
 on:
   push:
-    branches: [diagnostic/843-registration-component-dec25]
+    branches: [diagnostic/843-registration-component-fixture-dec25]
 permissions:
   contents: read
 jobs:
