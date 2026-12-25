@@ -1,0 +1,104 @@
+name: Lumine 805 20MB normal browsing comparison (diagnostic)
+on:
+  push:
+    branches: [diagnostic/805-heavy-integrated-abba]
+permissions:
+  contents: read
+jobs:
+  heavy-compare:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_USE_MSBUILD_SERVER: '0'
+      MSBUILDDISABLENODEREUSE: '1'
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc
+          path: reference
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 19c7b55d4a4338cd3ea5df17054b5dbe051c61f6
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 0df0faeae85177cf865e2f35b6ccc1d8a1d45e85
+          path: canonical
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: reference/global.json
+      - name: Alternating four browsing blocks on identical marked 20MB PNG originals
+        timeout-minutes: 22
+        shell: pwsh
+        run: |
+          python -u harness/tests/research/heavy_compare_805/run_heavy_compare.py --harness harness --canonical canonical --reference reference --candidate candidate --scratch "$env:RUNNER_TEMP/lumine-heavy-compare"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve numeric evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-805-heavy-abba-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lumine-heavy-compare/evidence/*.json
+          if-no-files-found: warn
+          retention-days: 14
+  native-product-compare:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_USE_MSBUILD_SERVER: '0'
+      MSBUILDDISABLENODEREUSE: '1'
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 7963eda2e737f8aa1ff6f8ac7757d48c9f342cbc
+          path: reference
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 19c7b55d4a4338cd3ea5df17054b5dbe051c61f6
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: reference/global.json
+      - name: Alternating NativeAOT actual product wrapper on marked 1000-file synthetic fixture
+        timeout-minutes: 22
+        shell: pwsh
+        run: |
+          $helper = "harness/tests/research/heavy_compare_805/prior_product.py"
+          if ((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash.ToLowerInvariant() -ne '33b58ef42edc5647ec964dd9f0ae7cc4ce6f8411a30ccb098f5e1e95b1991411') { throw "Pinned fixture/acceptance implementation changed" }
+          python -u harness/tests/research/heavy_compare_805/run_product_compare.py --reference reference --candidate candidate --scratch "$env:RUNNER_TEMP/lumine-product-compare"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve numeric NativeAOT product records even on failure
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-805-product-heavy-abba-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lumine-product-compare/evidence/*.json
+          if-no-files-found: warn
+          retention-days: 14
