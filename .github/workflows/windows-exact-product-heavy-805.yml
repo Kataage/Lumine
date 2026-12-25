@@ -1,0 +1,45 @@
+name: Lumine 805 exact product heavy regression
+on:
+  push:
+    branches: [diagnostic/805-exact-product-heavy-dec25]
+permissions:
+  contents: read
+jobs:
+  windows-exact-product:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify unchanged product source and build test harness
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD:src/Lumine.Viewer/ThumbnailViewerControl.cs) -ne '71fb940c02b1333a606c1954dfab9c587ea5ac12') { throw 'Wrong product source blob' }
+          dotnet build tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Measure unchanged product viewer with actual large sources
+        shell: pwsh
+        run: |
+          python -u tests/research/late_idle_heavy_805/run.py "$env:RUNNER_TEMP/lumine-exact-product"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain numeric evidence even on regression
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: exact-product-heavy-${{ github.run_id }}
+          path: ${{ runner.temp }}/lumine-exact-product/evidence/*.json
+          if-no-files-found: warn
+          retention-days: 14
