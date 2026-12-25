@@ -1,0 +1,79 @@
+name: Lumine 843 DoubleFree background candidate experiment
+on:
+  push:
+    branches: [diagnostic/843-doublefree-background-dec25]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows-exploratory:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_USE_MSBUILD_SERVER: '0'
+      MSBUILDDISABLENODEREUSE: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify exact fixture pin and diagnostic query extension
+        shell: pwsh
+        run: |
+          $pilotInput = 'src/Lumine.App/SimilarityPilotInput.cs'
+          if ((Get-FileHash -LiteralPath $pilotInput -Algorithm SHA256).Hash.ToLowerInvariant() -ne '46951805f53207f458a94f0c44c7a13862d5cdc1194cf04b706ba8bc1daaf4c8') { throw 'Original pilot source mismatch' }
+          git apply --check tests/research/doublefree-fixture-only.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture pin patch check failed' }
+          git apply tests/research/doublefree-fixture-only.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture pin patch failed' }
+          if ((Get-FileHash -LiteralPath $pilotInput -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd8716d73f0b034737bc4e6f167cdc9b9c69426a22905ae1ba391a6a2c105588a') { throw 'Diagnostic pin mismatch' }
+          $runtime = 'src/Lumine.App/SimilarityPilotRuntime.cs'
+          if ((Get-FileHash -LiteralPath $runtime -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'c59153a0d074fb6859a23d20ae4faae68866c8990c6361d172fa31f2878fd7c3') { throw 'Original pilot runtime mismatch' }
+          git apply --check tests/research/doublefree-background-runtime-only.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Runtime patch check failed' }
+          git apply tests/research/doublefree-background-runtime-only.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Runtime patch failed' }
+          if ((Get-FileHash -LiteralPath $runtime -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'f1f63b0bacd7f1bff9f0881dc8ffd59e91d6f9e3d3491dcebf16a55e6f605378') { throw 'Runtime diagnostic pin mismatch' }
+          $diff = @(git diff --name-only)
+          if ($diff.Count -ne 2 -or $pilotInput -notin $diff -or $runtime -notin $diff) { throw 'Unexpected product source changes' }
+          git diff --check
+          if ($LASTEXITCODE -ne 0) { throw 'Patch whitespace check failed' }
+      - name: Restore
+        run: dotnet restore Lumine.sln
+      - name: Publish NativeAOT isolated exploratory executable
+        run: dotnet publish src/Lumine.App/Lumine.App.csproj -c Release -r win-x64 --self-contained true --no-restore -o artifacts/native-aot
+      - name: Non-generative optical background and prior primary parity
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        timeout-minutes: 9
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r tests/research/similarity_calibration_requirements_win_843.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Pillow installation failed' }
+          $work = Join-Path $env:RUNNER_TEMP "lumine-doublefree-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $previous = Join-Path $env:RUNNER_TEMP "doublefree-original-$env:GITHUB_RUN_ID.zip"
+          gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/17824112151/zip" > $previous
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $previous).Hash -ne '993aba43769d8bf5fdf23476496b9d424fe7ed714e73c7ab7ade75f481d77fdd') { throw 'Previous numeric artifact mismatch' }
+          python tests/research/run_doublefree_background.py --exe artifacts/native-aot/Lumine.App.exe --work "$work" --evidence artifacts/doublefree-background-numeric --previous-zip "$previous"
+          if ($LASTEXITCODE -ne 0) { throw 'Separate exploratory measurement failed; retain evidence.' }
+      - name: Retain only numeric evidence, never art, catalog, or executable
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-843-doublefree-background-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/doublefree-background-numeric/*.json
+          if-no-files-found: warn
+          retention-days: 14

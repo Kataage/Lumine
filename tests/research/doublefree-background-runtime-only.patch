@@ -1,0 +1,113 @@
+diff --git a/src/Lumine.App/SimilarityPilotRuntime.cs b/src/Lumine.App/SimilarityPilotRuntime.cs
+--- a/src/Lumine.App/SimilarityPilotRuntime.cs
++++ b/src/Lumine.App/SimilarityPilotRuntime.cs
+@@ -146,6 +146,109 @@
+         }
+         token.ThrowIfCancellationRequested();
+         File.Move(pending,ready);
++
++        // Isolated public-art diagnostic: exercise actual optional analysis
++        // and repository query service on the same pinned fixture. The
++        // standard pilot result above remains unmodified.
++        string[] bases=["ang-norm","iris","lucy-norm","pen-norm"];
++        var queryIds=bases.SelectMany(x=>new[]{x,x+"-black"}).ToArray();
++        var priorBackground=await repo.LoadSimilarityBackgroundSnapshotAsync(lib.Id,token).ConfigureAwait(false);
++        if(priorBackground.Analyzed!=0||priorBackground.PrimaryReady!=f.Images.Count)
++            throw new InvalidDataException("Default pilot unexpectedly prepared background evidence.");
++        var primaryEvidence=after.GetEvidence(token);
++        var ranks=new Dictionary<string,(string[] Near,string[] Geometry)>(StringComparer.Ordinal);
++        var radii=f.Radii;
++        async Task<(string[] Near,string[] Geometry)> PrimaryRanks(string id)
++        {
++            var a=assets[id];
++            var n=await service.FindNearCandidatesAsync(before.CatalogIdentity,lib.Id,a.Id,
++                a.SourceRevision,new(radii.NearD,radii.NearP,radii.NearQ,radii.Limit),token).ConfigureAwait(false);
++            var g=await service.FindGeometryCandidatesAsync(before.CatalogIdentity,lib.Id,a.Id,
++                a.SourceRevision,new(radii.GeometryP,radii.GeometryQ,radii.Limit),token).ConfigureAwait(false);
++            if(n.Status!=SimilarityVisualPairStatus.Compared||g.Status!=SimilarityVisualPairStatus.Compared||
++                n.Results is null||g.Results is null)throw new InvalidDataException("Primary query unavailable.");
++            return (n.Results.Candidates.Select(x=>reverse[x.AssetId]).ToArray(),
++                g.Results.Candidates.Select(x=>reverse[x.AssetId]).ToArray());
++        }
++        foreach(string id in queryIds)ranks.Add(id,await PrimaryRanks(id).ConfigureAwait(false));
++        var optionalTimer=Stopwatch.StartNew();
++        foreach(var a in assets.Values)
++        {
++            var result=await service.AnalyzeAsync(lib.Id,a.Id,token,before.CatalogIdentity,
++                a.SourceRevision,includeBackgroundFingerprint:true).ConfigureAwait(false);
++            if(result.Status!=SimilarityAnalysisStatus.Stored)
++                throw new InvalidDataException("Explicit background analysis failed: "+result.Status);
++        }
++        optionalTimer.Stop();
++        var optional=await repo.LoadSimilarityBackgroundSnapshotAsync(lib.Id,token).ConfigureAwait(false);
++        var primaryAfter=await repo.LoadSimilaritySnapshotAsync(lib.Id,token).ConfigureAwait(false);
++        bool primaryEqual=primaryAfter.GetEvidence(token)==primaryEvidence;
++        if(optional.Analyzed!=f.Images.Count||optional.Unknown!=0)
++            throw new InvalidDataException("Incomplete optional background coverage.");
++        string bgPending=Path.Combine(output,"background-result.partial.json");
++        string bgReady=Path.Combine(output,"background-result.json");
++        bool everyRankEqual=true;
++        await using(var stream=new FileStream(bgPending,FileMode.CreateNew,FileAccess.Write,FileShare.None))
++        using(var w=new Utf8JsonWriter(stream,new JsonWriterOptions{Indented=true}))
++        {
++            w.WriteStartObject();
++            w.WriteString("fixture_sha256",SimilarityPilotInput.OracleSha256);
++            w.WriteString("policy_sha256",f.PolicySha256);
++            w.WriteString("program_sha256",exeSha256);
++            w.WriteNumber("primary_ready",optional.PrimaryReady);
++            w.WriteNumber("analyzed_before",priorBackground.Analyzed);
++            w.WriteNumber("analyzed_after",optional.Analyzed);
++            w.WriteNumber("transparent",optional.Transparent);
++            w.WriteNumber("opaque",optional.Opaque);
++            w.WriteNumber("unknown",optional.Unknown);
++            w.WriteNumber("optional_analysis_ms",optionalTimer.Elapsed.TotalMilliseconds);
++            w.WriteBoolean("primary_evidence_equal",primaryEqual);
++            w.WriteStartObject("queries");
++            foreach(string id in queryIds)
++            {
++                token.ThrowIfCancellationRequested();
++                var current=await PrimaryRanks(id).ConfigureAwait(false);
++                var previous=ranks[id];
++                bool same=previous.Near.SequenceEqual(current.Near)&&previous.Geometry.SequenceEqual(current.Geometry);
++                everyRankEqual&=same;
++                var a=assets[id];
++                string expected=id.EndsWith("-black",StringComparison.Ordinal)?id[..^6]:id+"-black";
++                var other=assets[expected];
++                var exact=await service.VerifyExactPairAsync(before.CatalogIdentity,lib.Id,a.Id,a.SourceRevision,
++                    other.Id,other.SourceRevision,token).ConfigureAwait(false);
++                var strict=await service.FindBackgroundCandidatesAsync(before.CatalogIdentity,lib.Id,
++                    a.Id,a.SourceRevision,new(0,0,0,radii.Limit),token).ConfigureAwait(false);
++                var configured=await service.FindBackgroundCandidatesAsync(before.CatalogIdentity,lib.Id,
++                    a.Id,a.SourceRevision,new(radii.NearD,radii.NearP,radii.NearQ,radii.Limit),token).ConfigureAwait(false);
++                w.WriteStartObject(id);
++                w.WriteString("expected",expected);
++                w.WriteBoolean("primary_ranks_equal",same);
++                w.WriteString("exact_status",exact.Status.ToString());
++                w.WriteString("strict_status",strict.Status.ToString());
++                w.WriteString("configured_status",configured.Status.ToString());
++                void WriteRanks(string name,IEnumerable<string> ids)
++                {
++                    w.WriteStartArray(name);foreach(var x in ids)w.WriteStringValue(x);w.WriteEndArray();
++                }
++                WriteRanks("near_before",previous.Near);WriteRanks("near_after",current.Near);
++                WriteRanks("geometry_before",previous.Geometry);WriteRanks("geometry_after",current.Geometry);
++                WriteRanks("strict",strict.Results is { } sr?sr.Candidates.Select(x=>reverse[x.AssetId]):Array.Empty<string>());
++                WriteRanks("configured",configured.Results is { } cr?cr.Candidates.Select(x=>reverse[x.AssetId]):Array.Empty<string>());
++                w.WriteEndObject();
++            }
++            w.WriteEndObject();
++            w.WriteBoolean("all_primary_ranks_equal",everyRankEqual);
++            w.WriteEndObject();await w.FlushAsync(token).ConfigureAwait(false);
++        }
++        foreach(var p in f.Images)
++        {
++            string path=Path.Combine(copy,p.Value.Name);
++            if(SimilarityPilotInput.Digest(SimilarityPilotInput.ReadBounded(path,SimilarityPilotInput.MaxImageBytes))!=p.Value.Sha256)
++                throw new InvalidDataException("Optional analysis changed source bytes: "+p.Key);
++        }
++        File.Move(bgPending,bgReady);
++        if(!primaryEqual||!everyRankEqual)throw new InvalidDataException("Explicit background analysis changed primary evidence or ranks.");
++        host.Log.Write("product-smoke","[similarity-843-doublefree-background] primary parity and supplemental query evidence written");
+         host.Log.Write("product-smoke",$"[similarity-843-real-pilot] {f.Split} result written, ready {after.Ready}/{after.TotalAssets}, {f.Queries.Count} queries.");
+     }
+ }
