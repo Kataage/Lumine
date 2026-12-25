@@ -132,6 +132,16 @@ internal static class MountedBoundaryGuardProbe
                 "Target already demanded or resident before outward input.");
             var beforeOutwardHistory = history.AssertNeverPrepared(targetIds);
             var beforeOutwardLookahead = viewer.LookaheadDiagnostics;
+            var idleProgressiveBefore = viewer.IdleProgressiveRowsPreparedForSmoke;
+            // At a clamped edge the source policy admits only the
+            // opposite source range (two rows in this exact Grid case).
+            // Do not add extra background requests outside that envelope.
+            var allowedRows = Enumerable.Range(geometry.FirstVisibleRow,
+                    geometry.LastVisibleRow - geometry.FirstVisibleRow + 1)
+                .Append(nearest).Append(next).ToHashSet();
+            var outsideIds = Enumerable.Range(1, Count).Select(id => (long)id)
+                .Where(id => !allowedRows.Contains((int)((id - 1) / columns))).ToArray();
+            var outsideRequestsBefore = outsideIds.Select(provider.Requests).ToArray();
 
             var scroller = geometry.Scroller;
             double anchorOffset = scroller.Offset.Y;
@@ -181,6 +191,8 @@ internal static class MountedBoundaryGuardProbe
                     && lookahead.BitmapsPredecoded > beforeOutwardLookahead.BitmapsPredecoded
                     && lookahead.LastScheduledDirection == outward,
                 "No new real fallback predecode at the exact nearest row with outward schedule.");
+            var idleProgressiveAfter = viewer.IdleProgressiveRowsPreparedForSmoke;
+            var outsideRequestsAfter = outsideIds.Select(provider.Requests).ToArray();
             var boundaryReadBeginMs = Stopwatch.GetElapsedTime(outwardTick).TotalMilliseconds;
             var nearestReady = resident.Read(nearestIds);
             var nextReady = resident.Read(targetIds);
@@ -196,9 +208,17 @@ internal static class MountedBoundaryGuardProbe
                 boundaryReadBeginMs, boundaryReadEndMs,
                 beforeOutwardHistory, priorHistory,
                 beforeOutwardLookahead, afterOutwardLookahead = lookahead,
+                idleProgressiveBefore, idleProgressiveAfter,
+                outsideRequestsBefore, outsideRequestsAfter,
                 lookahead.LastPredecodeStartIndex, lookahead.EligibleForPredecode,
                 lookahead.BitmapsPredecoded
             }));
+            Require(idleProgressiveAfter == idleProgressiveBefore,
+                "Clamped outward intent initiated progressive idle preparation.");
+            Require(outsideRequestsBefore.Zip(outsideRequestsAfter)
+                    .All(pair => pair.First.Id == pair.Second.Id &&
+                                 pair.First.Background == pair.Second.Background),
+                "Clamped outward intent admitted background outside the bounded neighbour range.");
             Require(nearestReady.All(x => x.Descriptor && x.Bitmap),
                 "Even the original nearest valid row failed to prepare.");
             Require(targetIds.All(id => !provider.Demanded(id) && provider.CompletedBackground(id) > 0),

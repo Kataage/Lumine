@@ -2447,8 +2447,16 @@ public sealed class ThumbnailViewerControl : UserControl
                         // preferred rows. Retain nearby reverse rows for
                         // quick direction changes; never raise native
                         // decode concurrency or cache limits.
-                        var warmPreferred = plan.PreferredBitmapRows;
-                        var warmOpposite = plan.OppositeBitmapRows;
+                        // A clamped outward gesture falls back to the
+                        // opposite *source* range. Do not reuse the much
+                        // larger forward bitmap horizon on that side.
+                        var boundaryFallback = heading != direction;
+                        var warmPreferred = boundaryFallback
+                            ? Math.Min(plan.PreferredBitmapRows, plan.OppositeSourceRows)
+                            : plan.PreferredBitmapRows;
+                        var warmOpposite = boundaryFallback
+                            ? 0
+                            : plan.OppositeBitmapRows;
                         var rowCount = Math.Max(
                             warmPreferred, warmOpposite);
                         for (var ordinal = 0; ordinal < rowCount; ordinal++)
@@ -2576,8 +2584,13 @@ public sealed class ThumbnailViewerControl : UserControl
             // cancellation on viewport changes still own this work.
             // Far-seek lookahead reaches here only *after* its target has
             // become ready, so the newly visible position wins priority.
+            // A real outward gesture clamped at either library edge
+            // may use the bounded inward neighbour plan above. It is not
+            // inward navigation: do not turn that fallback into a
+            // progressive walk through distant, unrequested originals.
             if (session.Options.PrefetchRows >= 2
-                && plan.PreferredBitmapRows > 0)
+                && plan.PreferredBitmapRows > 0
+                && heading == direction)
             {
                 await Task.Delay(
                     TimeSpan.FromMilliseconds(300),
