@@ -1,0 +1,54 @@
+name: Lumine 843 frozen-policy holdout regression
+on:
+  push:
+    branches: [diagnostic/843-holdout-regression-dec25]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows-holdout-regression:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Retrieve and pin the exact reviewed NativeAOT archive and calibration
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "similarity-843-regression-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $calibration = Join-Path $root 'calibration.zip'
+          $product = Join-Path $root 'product.zip'
+          gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/17821059849/zip" > $calibration
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $calibration).Hash -ne '3d8856e63957517bba63db349f7c08510d3f9cd14e99a8463af3d2e41d0dff4b') { throw 'Exact calibration archive differs or is unavailable.' }
+          gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/17821322965/zip" > $product
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $product).Hash -ne 'fb868c25bf91fe11e2bed0026ca9546374eee9d6f973852c57fec46993168245') { throw 'Exact product archive differs or is unavailable.' }
+          Expand-Archive -LiteralPath $product -DestinationPath (Join-Path $root 'product')
+          $aot = Join-Path $root 'product/artifacts/native-aot'
+          if ((Get-Content -LiteralPath (Join-Path $aot 'revision.txt') -Raw) -ne 'db7e5ccff8d0d6bbffd037c2cbbf27264188feba') { throw 'Wrong product revision' }
+          if ((Get-FileHash -LiteralPath (Join-Path $aot 'Lumine.App.exe')).Hash -ne '6dff5c960915684c69cb47ba821cc061e77b511b8c22441c0c884e9457a1cb77') { throw 'Wrong calibrated exe' }
+          "SIMILARITY_843_REGRESSION_ROOT=$root" >> $env:GITHUB_ENV
+      - name: Measure previously observed public art with unchanged frozen thresholds
+        shell: pwsh
+        run: |
+          $root = $env:SIMILARITY_843_REGRESSION_ROOT
+          $work = Join-Path $env:RUNNER_TEMP "similarity-843-regression-work-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          python -m pip install --require-hashes --only-binary :all: -r tests/research/similarity_calibration_requirements_win_843.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned dependency installation failed.' }
+          python tests/research/run_similarity_holdout_regression_dec25.py --fetch-public-inputs --exe (Join-Path $root 'product/artifacts/native-aot/Lumine.App.exe') --calibration-zip (Join-Path $root 'calibration.zip') --work $work --evidence artifacts/pilot-holdout-regression
+          if ($LASTEXITCODE -ne 0) { throw 'Regression did not produce complete exact evidence.' }
+      - name: Retain numeric JSON only, no input images or DB
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: similarity-843-holdout-regression-${{ github.run_id }}
+          path: artifacts/pilot-holdout-regression/*.json
+          if-no-files-found: warn
+          retention-days: 14
