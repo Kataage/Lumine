@@ -1,0 +1,61 @@
+name: Lumine 843 background snapshot one-scan comparison
+on:
+  push:
+    branches: [diagnostic/843-background-snapshot-dec25]
+permissions:
+  contents: read
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_CLI_USE_MSBUILD_SERVER: '0'
+  MSBUILDDISABLENODEREUSE: '1'
+  GIT_CONFIG_COUNT: '2'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  GIT_CONFIG_KEY_1: core.eol
+  GIT_CONFIG_VALUE_1: lf
+jobs:
+  windows-library-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Apply exact isolated sidecar repository and migration tests
+        shell: pwsh
+        run: ./tests/research/background-snapshot/apply_snapshot.ps1
+      - name: Run complete Library smoke and new sidecar tests
+        run: dotnet run --project tests/Lumine.Library.Smoke/Lumine.Library.Smoke.csproj -c Release
+  windows-store-scale:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Apply exact isolated sidecar repository
+        shell: pwsh
+        run: ./tests/research/background-snapshot/apply_snapshot.ps1
+      - name: Compile NativeAOT SQLite background store probe
+        run: dotnet publish tools/Lumine.Similarity.BackgroundSnapshotProbe/BackgroundSnapshotProbe.csproj -c Release -r win-x64 --self-contained true -p:PublishAot=true -o artifacts/background-store-probe
+      - name: Measure scoped synthetic SQLite snapshots and rank oracle
+        timeout-minutes: 18
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path artifacts/background-store-numeric | Out-Null
+          & artifacts/background-store-probe/BackgroundSnapshotProbe.exe artifacts/background-store-numeric/result.json
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic SQLite scope or rank failure' }
+      - name: Upload numeric-only result
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-843-background-snapshot-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/background-store-numeric/*.json
+          if-no-files-found: warn
+          retention-days: 14
