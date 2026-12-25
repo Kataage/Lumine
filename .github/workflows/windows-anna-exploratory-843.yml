@@ -1,7 +1,7 @@
-name: Lumine 843 separate Anna optical search experiment
+name: Lumine 843 Anna optical hypothesis evidence
 on:
   push:
-    branches: [diagnostic/843-anna-exploratory-dec25]
+    branches: [diagnostic/843-anna-hypotheses-dec25]
 permissions:
   contents: read
 jobs:
@@ -39,7 +39,15 @@ jobs:
           git apply tests/research/anna-fixture-only.patch
           if ($LASTEXITCODE -ne 0) { throw 'Fixture pin patch failed' }
           if ((Get-FileHash -LiteralPath $pilotInput -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'f2d7a96dc728eedbafde77a2a3f48dd8deb4b483775fcb013a697d9e35a458cf') { throw 'Diagnostic pin mismatch' }
-          if (@(git diff --name-only).Count -ne 1 -or (git diff --name-only) -ne $pilotInput) { throw 'Unexpected product source changes' }
+          $pilotRuntime = 'src/Lumine.App/SimilarityPilotRuntime.cs'
+          if ((Get-FileHash -LiteralPath $pilotRuntime -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'c59153a0d074fb6859a23d20ae4faae68866c8990c6361d172fa31f2878fd7c3') { throw 'Original pilot runtime mismatch' }
+          git apply --check tests/research/anna-distance-only.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Numeric evidence patch check failed' }
+          git apply tests/research/anna-distance-only.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Numeric evidence patch failed' }
+          if ((Get-FileHash -LiteralPath $pilotRuntime -Algorithm SHA256).Hash.ToLowerInvariant() -ne '83f05329ea9884ca54a06e288a80dc9bcba35d3074884077fa254c56a42b02c3') { throw 'Diagnostic runtime mismatch' }
+          $changed = @(git diff --name-only)
+          if ($changed.Count -ne 2 -or $changed -notcontains $pilotInput -or $changed -notcontains $pilotRuntime) { throw 'Unexpected product source changes' }
           git diff --check
           if ($LASTEXITCODE -ne 0) { throw 'Patch whitespace check failed' }
       - name: Restore
