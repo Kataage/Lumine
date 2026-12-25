@@ -1,0 +1,191 @@
+{
+  "author": "DoubleFree (Truly Sublime)",
+  "author_page": "https://doublefree.itch.io/4-character-sprites-for-visual-novels",
+  "files": [
+    {
+      "bytes": 38762,
+      "height": 960,
+      "id": "ang-norm",
+      "rgba_sha256": "804d6382791e4e6c1532de6b9c8ab0350b3ff2440acf431469c744b57632aea0",
+      "sha256": "4b17d3f0b28f16d2098294649f79af886b20301b234b50534303b62f99dcda3a",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-ang-norm.webp",
+      "width": 466
+    },
+    {
+      "bytes": 38716,
+      "height": 960,
+      "id": "ang-bored",
+      "rgba_sha256": "9460f338d777f055e592b0a64d4efac54383cc4c682052579748bf7918dc4004",
+      "sha256": "f7b9a737181d9e4d64ab86c377028df834292784f59875751ea2da6e01d28feb",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-ang-bored.webp",
+      "width": 466
+    },
+    {
+      "bytes": 35540,
+      "height": 960,
+      "id": "ang-grrr",
+      "rgba_sha256": "13f0238802d3105f322415554c5cb62217dcc2f68dd8fd1008882eb7d3bab700",
+      "sha256": "da1d33ffa9452755bd3bde378bd16f634cf4884c4285f68869b3c31c1173eec3",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-ang-grrr.webp",
+      "width": 466
+    },
+    {
+      "bytes": 39022,
+      "height": 960,
+      "id": "ang-smirk",
+      "rgba_sha256": "021f02036e24dddb9411a0c28390a9f35714adc3e646cb357e6c741c9c363b52",
+      "sha256": "29478f50203d9a360a26656510acce3b3ca3ebac60575c53cccd818626f5ba67",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-ang-smirk.webp",
+      "width": 466
+    },
+    {
+      "bytes": 38830,
+      "height": 977,
+      "id": "iris",
+      "rgba_sha256": "49165565b9f111178162b0f37a36c1d1253155b1ab25f99e46c9b22adcb46146",
+      "sha256": "fd5ea8debc1e752d98bb44708f6b42bd8375794d3cd567e59548a6706060dce9",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-iris.webp",
+      "width": 365
+    },
+    {
+      "bytes": 61856,
+      "height": 999,
+      "id": "iris-angry",
+      "rgba_sha256": "4f048464d946096fed9437ed6aa0c395d966143288129b9694b363ebd7de7bcf",
+      "sha256": "b04182c7a425f77d5e0943bf9842b42c8aabb5cadc41eab6abebbcf4340cdb9d",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-iris-angry.webp",
+      "width": 409
+    },
+    {
+      "bytes": 55494,
+      "height": 999,
+      "id": "iris-glad",
+      "rgba_sha256": "24da65418f52bda6278ed466a68387adb5a87a1b2e6167fe2ed73110414cf5f6",
+      "sha256": "aa2e9e723449f81099e23257656cb01c764e178281ee0583be6cd81e88fd8f19",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-iris-glad.webp",
+      "width": 416
+    },
+    {
+      "bytes": 28462,
+      "height": 986,
+      "id": "iris-smile",
+      "rgba_sha256": "dc8b928b5787e6e4f7dbdbd59e2143f334d10304ef6c51acca033170f130a065",
+      "sha256": "6d099f0bad9ee769bf16f7481e33ab6202ba5545c15832ef046bf164efa1492b",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-iris-smile.webp",
+      "width": 287
+    },
+    {
+      "bytes": 41604,
+      "height": 834,
+      "id": "lucy-norm",
+      "rgba_sha256": "93005de043e045a1b4f90f799eb1722927f18dc623ac0c797417839a52f709b6",
+      "sha256": "3591c1ccc86300ce8c8f428d2d9899c4714447828476be428cf3f658f8d746a2",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-lucy-norm.webp",
+      "width": 459
+    },
+    {
+      "bytes": 39132,
+      "height": 834,
+      "id": "lucy-dont",
+      "rgba_sha256": "936b548b39dacf91bfcf9bbe407704417d866b386a7b8d30d19719a884d64770",
+      "sha256": "0352c422666d66052836d5bf211bf8028b3bcc86988293b7099e2f5eb1d73083",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-lucy-dont.webp",
+      "width": 459
+    },
+    {
+      "bytes": 39482,
+      "height": 834,
+      "id": "lucy-hate",
+      "rgba_sha256": "12def057a0088fcac13baedaae9a3c9f8092db8df9bee01d1a58c6450c3cd14c",
+      "sha256": "6b9c84cc5d8af1aa7b614efda83311e9566aa6deb2958653039ba47321de9b29",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-lucy-hate.webp",
+      "width": 459
+    },
+    {
+      "bytes": 41648,
+      "height": 834,
+      "id": "lucy-smile",
+      "rgba_sha256": "4a83aabd0f376a4a90624c9f8c6f7faf09a56859e8f7d87b797302f617961f4f",
+      "sha256": "fd94f282d1e193ff89d59356b72ed527f4985a0b92188278edece6fef88cd4c5",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-lucy-smile.webp",
+      "width": 459
+    },
+    {
+      "bytes": 45242,
+      "height": 1076,
+      "id": "pen-norm",
+      "rgba_sha256": "5cd12928b8f99f871b5d7f8ac26a1b680de29e7eb2bcf65e7fd0656914272849",
+      "sha256": "7ba878320632287f7ccf5782067cf487af585f5b952a83dcbb1e7914135b3463",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-pen-norm.webp",
+      "width": 356
+    },
+    {
+      "bytes": 42156,
+      "height": 1072,
+      "id": "pen-glare",
+      "rgba_sha256": "2bcb6f8c093d63adcf0ecf7d51578147459bf82c9df21054844b02a27ecfaaa7",
+      "sha256": "9bc40625ca46a70f842d7fbcf8c085d1fae730400217f6a10d491cbbf8ab8a20",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-pen-glare.webp",
+      "width": 358
+    },
+    {
+      "bytes": 44848,
+      "height": 1076,
+      "id": "pen-laugh",
+      "rgba_sha256": "44928200c0f59dbd8087136a541013aa8300aea0486e7379f34e847de7e305b4",
+      "sha256": "c8d23d4e91cd24a56a7c052eb8740fbc8bab6d0ad576d3876afdb77d70c33ea7",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-pen-laugh.webp",
+      "width": 356
+    },
+    {
+      "bytes": 42644,
+      "height": 1076,
+      "id": "pen-smile",
+      "rgba_sha256": "75d31ed03d5a1906bda2f4921992652a3b3de55dadf364dc64dc2326e726c1d0",
+      "sha256": "f1ba18c239a4efac2179dd21b0228938eaa403328eccdd3b4cdd9c093e55d624",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-pen-smile.webp",
+      "width": 356
+    },
+    {
+      "bytes": 35164,
+      "height": 834,
+      "id": "red-lucy-hate",
+      "rgba_sha256": "b10795308f2c0c37e63dec44b04cd7d2a7849a8e02f84556f1136bcac8106610",
+      "sha256": "002b3833f240005b4233c2b5450027a6ddadfd8731d2304e884e19e9bf6ff8bd",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-red-lucy-hate.webp",
+      "width": 459
+    },
+    {
+      "bytes": 36374,
+      "height": 834,
+      "id": "red-lucy-norm",
+      "rgba_sha256": "6e31584c3fbd3b73bc6a0ddd7dcb9ac21a1bf5c20f6cf76e51f15fe2a820dd01",
+      "sha256": "6550c060be5f9b1bdab0fcd4ec8e59350a79360a7bdabe7641a2f2080025e9a8",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-red-lucy-norm.webp",
+      "width": 459
+    },
+    {
+      "bytes": 34034,
+      "height": 1076,
+      "id": "suit-pen-laugh",
+      "rgba_sha256": "7c28f46cf571e0181d2a78cf3c93136274e5d61af9c38139b98ad9bbb655fbcc",
+      "sha256": "421034f4306bf9bab5e056c8ba631569b08f2480eb705d14cef85a10c09aeed1",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-suit-pen-laugh.webp",
+      "width": 356
+    },
+    {
+      "bytes": 34206,
+      "height": 1076,
+      "id": "suit-pen-norm",
+      "rgba_sha256": "b14738a22cc9b682a14892a74225aef96633aba86862e821e705c8c89e8a36ef",
+      "sha256": "2db0a77a540386ec2cd6084fb113bad384427959f552ccfabb77a3d6e794a20a",
+      "url": "https://handy.moe/assets/moe/sprites/doublefree/ts-sprites-suit-pen-norm.webp",
+      "width": 356
+    }
+  ],
+  "license": "CC0 (author explicitly confirmed on itch.io profile comment)",
+  "license_source": "https://itch.io/profile/doublefree",
+  "mirror_note": "web-sized WebP copies with trimmed margins, not original PNGs",
+  "mirror_page": "https://handy.moe/anime-sprites/doublefree/",
+  "title": "Character Sprites for Visual Novels"
+}

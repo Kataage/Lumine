@@ -1,0 +1,62 @@
+name: Lumine 843 bounded raw registration prototype
+on:
+  push:
+    branches: [diagnostic/843-raw-registration-dec25]
+permissions:
+  contents: read
+jobs:
+  windows-registration:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Publish isolated bounded comparison prototype
+        shell: pwsh
+        run: |
+          dotnet publish tools/Lumine.Similarity.RegistrationScreen/RegistrationScreen.csproj -c Release -r win-x64 --self-contained true -o artifacts/registration
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Recreate identical licensed authored image fixtures
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r tests/research/similarity_calibration_requirements_win_843.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $work = Join-Path $env:RUNNER_TEMP "registration-$env:GITHUB_RUN_ID"
+          New-Item -ItemType Directory -Path $work | Out-Null
+          if ((Get-FileHash tests/research/doublefree-manifest.json).Hash -ne 'f18216c23402f31bc8a8ec843127a607730971cd28f239f1812258200615e2a7') { throw 'DoubleFree manifest pin mismatch' }
+          if ((Get-FileHash tests/research/xcvg-manifest.json).Hash -ne '59e1349cda2686e05995a3dc003ab182a6224cfa01da3f1966c88011822e4008') { throw 'XCVG manifest pin mismatch' }
+          python tests/research/prepare_doublefree_exploratory.py --manifest tests/research/doublefree-manifest.json --raw "$work/df-raw" --out "$work/df" --fetch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/research/prepare_xcvg_exploratory.py --manifest tests/research/xcvg-manifest.json --raw "$work/xcvg-raw" --out "$work/xcvg" --fetch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "REGISTRATION_WORK=$work" >> $env:GITHUB_ENV
+      - name: Compare bounded raw alignment with independent numeric references
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path artifacts/registration-evidence | Out-Null
+          & artifacts/registration/RegistrationScreen.exe "$env:REGISTRATION_WORK/df" "$env:REGISTRATION_WORK/xcvg" tests/research/registration-reference.json artifacts/registration-evidence/result.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain numeric evidence only
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: registration-843-${{ github.run_id }}
+          path: artifacts/registration-evidence/result.json
+          if-no-files-found: warn
+          retention-days: 14

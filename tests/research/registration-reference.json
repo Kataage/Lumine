@@ -1,0 +1,993 @@
+[
+  {
+    "dataset": "doublefree",
+    "oracle_sha256": "0e5d392bef0b77595f79a813ce68416b39e3363065ffea2b2399b7821944317a",
+    "rows": [
+      {
+        "base": "ang-norm",
+        "candidate": "ang-norm-reencode",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "ang-norm",
+        "candidate": "ang-norm-quantized",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 6.883161430595413,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "ang-norm",
+        "candidate": "ang-norm-shift4",
+        "expected_overlap": 0.9914163090128756,
+        "expected_shift": [
+          -4,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "ang-norm",
+        "candidate": "ang-norm-synthetic-shift8",
+        "expected_overlap": 0.9828326180257511,
+        "expected_shift": [
+          -8,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "ang-norm",
+        "candidate": "ang-norm-synthetic-shift16",
+        "expected_overlap": 0.9656652360515021,
+        "expected_shift": [
+          -16,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "ang-norm",
+        "candidate": "ang-bored",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 41.35407399907708,
+        "label": "named_expression_variant"
+      },
+      {
+        "base": "ang-norm",
+        "candidate": "ang-grrr",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 31.59794972544861,
+        "label": "named_expression_variant"
+      },
+      {
+        "base": "ang-norm",
+        "candidate": "ang-smirk",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 27.38673282997239,
+        "label": "named_expression_variant"
+      },
+      {
+        "base": "iris",
+        "candidate": "iris-reencode",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "iris",
+        "candidate": "iris-quantized",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 5.664091250033361,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "iris",
+        "candidate": "iris-shift4",
+        "expected_overlap": 0.989041095890411,
+        "expected_shift": [
+          -4,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "iris",
+        "candidate": "iris-synthetic-shift8",
+        "expected_overlap": 0.9780821917808219,
+        "expected_shift": [
+          -8,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "iris",
+        "candidate": "iris-synthetic-shift16",
+        "expected_overlap": 0.9561643835616438,
+        "expected_shift": [
+          -16,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "lucy-norm",
+        "candidate": "lucy-norm-reencode",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "lucy-norm",
+        "candidate": "lucy-norm-quantized",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 5.760744845249004,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "lucy-norm",
+        "candidate": "lucy-norm-shift4",
+        "expected_overlap": 0.9912854030501089,
+        "expected_shift": [
+          -4,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "lucy-norm",
+        "candidate": "lucy-norm-synthetic-shift8",
+        "expected_overlap": 0.9825708061002179,
+        "expected_shift": [
+          -8,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "lucy-norm",
+        "candidate": "lucy-norm-synthetic-shift16",
+        "expected_overlap": 0.9651416122004357,
+        "expected_shift": [
+          -16,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "lucy-norm",
+        "candidate": "lucy-dont",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 77.0739509380194,
+        "label": "named_expression_variant"
+      },
+      {
+        "base": "lucy-norm",
+        "candidate": "lucy-hate",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 51.35464373477786,
+        "label": "named_expression_variant"
+      },
+      {
+        "base": "lucy-norm",
+        "candidate": "lucy-smile",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 42.4533191352646,
+        "label": "named_expression_variant"
+      },
+      {
+        "base": "lucy-norm",
+        "candidate": "red-lucy-hate",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 155.03204617281153,
+        "label": "named_outfit_variant"
+      },
+      {
+        "base": "lucy-norm",
+        "candidate": "red-lucy-norm",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 155.03204617281153,
+        "label": "named_outfit_variant"
+      },
+      {
+        "base": "pen-norm",
+        "candidate": "pen-norm-reencode",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "pen-norm",
+        "candidate": "pen-norm-quantized",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 7.14432926643341,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "pen-norm",
+        "candidate": "pen-norm-shift4",
+        "expected_overlap": 0.9887640449438202,
+        "expected_shift": [
+          -4,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "pen-norm",
+        "candidate": "pen-norm-synthetic-shift8",
+        "expected_overlap": 0.9775280898876404,
+        "expected_shift": [
+          -8,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "pen-norm",
+        "candidate": "pen-norm-synthetic-shift16",
+        "expected_overlap": 0.9550561797752809,
+        "expected_shift": [
+          -16,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "pen-norm",
+        "candidate": "pen-laugh",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 116.67291104432144,
+        "label": "named_expression_variant"
+      },
+      {
+        "base": "pen-norm",
+        "candidate": "pen-smile",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 31.23395720528648,
+        "label": "named_expression_variant"
+      },
+      {
+        "base": "pen-norm",
+        "candidate": "suit-pen-laugh",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 206.56549951864437,
+        "label": "named_outfit_variant"
+      },
+      {
+        "base": "pen-norm",
+        "candidate": "suit-pen-norm",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 206.56549951864437,
+        "label": "named_outfit_variant"
+      }
+    ]
+  },
+  {
+    "dataset": "xcvg",
+    "oracle_sha256": "dbcb0b362f399a6ed1766dec53bd15a92da16952c46b77ca240367f36d8b9b79",
+    "rows": [
+      {
+        "base": "gina",
+        "candidate": "gina-reencode",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "gina",
+        "candidate": "gina-shift4",
+        "expected_overlap": 0.9933333333333333,
+        "expected_shift": [
+          -4,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "gina",
+        "candidate": "gina-quantized",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 6.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "gina",
+        "candidate": "gina-synthetic-shift8",
+        "expected_overlap": 0.9866666666666667,
+        "expected_shift": [
+          -8,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "gina",
+        "candidate": "gina-synthetic-shift16",
+        "expected_overlap": 0.9733333333333334,
+        "expected_shift": [
+          -16,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "gina",
+        "candidate": "gina-talk",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 9.543245048581145,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "mitch",
+        "candidate": "mitch-reencode",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "mitch",
+        "candidate": "mitch-shift4",
+        "expected_overlap": 0.99,
+        "expected_shift": [
+          -4,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "mitch",
+        "candidate": "mitch-quantized",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 4.666666507720947,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "mitch",
+        "candidate": "mitch-synthetic-shift8",
+        "expected_overlap": 0.98,
+        "expected_shift": [
+          -8,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "mitch",
+        "candidate": "mitch-synthetic-shift16",
+        "expected_overlap": 0.96,
+        "expected_shift": [
+          -16,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "mitch",
+        "candidate": "mitch-angry",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 18.23162234966357,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "mitch",
+        "candidate": "mitch-pale",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 15.015154224256111,
+        "label": "named_other_variant"
+      },
+      {
+        "base": "mitch",
+        "candidate": "mitch-pale-reversed",
+        "expected_overlap": 0.9633916666666666,
+        "expected_shift": [
+          14,
+          -1
+        ],
+        "expected_top4": 204.0,
+        "label": "named_other_variant"
+      },
+      {
+        "base": "mitch",
+        "candidate": "mitch-pale-talk",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 24.713085072243263,
+        "label": "named_other_variant"
+      },
+      {
+        "base": "mitch",
+        "candidate": "mitch-reversed",
+        "expected_overlap": 0.9658875,
+        "expected_shift": [
+          13,
+          -1
+        ],
+        "expected_top4": 204.0,
+        "label": "named_other_variant"
+      },
+      {
+        "base": "mitch",
+        "candidate": "mitch-talk",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 21.653818244393538,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "mitch",
+        "candidate": "mitch-tense",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 9.248903715819644,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "mitch",
+        "candidate": "mitch-terrified",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 24.058889025547174,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "mitch",
+        "candidate": "mitch-whisper",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 7.339828093685762,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "mitch",
+        "candidate": "mitch-yelling",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 30.91900988808635,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "nguyen",
+        "candidate": "nguyen-reencode",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "nguyen",
+        "candidate": "nguyen-shift4",
+        "expected_overlap": 0.990909090909091,
+        "expected_shift": [
+          -4,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "nguyen",
+        "candidate": "nguyen-quantized",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 5.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "nguyen",
+        "candidate": "nguyen-synthetic-shift8",
+        "expected_overlap": 0.9818181818181818,
+        "expected_shift": [
+          -8,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "nguyen",
+        "candidate": "nguyen-synthetic-shift16",
+        "expected_overlap": 0.9636363636363636,
+        "expected_shift": [
+          -16,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "nguyen",
+        "candidate": "nguyen-talk",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 12.402083234472588,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "sakura",
+        "candidate": "sakura-reencode",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "sakura",
+        "candidate": "sakura-shift4",
+        "expected_overlap": 0.9894736842105263,
+        "expected_shift": [
+          -4,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "sakura",
+        "candidate": "sakura-quantized",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 6.59119706889659,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "sakura",
+        "candidate": "sakura-synthetic-shift8",
+        "expected_overlap": 0.9789473684210527,
+        "expected_shift": [
+          -8,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "sakura",
+        "candidate": "sakura-synthetic-shift16",
+        "expected_overlap": 0.9578947368421052,
+        "expected_shift": [
+          -16,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "sakura",
+        "candidate": "sakura-talk",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 14.006804168023645,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "steph",
+        "candidate": "steph-reencode",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "steph",
+        "candidate": "steph-shift4",
+        "expected_overlap": 0.9894736842105263,
+        "expected_shift": [
+          -4,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "steph",
+        "candidate": "steph-quantized",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 5.654935567180791,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "steph",
+        "candidate": "steph-synthetic-shift8",
+        "expected_overlap": 0.9789473684210527,
+        "expected_shift": [
+          -8,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "steph",
+        "candidate": "steph-synthetic-shift16",
+        "expected_overlap": 0.9578947368421052,
+        "expected_shift": [
+          -16,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "steph",
+        "candidate": "steph-concerned",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 25.14985352231745,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "steph",
+        "candidate": "steph-happytalk",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 16.50445215629809,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "steph",
+        "candidate": "steph-panicked",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 20.974780701754383,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "steph",
+        "candidate": "steph-talk",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 13.323697331229276,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "steph",
+        "candidate": "steph-terrified",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 38.299706673508055,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "steve",
+        "candidate": "steve-reencode",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "steve",
+        "candidate": "steve-shift4",
+        "expected_overlap": 0.9866666666666667,
+        "expected_shift": [
+          -4,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "steve",
+        "candidate": "steve-quantized",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 4.666666507720947,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "steve",
+        "candidate": "steve-synthetic-shift8",
+        "expected_overlap": 0.9733333333333334,
+        "expected_shift": [
+          -8,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "steve",
+        "candidate": "steve-synthetic-shift16",
+        "expected_overlap": 0.95,
+        "expected_shift": [
+          -15,
+          0
+        ],
+        "expected_top4": 58.8449317820588,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "steve",
+        "candidate": "steve-neutral",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 16.949707379257468,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "steve",
+        "candidate": "steve-sad",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 18.48201732077794,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "steve",
+        "candidate": "steve-terrified",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 54.90964907372904,
+        "label": "named_local_variant"
+      },
+      {
+        "base": "tiff",
+        "candidate": "tiff-reencode",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "tiff",
+        "candidate": "tiff-shift4",
+        "expected_overlap": 0.9894736842105263,
+        "expected_shift": [
+          -4,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "tiff",
+        "candidate": "tiff-quantized",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 6.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "tiff",
+        "candidate": "tiff-synthetic-shift8",
+        "expected_overlap": 0.9789473684210527,
+        "expected_shift": [
+          -8,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "tiff",
+        "candidate": "tiff-synthetic-shift16",
+        "expected_overlap": 0.9578947368421052,
+        "expected_shift": [
+          -16,
+          0
+        ],
+        "expected_top4": 0.0,
+        "label": "ordinary_control"
+      },
+      {
+        "base": "tiff",
+        "candidate": "tiff-talk",
+        "expected_overlap": 1.0,
+        "expected_shift": [
+          0,
+          0
+        ],
+        "expected_top4": 17.649255309188575,
+        "label": "named_local_variant"
+      }
+    ]
+  }
+]
