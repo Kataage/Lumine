@@ -1,0 +1,199 @@
+diff --git a/src/Lumine.Library/LibraryDatabase.cs b/src/Lumine.Library/LibraryDatabase.cs
+index 77c75cf..bde312d 100644
+--- a/src/Lumine.Library/LibraryDatabase.cs
++++ b/src/Lumine.Library/LibraryDatabase.cs
+@@ -747,6 +747,28 @@ public sealed class LibraryDatabase
+                    OR (status IN (2,3) AND fingerprint IS NULL)),
+                 FOREIGN KEY(asset_id) REFERENCES assets(id) ON DELETE CASCADE
+             );
++            """),
++        new(
++            17,
++            "asset-similarity-background-signatures",
++            """
++            -- Optional derived evidence, no backfill, no startup extraction.
++            -- Exact current primary bytes and stamp are part of eligibility.
++            CREATE TABLE asset_similarity_background_signature (
++                asset_id INTEGER PRIMARY KEY,
++                source_revision INTEGER NOT NULL CHECK(source_revision > 0),
++                source_size INTEGER NOT NULL CHECK(source_size >= 0),
++                source_modified_utc_ticks INTEGER NOT NULL,
++                source_identity TEXT NOT NULL CHECK(length(source_identity) BETWEEN 18 AND 80),
++                primary_descriptor_version INTEGER NOT NULL CHECK(primary_descriptor_version > 0),
++                background_descriptor_version INTEGER NOT NULL CHECK(background_descriptor_version > 0),
++                primary_fingerprint BLOB NOT NULL CHECK(typeof(primary_fingerprint)='blob' AND length(primary_fingerprint)=48),
++                status INTEGER NOT NULL CHECK(status IN (1,2)),
++                fingerprint BLOB NULL,
++                CHECK((status=1 AND fingerprint IS NULL)
++                   OR (status=2 AND typeof(fingerprint)='blob' AND length(fingerprint)=48)),
++                FOREIGN KEY(asset_id) REFERENCES asset_similarity_signature(asset_id) ON DELETE CASCADE
++            );
+             """)
+     ];
+ 
+diff --git a/src/Lumine.Library/LibraryRepository.Similarity.cs b/src/Lumine.Library/LibraryRepository.Similarity.cs
+index 37079bb..53c0956 100644
+--- a/src/Lumine.Library/LibraryRepository.Similarity.cs
++++ b/src/Lumine.Library/LibraryRepository.Similarity.cs
+@@ -269,7 +269,7 @@ public sealed partial class LibraryRepository
+     // both records atomically or neither. No filesystem access here.
+     public async Task<bool> StoreSimilaritySignatureAsync(SimilaritySourceStamp stamp,
+         SimilaritySignatureStatus status,SimilarityFingerprint? fingerprint,CancellationToken token=default,
+-        AssetTechnicalMetadata? discoveredTechnical=null)
++        AssetTechnicalMetadata? discoveredTechnical=null, SimilarityBackgroundSignature? background=null)
+     {
+         ArgumentNullException.ThrowIfNull(stamp);
+         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(stamp.LibraryId);
+@@ -289,6 +289,12 @@ public sealed partial class LibraryRepository
+              technical.RawWidth<=0 || technical.RawHeight<=0 || string.IsNullOrWhiteSpace(technical.Format) ||
+              technical.Format.Length>64 || !string.Equals(technical.SourceIdentity,stamp.Identity,StringComparison.Ordinal)))
+             throw new ArgumentException("Discovered technical evidence must match the verified ready source.",nameof(discoveredTechnical));
++        if(background is not null && (status!=SimilaritySignatureStatus.Ready ||
++            background.Status is not (SimilarityBackgroundStatus.Opaque or SimilarityBackgroundStatus.Transparent) ||
++            (background.Status==SimilarityBackgroundStatus.Transparent)!=background.Fingerprint.HasValue))
++            throw new ArgumentException("Background signature status and payload disagree.",nameof(background));
++        byte[]? backgroundPayload=background?.Fingerprint is { } alternate
++            ? SimilarityDescriptorContract.Encode(alternate):null;
+         byte[]? payload=fingerprint is { } h?SimilarityDescriptorContract.Encode(h):null;
+         token.ThrowIfCancellationRequested();
+         await using var c=await _database.OpenConnectionAsync(token).ConfigureAwait(false);
+@@ -367,6 +373,10 @@ public sealed partial class LibraryRepository
+         int written=await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+         token.ThrowIfCancellationRequested();
+         if(written!=1){tx.Rollback();return false;}
++        if(background is not null && !await StoreBackgroundSignatureOnConnectionAsync(c,tx,stamp,background,
++            backgroundPayload,token).ConfigureAwait(false))
++        {tx.Rollback();return false;}
++        token.ThrowIfCancellationRequested();
+         tx.Commit();return true;
+     }
+ 
+diff --git a/tests/Lumine.Library.Smoke/GenerationMetadataPersistenceSmoke.cs b/tests/Lumine.Library.Smoke/GenerationMetadataPersistenceSmoke.cs
+index 59770a3..02644a6 100644
+--- a/tests/Lumine.Library.Smoke/GenerationMetadataPersistenceSmoke.cs
++++ b/tests/Lumine.Library.Smoke/GenerationMetadataPersistenceSmoke.cs
+@@ -146,7 +146,7 @@ internal static class GenerationMetadataPersistenceSmoke
+         await using (var connection = await reopened.OpenConnectionAsync(CancellationToken.None))
+         {
+             await using var command = connection.CreateCommand();
+-            command.CommandText = "DROP TABLE asset_similarity_signature; DROP TABLE saved_search_catalog_identity; DROP TABLE saved_search_override; DROP TABLE saved_search; DROP TABLE generation_search_value; DROP TABLE generation_search_stage; DROP TABLE generation_search_term; DROP TABLE generation_search_document; DROP TABLE asset_generation_metadata; DELETE FROM schema_migrations WHERE version>=11;";
++            command.CommandText = "DROP TABLE asset_similarity_background_signature; DROP TABLE asset_similarity_signature; DROP TABLE saved_search_catalog_identity; DROP TABLE saved_search_override; DROP TABLE saved_search; DROP TABLE generation_search_value; DROP TABLE generation_search_stage; DROP TABLE generation_search_term; DROP TABLE generation_search_document; DROP TABLE asset_generation_metadata; DELETE FROM schema_migrations WHERE version>=11;";
+             await command.ExecuteNonQueryAsync();
+         }
+         await reopened.InitializeAsync();
+diff --git a/tests/Lumine.Library.Smoke/GenerationSearchMigrationSmoke.cs b/tests/Lumine.Library.Smoke/GenerationSearchMigrationSmoke.cs
+index 7d61730..4fc6882 100644
+--- a/tests/Lumine.Library.Smoke/GenerationSearchMigrationSmoke.cs
++++ b/tests/Lumine.Library.Smoke/GenerationSearchMigrationSmoke.cs
+@@ -47,6 +47,7 @@ internal static class GenerationSearchMigrationSmoke
+         // Produce an exact v12 shape from the real migration chain, leaving all
+         // source/user data intact. No handcrafted alternate legacy schema.
+         await ExecuteAsync(db,"""
++            DROP TABLE asset_similarity_background_signature;
+             DROP TABLE asset_similarity_signature;
+             DROP TABLE saved_search_catalog_identity;
+             DROP TABLE saved_search_override;
+@@ -73,7 +74,7 @@ internal static class GenerationSearchMigrationSmoke
+         db=new LibraryDatabase(db.DatabasePath);
+         await db.InitializeAsync();await db.InitializeAsync();
+         repo=new LibraryRepository(db);
+-        Require(await ScalarAsync(db,"SELECT max(version) FROM schema_migrations")=="16","v12 upgrade through v16");
++        Require(await ScalarAsync(db,"SELECT max(version) FROM schema_migrations")=="17","v12 upgrade through v17");
+         Require(await ScalarAsync(db,envelopeSql)==before,"byte-exact cache retained");
+         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_document")=="0","no startup backfill");
+         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term")=="0","no startup dictionary");
+diff --git a/tests/Lumine.Library.Smoke/GenerationStorageIntegrationSmoke.cs b/tests/Lumine.Library.Smoke/GenerationStorageIntegrationSmoke.cs
+index 4f11e22..71ef546 100644
+--- a/tests/Lumine.Library.Smoke/GenerationStorageIntegrationSmoke.cs
++++ b/tests/Lumine.Library.Smoke/GenerationStorageIntegrationSmoke.cs
+@@ -50,7 +50,7 @@ internal static class GenerationStorageIntegrationSmoke
+         await using(var connection=await db.OpenConnectionAsync(CancellationToken.None))
+         {
+             await using var command=connection.CreateCommand();
+-            command.CommandText="DROP TABLE asset_similarity_signature; DROP TABLE saved_search_catalog_identity; DROP TABLE saved_search_override; DROP TABLE saved_search; DROP TABLE generation_search_value; DROP TABLE generation_search_stage; DROP TABLE generation_search_term; DROP TABLE generation_search_document; ALTER TABLE asset_generation_metadata DROP COLUMN storage_encoding; DELETE FROM schema_migrations WHERE version>=12;";
++            command.CommandText="DROP TABLE asset_similarity_background_signature; DROP TABLE asset_similarity_signature; DROP TABLE saved_search_catalog_identity; DROP TABLE saved_search_override; DROP TABLE saved_search; DROP TABLE generation_search_value; DROP TABLE generation_search_stage; DROP TABLE generation_search_term; DROP TABLE generation_search_document; ALTER TABLE asset_generation_metadata DROP COLUMN storage_encoding; DELETE FROM schema_migrations WHERE version>=12;";
+             await command.ExecuteNonQueryAsync();
+             command.CommandText="SELECT max(version) FROM schema_migrations;";
+             Require(Convert.ToInt64(await command.ExecuteScalarAsync())==11,"exact v11 migration history");
+diff --git a/tests/Lumine.Library.Smoke/Program.cs b/tests/Lumine.Library.Smoke/Program.cs
+index 5be1815..2a17afe 100644
+--- a/tests/Lumine.Library.Smoke/Program.cs
++++ b/tests/Lumine.Library.Smoke/Program.cs
+@@ -205,11 +205,12 @@ try
+ {
+     var database = new LibraryDatabase(databasePath);
+     await database.InitializeAsync();
+-    Require(LibraryDatabase.SupportedSchemaVersion == 16, "Unexpected Library schema version.");
++    Require(LibraryDatabase.SupportedSchemaVersion == 17, "Unexpected Library schema version.");
+ 
+     await TagDictionaryStoreSmoke.RunAsync(tempRoot);
+     await AssignedTagQuerySmoke.RunAsync(tempRoot);
+     await SimilarityPersistenceSmoke.RunAsync(tempRoot);
++    await SimilarityBackgroundPersistenceSmoke.RunAsync(tempRoot);
+     await GenerationMetadataPersistenceSmoke.RunAsync(tempRoot);
+     await GenerationMetadataDiscoverySmoke.RunAsync(tempRoot);
+     await GenerationSearchMigrationSmoke.RunAsync(tempRoot);
+@@ -2892,7 +2893,7 @@ try
+         await legacyConnection.OpenAsync();
+         await using var migration = legacyConnection.CreateCommand();
+         migration.CommandText = "SELECT MAX(version) FROM schema_migrations;";
+-        Require(Convert.ToInt32(await migration.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 16, "v1 database did not migrate to v16.");
++        Require(Convert.ToInt32(await migration.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 17, "v1 database did not migrate to v17.");
+ 
+         await using var asset = legacyConnection.CreateCommand();
+         asset.CommandText = "SELECT id, source_revision, width, height, observed_generation FROM assets WHERE relative_path = 'legacy.jpg';";
+@@ -2988,6 +2989,7 @@ try
+             v8Connection.CreateCommand();
+         downgrade.CommandText =
+             """
++            DROP TABLE asset_similarity_background_signature;
+             DROP TABLE asset_similarity_signature;
+             DROP TABLE saved_search_catalog_identity;
+             DROP TABLE saved_search_override;
+diff --git a/tests/Lumine.Library.Smoke/SavedSearchCatalogIdentitySmoke.cs b/tests/Lumine.Library.Smoke/SavedSearchCatalogIdentitySmoke.cs
+index dac8247..71e399e 100644
+--- a/tests/Lumine.Library.Smoke/SavedSearchCatalogIdentitySmoke.cs
++++ b/tests/Lumine.Library.Smoke/SavedSearchCatalogIdentitySmoke.cs
+@@ -32,7 +32,7 @@ internal static class SavedSearchCatalogIdentitySmoke
+         await using(var c=await db.OpenConnectionAsync(CancellationToken.None))
+         {
+             await using var cmd=c.CreateCommand();
+-            cmd.CommandText="DROP TABLE asset_similarity_signature; DROP TABLE saved_search_catalog_identity; DELETE FROM schema_migrations WHERE version>=15;";
++            cmd.CommandText="DROP TABLE asset_similarity_background_signature; DROP TABLE asset_similarity_signature; DROP TABLE saved_search_catalog_identity; DELETE FROM schema_migrations WHERE version>=15;";
+             await cmd.ExecuteNonQueryAsync();
+         }
+         Require(await Scalar(db,"SELECT max(version) FROM schema_migrations")=="14","exact v14 migration history");
+diff --git a/tests/Lumine.Library.Smoke/SavedSearchPersistenceSmoke.cs b/tests/Lumine.Library.Smoke/SavedSearchPersistenceSmoke.cs
+index cc23965..7458d26 100644
+--- a/tests/Lumine.Library.Smoke/SavedSearchPersistenceSmoke.cs
++++ b/tests/Lumine.Library.Smoke/SavedSearchPersistenceSmoke.cs
+@@ -43,6 +43,7 @@ internal static class SavedSearchPersistenceSmoke
+         // Recreate actual v13 shape and inject late DDL conflict. Existing
+         // source/user data and migration history must be unchanged on failure.
+         await Execute(db, """
++            DROP TABLE asset_similarity_background_signature;
+             DROP TABLE asset_similarity_signature;
+             DROP TABLE saved_search_catalog_identity;
+             DROP TABLE saved_search_override;
+@@ -56,7 +57,7 @@ internal static class SavedSearchPersistenceSmoke
+         Require(await Scalar(db, "SELECT count(*) FROM sqlite_master WHERE name='saved_search'") == "0", "rollback DDL");
+         await Execute(db, "DROP TABLE saved_search_override;");
+         await db.InitializeAsync(); await db.InitializeAsync();
+-        Require(await Scalar(db, "SELECT max(version) FROM schema_migrations") == "16", "v14-v16 migration");
++        Require(await Scalar(db, "SELECT max(version) FROM schema_migrations") == "17", "v14-v17 migration");
+         Require(await Scalar(db, "SELECT count(*) FROM saved_search") == "0" &&
+             await Scalar(db, "SELECT count(*) FROM saved_search_override") == "0", "no backfill");
+         Require(await repo.GetUserMetadataAsync(library.Id, asset.Id) is {Rating:4, Favorite:true, Notes:"keep"}, "user data preserved");
+diff --git a/tests/Lumine.Library.Smoke/SimilarityPersistenceSmoke.cs b/tests/Lumine.Library.Smoke/SimilarityPersistenceSmoke.cs
+index d0c095f..ffb0b77 100644
+--- a/tests/Lumine.Library.Smoke/SimilarityPersistenceSmoke.cs
++++ b/tests/Lumine.Library.Smoke/SimilarityPersistenceSmoke.cs
+@@ -246,7 +246,7 @@ internal static class SimilarityPersistenceSmoke
+         await using(var conn=await db.OpenConnectionAsync(CancellationToken.None))
+         await using(var cmd=conn.CreateCommand())
+         {
+-            cmd.CommandText="DROP TABLE asset_similarity_signature; DELETE FROM schema_migrations WHERE version=16;";
++            cmd.CommandText="DROP TABLE asset_similarity_background_signature; DROP TABLE asset_similarity_signature; DELETE FROM schema_migrations WHERE version>=16;";
+             await cmd.ExecuteNonQueryAsync();
+         }
+         await db.InitializeAsync();
