@@ -142,7 +142,9 @@ writer.WriteNumber("legacy_and_optional_both_inputs_ms",loadClock.Elapsed.TotalM
 writer.WriteNumber("allocated_working_bytes",allocated);writer.WriteNumber("process_peak_working_set",Process.GetCurrentProcess().PeakWorkingSet64);
 WriteResult(writer,big,watch.Elapsed.TotalMilliseconds);writer.WriteEndObject();
 var over=await Extra("over-budget",false);var flat=await Extra("flat");
-bool tied=SimilarityRegistrationComparer.Compare(flat!,flat!,token).ExactObjectiveTie;
+var flatResult=SimilarityRegistrationComparer.Compare(flat!,flat!,token);
+bool tied=flatResult.ExactObjectiveTie;
+bool transparentLoss=flatResult.Registered.AlphaLossLeft==0&&flatResult.Registered.AlphaLossRight==0&&flatResult.Unregistered.AlphaLossLeft==0&&flatResult.Unregistered.AlphaLossRight==0;
 bool shape=false,cancel=false,callback=false,extractCancel=false;
 try{SimilarityRegistrationComparer.Compare(large!,flat!,token);}catch(ArgumentException){shape=true;}
 using(var c=new CancellationTokenSource())
@@ -159,9 +161,10 @@ using(var c=new CancellationTokenSource())
 writer.WriteBoolean("pre_cancel",cancel);writer.WriteBoolean("extract_pre_cancel_no_callback",extractCancel&&!callback);
 writer.WriteBoolean("over_budget_optional_null",over is null);writer.WriteBoolean("different_canvas_rejected",shape);
 writer.WriteBoolean("ambiguous_flat_tie_observed",tied);
+writer.WriteBoolean("transparent_no_omitted_opacity",transparentLoss);
 writer.WriteNumber("default_raw_absent",defaultRawAbsent);writer.WriteNumber("raw_captured",rawCaptured);
 writer.WriteNumber("ordinary_parity",parity);writer.WriteEndObject();await writer.FlushAsync(token);
-if(failures!=0||!largePass||!cancel||!extractCancel||callback||over is not null||!shape||!tied)Environment.ExitCode=2;
+if(failures!=0||!largePass||!cancel||!extractCancel||callback||over is not null||!shape||!tied||!transparentLoss)Environment.ExitCode=2;
 static void WriteResult(Utf8JsonWriter w,SimilarityRegistrationEvidence r,double ms)
 {
     w.WriteNumber("shift_x",r.ShiftX);w.WriteNumber("shift_y",r.ShiftY);

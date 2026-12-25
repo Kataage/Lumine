@@ -142,8 +142,8 @@ public static class SimilarityRegistrationComparer
         var values=new List<double>(1024);
         for(int c=0;c<1024;c++)if(counts[c]>0)values.Add(sums[c]/counts[c]);
         values.Sort();
-        return new(n/(double)((long)w*h),1-insideA/(double)Math.Max(1,alphaA),
-            1-insideB/(double)Math.Max(1,alphaB),all/Math.Max(1,n),values[^1],
+        return new(n/(double)((long)w*h),alphaA==0?0:1-insideA/(double)alphaA,
+            alphaB==0?0:1-insideB/(double)alphaB,all/Math.Max(1,n),values[^1],
             values.Skip(Math.Max(0,values.Count-4)).Average());
     }
 }
