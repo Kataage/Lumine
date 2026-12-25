@@ -1,0 +1,51 @@
+name: Lumine 843 separate background supplement screen
+on:
+  push:
+    branches: [diagnostic/843-background-supplement-dec25]
+permissions:
+  contents: read
+jobs:
+  windows-nativeaot:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_USE_MSBUILD_SERVER: '0'
+      MSBUILDDISABLENODEREUSE: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Compile isolated NativeAOT probe with unchanged image and core code
+        run: dotnet publish tools/Lumine.Similarity.BackgroundScreen/BackgroundScreen.csproj -c Release -r win-x64 --self-contained true -o artifacts/background-probe
+      - name: Reproduce exact pinned public art and compare separate candidate lanes
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r tests/research/similarity_calibration_requirements_win_843.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Pillow dependency failed' }
+          $work = Join-Path $env:RUNNER_TEMP "lumine-background-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $work | Out-Null
+          python tests/research/prepare_xcvg_exploratory.py --manifest tests/research/xcvg-manifest.json --raw "$work/raw" --out "$work/fixture" --fetch
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned source retrieval failed' }
+          python tests/research/make_background_alternatives.py --fixture "$work/fixture" --out "$work/alternatives"
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned alternative fixture failed' }
+          New-Item -ItemType Directory -Path artifacts/background-numeric | Out-Null
+          & artifacts/background-probe/BackgroundScreen.exe "$work/fixture" "$work/alternatives" tests/research/xcvg-background-reference.json artifacts/background-numeric/result.json
+          if ($LASTEXITCODE -ne 0) { throw 'Separate candidate comparison failed' }
+      - name: Upload numeric-only result
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-843-background-screen-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/background-numeric/*.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,175 @@
+{
+  "fixture_sha256": "dbcb0b362f399a6ed1766dec53bd15a92da16952c46b77ca240367f36d8b9b79",
+  "policy_sha256": "131f34555f6db6ce595b085acd79286a32e8076c75e64fbc065dce6cdd185273",
+  "program_sha256": "6be51a419c5a358dd75489a74a2c9c811363d275f5a3b451faf7bb5a12cb1199",
+  "queries": {
+    "gina": {
+      "geometry": [
+        "gina-copy",
+        "gina-reencode",
+        "gina-white",
+        "gina-talk",
+        "gina-resize",
+        "gina-shift4",
+        "gina-mirror",
+        "gina-crop"
+      ],
+      "near": [
+        "gina-copy",
+        "gina-reencode",
+        "gina-white",
+        "gina-talk",
+        "gina-resize",
+        "gina-shift4"
+      ]
+    },
+    "mitch": {
+      "geometry": [
+        "mitch-angry",
+        "mitch-copy",
+        "mitch-reencode",
+        "mitch-tense",
+        "mitch-whisper",
+        "mitch-white",
+        "mitch-terrified",
+        "mitch-talk",
+        "mitch-yelling",
+        "mitch-crop",
+        "mitch-pale",
+        "mitch-pale-talk",
+        "mitch-mirror",
+        "mitch-resize",
+        "mitch-shift4",
+        "mitch-reversed",
+        "mitch-pale-reversed"
+      ],
+      "near": [
+        "mitch-angry",
+        "mitch-copy",
+        "mitch-reencode",
+        "mitch-tense",
+        "mitch-whisper",
+        "mitch-white",
+        "mitch-terrified",
+        "mitch-talk",
+        "mitch-pale",
+        "mitch-pale-talk",
+        "mitch-yelling",
+        "mitch-shift4",
+        "mitch-resize"
+      ]
+    },
+    "nguyen": {
+      "geometry": [
+        "nguyen-copy",
+        "nguyen-reencode",
+        "nguyen-white",
+        "nguyen-talk",
+        "nguyen-mirror",
+        "nguyen-resize",
+        "nguyen-shift4",
+        "nguyen-crop"
+      ],
+      "near": [
+        "nguyen-copy",
+        "nguyen-reencode",
+        "nguyen-white",
+        "nguyen-talk",
+        "nguyen-resize",
+        "nguyen-shift4"
+      ]
+    },
+    "sakura": {
+      "geometry": [
+        "sakura-copy",
+        "sakura-reencode",
+        "sakura-talk",
+        "sakura-white",
+        "sakura-crop",
+        "sakura-mirror",
+        "sakura-resize",
+        "sakura-shift4"
+      ],
+      "near": [
+        "sakura-copy",
+        "sakura-reencode",
+        "sakura-talk",
+        "sakura-white",
+        "sakura-resize",
+        "sakura-shift4"
+      ]
+    },
+    "steph": {
+      "geometry": [
+        "steph-copy",
+        "steph-reencode",
+        "steph-white",
+        "steph-panicked",
+        "steph-concerned",
+        "steph-happytalk",
+        "steph-talk",
+        "steph-terrified",
+        "steph-resize",
+        "steph-mirror",
+        "steph-crop",
+        "steph-shift4"
+      ],
+      "near": [
+        "steph-copy",
+        "steph-reencode",
+        "steph-white",
+        "steph-panicked",
+        "steph-concerned",
+        "steph-happytalk",
+        "steph-talk",
+        "steph-terrified",
+        "steph-resize",
+        "steph-shift4"
+      ]
+    },
+    "steve": {
+      "geometry": [
+        "steve-copy",
+        "steve-neutral",
+        "steve-reencode",
+        "steve-sad",
+        "steve-white",
+        "steve-terrified",
+        "steve-mirror",
+        "steve-crop",
+        "steve-shift4",
+        "steve-resize"
+      ],
+      "near": [
+        "steve-copy",
+        "steve-neutral",
+        "steve-reencode",
+        "steve-sad",
+        "steve-white",
+        "steve-terrified",
+        "steve-shift4",
+        "steve-resize"
+      ]
+    },
+    "tiff": {
+      "geometry": [
+        "tiff-copy",
+        "tiff-reencode",
+        "tiff-white",
+        "tiff-talk",
+        "tiff-mirror",
+        "tiff-resize",
+        "tiff-crop",
+        "tiff-shift4"
+      ],
+      "near": [
+        "tiff-copy",
+        "tiff-reencode",
+        "tiff-white",
+        "tiff-talk",
+        "tiff-resize",
+        "tiff-shift4"
+      ]
+    }
+  }
+}
