@@ -1,0 +1,24 @@
+diff --git a/src/Lumine.App/SimilarityPilotInput.cs b/src/Lumine.App/SimilarityPilotInput.cs
+index 8fd0617..b626ead 100644
+--- a/src/Lumine.App/SimilarityPilotInput.cs
++++ b/src/Lumine.App/SimilarityPilotInput.cs
+@@ -8,8 +8,8 @@ namespace Lumine.App;
+ internal static class SimilarityPilotInput
+ {
+     internal const string RootFlag="--similarity-pilot=";
+-    internal const string Version="843-cc0-pilot-v2";
+-    internal const string OracleSha256="1aad99a21cf242fa116fe44eed1188dbc22236fa6e8949afb0336602feb6a69c";
++    internal const string Version="843-doublefree-exploratory-v1";
++    internal const string OracleSha256="0e5d392bef0b77595f79a813ce68416b39e3363065ffea2b2399b7821944317a";
+     internal const int MaxImageBytes=6_000_000;
+     internal sealed record Image(string Name,string Sha256);
+     internal sealed record Policy(int? NearD,int? NearP,int? NearQ,int? GeometryP,int? GeometryQ,int Limit);
+@@ -111,7 +111,7 @@ internal static class SimilarityPilotInput
+             if(targets.Contains(candidate,StringComparer.Ordinal))throw new InvalidDataException("Duplicate pilot pair.");
+             targets.Add(candidate);
+         }
+-        if(images.Count!=(split=="calibration"?64:48)||queries.Count!=(split=="calibration"?8:6))
++        if(split!="calibration"||images.Count!=60||queries.Count!=4)
+             throw new InvalidDataException("Incomplete pilot split.");
+         return new(split,Digest(policy),radii,images,queries);
+     }

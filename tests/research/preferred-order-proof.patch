@@ -1,0 +1,53 @@
+diff --git a/src/Lumine.App/SimilarityPilotRuntime.cs b/src/Lumine.App/SimilarityPilotRuntime.cs
+--- a/src/Lumine.App/SimilarityPilotRuntime.cs
++++ b/src/Lumine.App/SimilarityPilotRuntime.cs
+@@ -106,6 +106,14 @@
+                     source.SourceRevision,new(policy.NearD,policy.NearP,policy.NearQ,policy.Limit),token).ConfigureAwait(false);
+                 var geo=await service.FindGeometryCandidatesAsync(before.CatalogIdentity,lib.Id,source.Id,
+                     source.SourceRevision,new(policy.GeometryP,policy.GeometryQ,policy.Limit),token).ConfigureAwait(false);
++                var preferred=await service.FindGeometryCandidatesAsync(before.CatalogIdentity,lib.Id,source.Id,
++                    source.SourceRevision,new SimilarityGeometryQueryPolicy(policy.GeometryP,policy.GeometryQ,policy.Limit){PreferTransformedHypotheses=true},token).ConfigureAwait(false);
++                if(geo.Status!=SimilarityVisualPairStatus.Compared||preferred.Status!=SimilarityVisualPairStatus.Compared||
++                    geo.Results is not { } normalRows||preferred.Results is not { } preferredRows||
++                    normalRows.HasMore||preferredRows.HasMore||normalRows.MatchCount!=preferredRows.MatchCount||
++                    geo.Observation!=preferred.Observation||
++                    !normalRows.Candidates.OrderBy(x=>x.HypothesisId==0).SequenceEqual(preferredRows.Candidates))
++                    throw new InvalidDataException("Opt-in order differs from stable full-roster reference.");
+                 w.WriteStartObject(p.Key);
+                 w.WriteString("near_status",near.Status.ToString());
+                 w.WriteStartArray("near");
+@@ -116,6 +124,16 @@
+                 w.WriteStartArray("geometry");
+                 if(geo.Results is { } g)
+                     foreach(var item in g.Candidates)w.WriteStringValue(reverse[item.AssetId]);
++                w.WriteEndArray();
++                w.WriteNumber("geometry_match_count",normalRows.MatchCount);
++                w.WriteStartArray("geometry_hypothesis_evidence");
++                foreach(var item in normalRows.Candidates)WriteGeometry(w,reverse[item.AssetId],item);
++                w.WriteEndArray();
++                w.WriteStartArray("preferred_geometry");
++                foreach(var item in preferredRows.Candidates)w.WriteStringValue(reverse[item.AssetId]);
++                w.WriteEndArray();
++                w.WriteStartArray("preferred_geometry_evidence");
++                foreach(var item in preferredRows.Candidates)WriteGeometry(w,reverse[item.AssetId],item);
+                 w.WriteEndArray();
+                 w.WriteStartObject("exact");
+                 foreach(string candidate in p.Value)
+@@ -144,8 +162,17 @@
+             if(SimilarityPilotInput.Digest(SimilarityPilotInput.ReadBounded(path,SimilarityPilotInput.MaxImageBytes))!=p.Value.Sha256)
+                 throw new InvalidDataException("Pilot source copy changed: "+p.Key);
+         }
++        if((await repo.LoadSimilaritySnapshotAsync(lib.Id,token).ConfigureAwait(false)).GetEvidence(token)!=after.GetEvidence(token))
++            throw new InvalidDataException("Opt-in queries changed catalog evidence.");
+         token.ThrowIfCancellationRequested();
+         File.Move(pending,ready);
+         host.Log.Write("product-smoke",$"[similarity-843-real-pilot] {f.Split} result written, ready {after.Ready}/{after.TotalAssets}, {f.Queries.Count} queries.");
+     }
++    private static void WriteGeometry(Utf8JsonWriter w,string id,SimilarityGeometryCandidate item)
++    {
++        w.WriteStartObject();w.WriteString("id",id);w.WriteNumber("best_hypothesis",item.HypothesisId);
++        w.WriteNumber("p63",item.P63Distance);w.WriteNumber("p255",item.P255Distance);
++        w.WriteNumber("normalized_rank",item.NormalizedRank);w.WriteNumber("matched_metrics",item.MatchedMetrics);w.WriteEndObject();
++    }
++
+ }

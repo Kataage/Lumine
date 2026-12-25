@@ -1,0 +1,164 @@
+{
+  "author": "Anna",
+  "author_page": "https://lemmasoft.renai.us/forums/viewtopic.php?p=339764",
+  "files": [
+    {
+      "bytes": 36274,
+      "height": 680,
+      "id": "betweter",
+      "rgba_sha256": "4b4ca1ed05106dd68ec37d226c47d59bd14de0b93d62878508c6c4fb22778478",
+      "sha256": "8668b4a82a23e98f22644e698d813379d5522af3f15e8c6c15bfa511539cf9d0",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/betweter.webp",
+      "width": 323
+    },
+    {
+      "bytes": 36208,
+      "height": 680,
+      "id": "grin",
+      "rgba_sha256": "230f22414268aad03b2d7a2ace9a03d261a1e39b6e3a9abf25dcdd0517559873",
+      "sha256": "91d2f927d572d9fb2033a7b6b206f43e3a5485e72ec7cb661592cd2866b6eb58",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/grin.webp",
+      "width": 323
+    },
+    {
+      "bytes": 36256,
+      "height": 680,
+      "id": "meh",
+      "rgba_sha256": "9a18097b93348c53d3a990d37dd597790736f6ae34f4cd442346d7f618e74dcd",
+      "sha256": "380d5568bf2d9614b21465b516d8826003529d915213ed8f020f444d2035e090",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/meh.webp",
+      "width": 323
+    },
+    {
+      "bytes": 36402,
+      "height": 680,
+      "id": "neutral",
+      "rgba_sha256": "c40dbf4c8f5a8a699b5a5f2f664f1d1bf548c5341f0947c6fb314117ed35bda0",
+      "sha256": "c5fe2c2b524212d0d307f5c766c7faf516b2b3f7b9f2db23a9148bf1c2723ff6",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/neutral.webp",
+      "width": 323
+    },
+    {
+      "bytes": 36758,
+      "height": 680,
+      "id": "scold",
+      "rgba_sha256": "42bdf2823a1db1987ba733bb85544b9c3f5d884f37f4793b5dc2a62f150f6f7d",
+      "sha256": "042b1c85eecb1bf6a296180dbd3024103ee1743c2e39fbfd3afc156dec01dee6",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/scold.webp",
+      "width": 323
+    },
+    {
+      "bytes": 36360,
+      "height": 680,
+      "id": "smile",
+      "rgba_sha256": "eddbafbad35a8cfb0d38866cbcb682c07fc6718c325947ab25632e249246b14d",
+      "sha256": "308b4fceea53f631233b57d2f9c43ebb17210cf348b64559aa537686e5196b33",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/smile.webp",
+      "width": 323
+    },
+    {
+      "bytes": 29124,
+      "height": 616,
+      "id": "cecile-amused-smiling",
+      "rgba_sha256": "7076c953f3cde7ae5805b441db5bf2a3964c6c98ca4506e5615fcc0c39657122",
+      "sha256": "184f78de566793b8ecc665134bc9ad24fa0c291db3275d8cfb21fcb99b8b931f",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/cecile-amused-smiling.webp",
+      "width": 287
+    },
+    {
+      "bytes": 29244,
+      "height": 616,
+      "id": "cecile-crying",
+      "rgba_sha256": "3cddf6f1675c3fb395d4c6f9407ec04a65a29178696db99ec5b15589c1fb605e",
+      "sha256": "eeb8821b49e1a2fe0ee2239738f48ab6eceb9ae980c2196d14187f7fa84812de",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/cecile-crying.webp",
+      "width": 287
+    },
+    {
+      "bytes": 28632,
+      "height": 622,
+      "id": "cecile-eyes-closed",
+      "rgba_sha256": "88851a2a4d8d3f03d8e6931db89531e95e3f7b6b7c430dded21efdb132201d39",
+      "sha256": "ca8d8d1e2a7764584aafcc5f57399d844aec52d6a440f8dac5f4d0d15ddbd358",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/cecile-eyes-closed.webp",
+      "width": 257
+    },
+    {
+      "bytes": 29264,
+      "height": 616,
+      "id": "cecile-pleading",
+      "rgba_sha256": "baa433550a310c1acd9468b77a05bfe0d7810a97ffdd38c7965d78b81cfa7986",
+      "sha256": "b90c9257ffbe1e53c0c13a56406fba989b1337fd81fa398eadf76c673e8816cb",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/cecile-pleading.webp",
+      "width": 287
+    },
+    {
+      "bytes": 28698,
+      "height": 622,
+      "id": "cecile-relieved-or-sighing",
+      "rgba_sha256": "b208a005cd02c33a0ced9aaa474555f7a6d97311ccd73dd6b1281b577db437c7",
+      "sha256": "86f518a177b56822441f2a721bc0afa018d2fa67847e20fd8fff9e2d4531f264",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/cecile-relieved-or-sighing.webp",
+      "width": 257
+    },
+    {
+      "bytes": 28806,
+      "height": 622,
+      "id": "cecile-sad",
+      "rgba_sha256": "80674048f3c7710960d84077b507de3fa5d8244d1270b127cafd156953b6b608",
+      "sha256": "51ec100df7b530512f2326546a417ed8f5b7bde2bf248f946185fe7f873eb8f0",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/cecile-sad.webp",
+      "width": 257
+    },
+    {
+      "bytes": 29196,
+      "height": 616,
+      "id": "cecile-shock",
+      "rgba_sha256": "722d2ba463ec4c7850904acb1a05eb1bedb06f54bccad7b0dd66a3f271995679",
+      "sha256": "3d68cbb1e5fb1fdb9b007bbc83162b3e59fc4d15d76e2377eebacf3d9a9afb5c",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/cecile-shock.webp",
+      "width": 287
+    },
+    {
+      "bytes": 28956,
+      "height": 622,
+      "id": "cecile-shy-or-surprise-without-blush",
+      "rgba_sha256": "368e69e6ad73dc0b1c72fa22ae33342bdfe9b16642bc6657ab0af6d66d4b4144",
+      "sha256": "65f3b33a00441636c58e6d678da0d7c20516e0cfcc04c56890a7942c247461ef",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/cecile-shy-or-surprise-without-blush.webp",
+      "width": 257
+    },
+    {
+      "bytes": 29224,
+      "height": 622,
+      "id": "cecile-shy-or-surprise",
+      "rgba_sha256": "f27aa09a14cf2c3bebcd7c4f36cefd3b8843286cda41abcfa48483795085948d",
+      "sha256": "659dac362c7863590334e1dd178e0ce2739c60b06067ce9d2f1f984c926853a4",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/cecile-shy-or-surprise.webp",
+      "width": 257
+    },
+    {
+      "bytes": 29252,
+      "height": 622,
+      "id": "cecile-smile-blush",
+      "rgba_sha256": "c8f0478f2c411666a632c06437bfd4c0167619a6ae88274cb261eebcec92bb3a",
+      "sha256": "16043d61fff5893515d307e345049da15f2e306de15fa88dbf804ecfa7bbd338",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/cecile-smile-blush.webp",
+      "width": 257
+    },
+    {
+      "bytes": 28884,
+      "height": 622,
+      "id": "cecile-smile",
+      "rgba_sha256": "5be15b0cca42543e9a2cf697e3b17d73637c9d77dccc447cee474595a8ab23b4",
+      "sha256": "b797bdef5a378094feee99adc7de62843f4130ca03517864bba4e8515aab5d38",
+      "url": "https://handy.moe/assets/moe/sprites/lemma-anna-public-domain-sprites-boy-and-girl/cecile-smile.webp",
+      "width": 257
+    }
+  ],
+  "license": "Public domain / CC0 mirror designation",
+  "license_source": "https://lemmasoft.renai.us/forums/viewtopic.php?p=339764",
+  "mirror_note": "Resized and trimmed WebP mirror. Original public-domain dedication author post, not original archive. Static nonsexual source fixtures, no generative processing.",
+  "mirror_page": "https://handy.moe/anime-sprites/lemma-anna-public-domain-sprites-boy-and-girl/",
+  "title": "Public Domain - sprites (boy and girl)"
+}
