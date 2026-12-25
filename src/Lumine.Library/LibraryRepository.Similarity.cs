@@ -269,7 +269,7 @@ public sealed partial class LibraryRepository
     // both records atomically or neither. No filesystem access here.
     public async Task<bool> StoreSimilaritySignatureAsync(SimilaritySourceStamp stamp,
         SimilaritySignatureStatus status,SimilarityFingerprint? fingerprint,CancellationToken token=default,
-        AssetTechnicalMetadata? discoveredTechnical=null)
+        AssetTechnicalMetadata? discoveredTechnical=null, SimilarityBackgroundSignature? background=null)
     {
         ArgumentNullException.ThrowIfNull(stamp);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(stamp.LibraryId);
@@ -289,6 +289,12 @@ public sealed partial class LibraryRepository
              technical.RawWidth<=0 || technical.RawHeight<=0 || string.IsNullOrWhiteSpace(technical.Format) ||
              technical.Format.Length>64 || !string.Equals(technical.SourceIdentity,stamp.Identity,StringComparison.Ordinal)))
             throw new ArgumentException("Discovered technical evidence must match the verified ready source.",nameof(discoveredTechnical));
+        if(background is not null && (status!=SimilaritySignatureStatus.Ready ||
+            background.Status is not (SimilarityBackgroundStatus.Opaque or SimilarityBackgroundStatus.Transparent) ||
+            (background.Status==SimilarityBackgroundStatus.Transparent)!=background.Fingerprint.HasValue))
+            throw new ArgumentException("Background signature status and payload disagree.",nameof(background));
+        byte[]? backgroundPayload=background?.Fingerprint is { } alternate
+            ? SimilarityDescriptorContract.Encode(alternate):null;
         byte[]? payload=fingerprint is { } h?SimilarityDescriptorContract.Encode(h):null;
         token.ThrowIfCancellationRequested();
         await using var c=await _database.OpenConnectionAsync(token).ConfigureAwait(false);
@@ -367,6 +373,10 @@ public sealed partial class LibraryRepository
         int written=await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         if(written!=1){tx.Rollback();return false;}
+        if(background is not null && !await StoreBackgroundSignatureOnConnectionAsync(c,tx,stamp,background,
+            backgroundPayload,token).ConfigureAwait(false))
+        {tx.Rollback();return false;}
+        token.ThrowIfCancellationRequested();
         tx.Commit();return true;
     }
 

@@ -747,6 +747,28 @@ public sealed class LibraryDatabase
                    OR (status IN (2,3) AND fingerprint IS NULL)),
                 FOREIGN KEY(asset_id) REFERENCES assets(id) ON DELETE CASCADE
             );
+            """),
+        new(
+            17,
+            "asset-similarity-background-signatures",
+            """
+            -- Optional derived evidence, no backfill, no startup extraction.
+            -- Exact current primary bytes and stamp are part of eligibility.
+            CREATE TABLE asset_similarity_background_signature (
+                asset_id INTEGER PRIMARY KEY,
+                source_revision INTEGER NOT NULL CHECK(source_revision > 0),
+                source_size INTEGER NOT NULL CHECK(source_size >= 0),
+                source_modified_utc_ticks INTEGER NOT NULL,
+                source_identity TEXT NOT NULL CHECK(length(source_identity) BETWEEN 18 AND 80),
+                primary_descriptor_version INTEGER NOT NULL CHECK(primary_descriptor_version > 0),
+                background_descriptor_version INTEGER NOT NULL CHECK(background_descriptor_version > 0),
+                primary_fingerprint BLOB NOT NULL CHECK(typeof(primary_fingerprint)='blob' AND length(primary_fingerprint)=48),
+                status INTEGER NOT NULL CHECK(status IN (1,2)),
+                fingerprint BLOB NULL,
+                CHECK((status=1 AND fingerprint IS NULL)
+                   OR (status=2 AND typeof(fingerprint)='blob' AND length(fingerprint)=48)),
+                FOREIGN KEY(asset_id) REFERENCES asset_similarity_signature(asset_id) ON DELETE CASCADE
+            );
             """)
     ];
 

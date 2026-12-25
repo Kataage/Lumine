@@ -13,7 +13,7 @@ internal sealed record SimilarityReviewState(
     SimilarityReviewSource? Source=null,SimilarityReviewTarget? Target=null,
     SimilarityNearQueryResult? Near=null,SimilarityGeometryQueryResult? Geometry=null,
     SimilarityExactSizePage? ExactPage=null,SimilarityExactPairResult? ExactPair=null,
-    SimilarityVisualPairResult? Visual=null);
+    SimilarityVisualPairResult? Visual=null,SimilarityBackgroundQueryResult? Background=null);
 
 // One request at a time; supersession cancels but does not queue work.
 // All public state transitions are owned by the UI context. The same
@@ -56,7 +56,8 @@ internal sealed class SimilarityReviewSession(SimilarityAnalysisCoordinator coor
             if(_closed||_state.Source is null||target.AssetId==_state.Source.AssetId)return false;
             bool present=(_state.Near?.Results?.Candidates.Any(c=>c.AssetId==target.AssetId&&c.SourceRevision==target.Revision)??false)
                 ||(_state.Geometry?.Results?.Candidates.Any(c=>c.AssetId==target.AssetId&&c.SourceRevision==target.Revision)??false)
-                ||(_state.ExactPage?.Candidates.Any(c=>c.AssetId==target.AssetId&&c.SourceRevision==target.Revision)??false);
+                ||(_state.ExactPage?.Candidates.Any(c=>c.AssetId==target.AssetId&&c.SourceRevision==target.Revision)??false)
+                ||(_state.Background?.Results?.Candidates.Any(c=>c.AssetId==target.AssetId&&c.SourceRevision==target.Revision)??false);
             if(!present)return false;
             InvalidateLocked(_state with{Target=target,ExactPair=null,Visual=null});
             return true;
@@ -99,6 +100,11 @@ internal sealed class SimilarityReviewSession(SimilarityAnalysisCoordinator coor
             s.Source.AssetId,s.Source.Revision,policy,ct),
             (s,r)=>new(Source:s.Source,Geometry:r),false,true,token);
 
+    internal Task<SimilarityRequestCompletion> SearchBackgroundAsync(SimilarityQueryPolicy policy,CancellationToken token=default)
+        =>RunAsync((s,ct)=>coordinator.FindBackgroundCandidatesAsync(s.Source!.CatalogIdentity,s.Source.LibraryId,
+            s.Source.AssetId,s.Source.Revision,policy,ct),
+            (s,r)=>new(Source:s.Source,Background:r),false,true,token);
+
     internal Task<SimilarityRequestCompletion> SearchExactAsync(int limit=64,bool nextPage=false,CancellationToken token=default)
         =>RunAsync((s,ct)=>coordinator.FindExactSizeCandidatesAsync(s.Source!.CatalogIdentity,s.Source.LibraryId,
             s.Source.AssetId,s.Source.Revision,limit,nextPage?s.ExactPage!.NextAfterAssetId!.Value:0,ct),
@@ -127,9 +133,12 @@ internal sealed class SimilarityReviewSession(SimilarityAnalysisCoordinator coor
     }
 
     internal Task<SimilarityRequestCompletion> CheckObservationAsync(CancellationToken token=default)
-        =>RunAsync((s,ct)=>coordinator.CheckObservationAsync((s.Near?.Observation??s.Geometry?.Observation)!,ct),
+        =>RunAsync((s,ct)=>s.Background?.Observation is { } background
+                ?coordinator.CheckBackgroundObservationAsync(background,ct)
+                :coordinator.CheckObservationAsync((s.Near?.Observation??s.Geometry?.Observation)!,ct),
             (s,r)=>r==SimilarityObservationStatus.MatchesCatalogEvidence?s with{ExactPair=null,Visual=null}:new(Source:s.Source),
-            false,false,token,canStart:s=>(s.Near?.Observation??s.Geometry?.Observation) is not null);
+            false,false,token,canStart:s=>s.Background?.Observation is not null||
+                (s.Near?.Observation??s.Geometry?.Observation) is not null);
 
     private Task<SimilarityRequestCompletion> RunAsync<T>(Func<SimilarityReviewState,CancellationToken,Task<T>> work,
         Func<SimilarityReviewState,T,SimilarityReviewState> apply,bool needsTarget,bool clearSearch,CancellationToken token,

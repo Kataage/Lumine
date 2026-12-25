@@ -1708,6 +1708,7 @@ try
                 "Fatal/bootstrap failure did not render a Lumine product-state window.");
             fatalStartup.Close();
             await GenerationSearchUiSmoke.RunAsync(root, CaptureVisualEvidence);
+            await SimilarityBackgroundUiSmoke.RunAsync(root, CaptureVisualEvidence);
 
             // Strict navigation acceptance: large secondary collections must
             // stay virtualized, active/offline/disabled library rows must
@@ -16742,6 +16743,8 @@ try
                 "error-1440x900",
                 "error-900x600-text225"
             };
+        if (OperatingSystem.IsWindows())
+            expectedVisualEvidence = expectedVisualEvidence.Append("similarity-background-review").ToArray();
         var missingEvidence =
             expectedVisualEvidence
                 .Where(

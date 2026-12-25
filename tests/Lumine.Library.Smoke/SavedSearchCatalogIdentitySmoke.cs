@@ -32,7 +32,7 @@ internal static class SavedSearchCatalogIdentitySmoke
         await using(var c=await db.OpenConnectionAsync(CancellationToken.None))
         {
             await using var cmd=c.CreateCommand();
-            cmd.CommandText="DROP TABLE asset_similarity_signature; DROP TABLE saved_search_catalog_identity; DELETE FROM schema_migrations WHERE version>=15;";
+            cmd.CommandText="DROP TABLE asset_similarity_background_signature; DROP TABLE asset_similarity_signature; DROP TABLE saved_search_catalog_identity; DELETE FROM schema_migrations WHERE version>=15;";
             await cmd.ExecuteNonQueryAsync();
         }
         Require(await Scalar(db,"SELECT max(version) FROM schema_migrations")=="14","exact v14 migration history");

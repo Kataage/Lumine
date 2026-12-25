@@ -14,7 +14,8 @@ public sealed partial class LibraryRepository
     // Unknown, stale and previous-version rows are candidates. No decode,
     // implicit scan at startup, or unbounded in-memory queue.
     public async Task<SimilarityPendingPage?> GetSimilarityPendingPageAsync(string catalogIdentity,long libraryId,
-        string expectedRoot,long afterAssetId=0,int limit=MaxSimilarityAnalysisBatch,CancellationToken token=default)
+        string expectedRoot,long afterAssetId=0,int limit=MaxSimilarityAnalysisBatch,CancellationToken token=default,
+        bool includeBackgroundFingerprint=false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(catalogIdentity);
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedRoot);
@@ -49,12 +50,25 @@ public sealed partial class LibraryRepository
                 WHERE s.asset_id=a.id AND s.source_revision=a.source_revision
                   AND s.source_size=a.file_size AND s.source_modified_utc_ticks=a.modified_at_utc_ticks
                   AND s.source_identity=t.source_identity AND s.descriptor_version=$version
+            """+" "+(includeBackgroundFingerprint
+                ?"""
+                  AND (s.status<>1 OR EXISTS(
+                    SELECT 1 FROM asset_similarity_background_signature b
+                    WHERE b.asset_id=s.asset_id AND b.source_revision=s.source_revision
+                      AND b.source_size=s.source_size AND b.source_modified_utc_ticks=s.source_modified_utc_ticks
+                      AND b.source_identity=s.source_identity COLLATE BINARY
+                      AND b.primary_descriptor_version=s.descriptor_version AND b.primary_fingerprint=s.fingerprint
+                      AND b.background_descriptor_version=$backgroundVersion
+                  ))
+                  """
+                : "")+" "+"""
               )
             ORDER BY a.id LIMIT $limit
             """;
         cmd.Parameters.AddWithValue("$library",libraryId);
         cmd.Parameters.AddWithValue("$after",afterAssetId);
         cmd.Parameters.AddWithValue("$version",SimilarityDescriptorContract.Version);
+        if(includeBackgroundFingerprint)cmd.Parameters.AddWithValue("$backgroundVersion",SimilarityBackgroundDescriptorContract.Version);
         cmd.Parameters.AddWithValue("$limit",limit+1);
         var rows=new List<SimilarityPendingAsset>(limit+1);
         long previous=afterAssetId;

@@ -2,7 +2,7 @@ name: generation-metadata-candidate
 
 on:
   push:
-    branches: [diagnostic/844-integrated-range-review-dec25]
+    branches: [diagnostic/844-background-reviewed-dec25]
   pull_request:
     branches: [develop]
     paths:

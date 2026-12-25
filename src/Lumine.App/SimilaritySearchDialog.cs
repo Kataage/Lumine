@@ -59,6 +59,10 @@ internal sealed class SimilaritySearchDialog
     private SimilarityBatchCursor? _batchCursor;
     private CancellationTokenSource? _batchCancellation;
     private readonly TextBlock _batchStatus=Text("一括解析は手動で開始します。1回最大16件。");
+    private readonly ComboBox _analysisMode=new()
+    {
+        ItemsSource=new[]{"通常の特徴量","通常＋背景違い用の特徴量"},SelectedIndex=0
+    };
     private Button _batchStop=null!,_batchContinue=null!,_continuousResume=null!;
     private bool _batchHasMore;
     private bool _closed,_running,_binding,_disposed;
@@ -73,6 +77,9 @@ internal sealed class SimilaritySearchDialog
         var body=new StackPanel{Spacing=8};
         body.Children.Add(Text("検索元： "+displayName));
         body.Children.Add(Text("同じライブラリ内を検索します。未解析画像は類似・派生検索の対象外です。完全重複候補はサイズで抽出し、別途バイト照合します。"));
+        AutomationProperties.SetName(_analysisMode,"特徴量の解析範囲");
+        body.Children.Add(Text("解析範囲（通常が既定。背景違い候補の検索には追加の特徴量が必要です。）"));
+        body.Children.Add(_analysisMode);
         body.Children.Add(ButtonFor("検索元の特徴量を取得",AnalyzeAsync));
         var batchActions=new WrapPanel();
         batchActions.Children.Add(ButtonFor("未解析画像を解析（最大16件）",()=>AnalyzeBatchAsync(false)));
@@ -90,6 +97,13 @@ internal sealed class SimilaritySearchDialog
             RefreshButtons();
         };
         batchActions.Children.Add(_batchStop);body.Children.Add(batchActions);body.Children.Add(_batchStatus);
+        _analysisMode.SelectionChanged+=(_,_) =>
+        {
+            if(_closed||_running)return;
+            _batchCursor=null;_batchHasMore=false;
+            _batchStatus.Text="解析範囲を変更しました。開始するまで解析は行いません。";
+            RefreshButtons();
+        };
         body.Children.Add(Text("連続解析は1件ずつ処理し、この画面を閉じると停止します。保存済みの特徴量は再取得しません。未対応・失敗などを再確認するには最初から開始してください。"));
         body.Children.Add(Text("距離の上限（小さいほど厳しい、空欄は無効）。類似・派生検索の推奨値は未確定です。"));
         var fields=new Grid{ColumnDefinitions=new ColumnDefinitions("*,*,*")};
@@ -100,6 +114,8 @@ internal sealed class SimilaritySearchDialog
         searches.Children.Add(ButtonFor("類似画像を検索",()=>SearchAsync(0)));
         searches.Children.Add(ButtonFor("派生画像を検索",()=>SearchAsync(1)));
         searches.Children.Add(ButtonFor("完全重複候補を検索",()=>SearchAsync(2)));
+        searches.Children.Add(ButtonFor("背景違い候補を検索",()=>SearchAsync(4)));
+        body.Children.Add(Text("背景違い候補は透過画像と不透明画像の間での追加候補です。通常の類似順位とは別で、完全一致を示すものではありません。"));
         body.Children.Add(searches);
         body.Children.Add(_coverage);
         AutomationProperties.SetName(_list,"画像候補");
@@ -164,6 +180,8 @@ internal sealed class SimilaritySearchDialog
         button.Click+=async (_,_)=>await ExecuteAsync(work);
         _commands.Add(button);return button;
     }
+    internal Window WindowForSmoke => _window;
+
     internal async Task ShowAsync(Window owner)
     {
         _catalogObserver=ObserveCatalogAsync();
@@ -234,10 +252,10 @@ internal sealed class SimilaritySearchDialog
     {
         bool enabled=!_closed&&!_running;
         foreach(var b in _commands)b.IsEnabled=enabled;
-        _list.IsEnabled=enabled;_d.IsEnabled=enabled;_p.IsEnabled=enabled;_q.IsEnabled=enabled;
+        _list.IsEnabled=enabled;_d.IsEnabled=enabled;_p.IsEnabled=enabled;_q.IsEnabled=enabled;_analysisMode.IsEnabled=enabled;
         var s=_session.State;bool target=enabled&&s.Target is not null;
         _next.IsEnabled=enabled&&s.ExactPage?.NextAfterAssetId is not null;
-        _check.IsEnabled=enabled&&(s.Near?.Observation??s.Geometry?.Observation) is not null;
+        _check.IsEnabled=enabled&&(s.Background?.Observation is not null||(s.Near?.Observation??s.Geometry?.Observation) is not null);
         _exact.IsEnabled=target;_visual.IsEnabled=target;_geometry.IsEnabled=target;
         _batchStop.IsEnabled=!_closed&&_batchCancellation is {IsCancellationRequested:false};
         _batchContinue.IsEnabled=enabled&&_batchHasMore&&_batchCursor is not null;
@@ -274,7 +292,7 @@ internal sealed class SimilaritySearchDialog
         ObserveCatalogVersion();long startedAt=_seenCatalogVersion;
         _session.Invalidate();ClearRows();
         var result=await _coordinator.AnalyzeAsync(_source.LibraryId,_source.AssetId,_lifetime.Token,
-            expectedCatalog:_source.CatalogIdentity,expectedRevision:_source.Revision);
+            expectedCatalog:_source.CatalogIdentity,expectedRevision:_source.Revision,includeBackgroundFingerprint:_analysisMode.SelectedIndex==1);
         if(!AcceptCatalogRead(startedAt))return;
         _status.Text=result.Status switch
         {
@@ -288,7 +306,8 @@ internal sealed class SimilaritySearchDialog
     private async Task AnalyzeBatchAsync(bool continuation,bool continuous=false)
     {
         ObserveCatalogVersion();long startedAt=_seenCatalogVersion;
-        if(continuation&&_batchCursor is null)
+        bool includeBackground=_analysisMode.SelectedIndex==1;
+        if(continuation&&(_batchCursor is null||_batchCursor.BackgroundFingerprint!=includeBackground))
         {
             _status.Text="前回の続きは無効になりました。最初から開始してください。";
             return;
@@ -311,8 +330,8 @@ internal sealed class SimilaritySearchDialog
             Action<SimilarityBatchProgress> onProgress=((IProgress<SimilarityBatchProgress>)report).Report;
             var result=continuous
                 ?await SimilarityContinuousAnalysis.RunAsync(_batchCursor,()=>_sync.CatalogChangeVersion,startedAt,
-                    (cursor,ct)=>_coordinator.AnalyzePendingBatchAsync(_source,cursor,limit:1,token:ct),onProgress,cancel.Token)
-                :await _coordinator.AnalyzePendingBatchAsync(_source,_batchCursor,progress:onProgress,token:cancel.Token);
+                    (cursor,ct)=>_coordinator.AnalyzePendingBatchAsync(_source,cursor,limit:1,token:ct,includeBackgroundFingerprint:includeBackground),onProgress,cancel.Token)
+                :await _coordinator.AnalyzePendingBatchAsync(_source,_batchCursor,progress:onProgress,token:cancel.Token,includeBackgroundFingerprint:includeBackground);
             if(_closed)return;
             if(!AcceptCatalogRead(startedAt)||result.Status==SimilarityBatchStatus.CatalogChanged)
             {
@@ -343,11 +362,11 @@ internal sealed class SimilaritySearchDialog
     {
         ObserveCatalogVersion();long startedAt=_seenCatalogVersion;
         SimilarityQueryPolicy near=default;SimilarityGeometryQueryPolicy geometry=default;
-        if(mode<2)
+        if(mode<2||mode==4)
         {
             try
             {
-                int? d=mode==0?ReadRadius(_d,64):null,p=ReadRadius(_p,63),q=ReadRadius(_q,255);
+                int? d=(mode is 0 or 4)?ReadRadius(_d,64):null,p=ReadRadius(_p,63),q=ReadRadius(_q,255);
                 if(d is null&&p is null&&q is null)throw new ArgumentException();
                 near=new(d,p,q,64);geometry=new(p,q,64);
             }
@@ -358,6 +377,7 @@ internal sealed class SimilaritySearchDialog
         {
             0=>await _session.SearchNearAsync(near,_lifetime.Token),
             1=>await _session.SearchGeometryAsync(geometry,_lifetime.Token),
+            4=>await _session.SearchBackgroundAsync(near,_lifetime.Token),
             _=>await _session.SearchExactAsync(nextPage:mode==3,token:_lifetime.Token)
         };
         if(!AcceptCatalogRead(startedAt))return;
@@ -377,6 +397,14 @@ internal sealed class SimilaritySearchDialog
                 $"p63 {c.P63Distance} / p255 {c.P255Distance} / 仮説 {c.HypothesisId}")));
             Coverage(go.Snapshot,g.MatchCount,g.Candidates.Count,g.HasMore);
         }
+        else if(s.Background?.Results is { } bg&&s.Background.Observation is { } bo)
+        {
+            rows.AddRange(bg.Candidates.Select(c=>(new SimilarityReviewTarget(c.AssetId,c.SourceRevision),
+                $"背景違い仮説 d64 {c.Distances.D64} / p63 {c.Distances.P63} / p255 {c.Distances.P255}")));
+            var evidence=bo.Snapshot;
+            _coverage.Text=$"背景違い情報 {evidence.Analyzed}/{evidence.PrimaryReady}件（通常解析済みのうち）、透過 {evidence.Transparent}件、不透明 {evidence.Analyzed-evidence.Transparent}件。追加候補 {bg.MatchCount}件 / 表示 {bg.Candidates.Count}件"+
+                (bg.HasMore?"（上位のみ）":"")+"。通常の類似候補とは別です。";
+        }
         else if(s.ExactPage is { } page)
         {
             rows.AddRange(page.Candidates.Select(c=>(new SimilarityReviewTarget(c.AssetId,c.SourceRevision),"同一サイズ・未照合")));
@@ -384,7 +412,7 @@ internal sealed class SimilaritySearchDialog
         }
         else
         {
-            _status.Text="検索元の特徴量または現在の画像状態を確認できませんでした。";
+            _status.Text=mode==4?"検索元の背景違い特徴量を確認できませんでした。解析範囲を通常＋背景違い用にして取得してください。":"検索元の特徴量または現在の画像状態を確認できませんでした。";
             return;
         }
         var labels=await Task.Run(()=>_repository.GetSimilarityCandidateLabelsAsync(_source.CatalogIdentity,
@@ -424,7 +452,7 @@ internal sealed class SimilaritySearchDialog
         var completion=await _session.CheckObservationAsync(_lifetime.Token);
         if(!AcceptCatalogRead(startedAt))return;
         _details.Text="";
-        if(completion!=SimilarityRequestCompletion.Applied||(_session.State.Near?.Observation??_session.State.Geometry?.Observation) is null)
+        if(completion!=SimilarityRequestCompletion.Applied||(_session.State.Background?.Observation is null&&(_session.State.Near?.Observation??_session.State.Geometry?.Observation) is null))
         {ClearRows();_status.Text="検索結果を更新してください。";}
         else _status.Text="カタログの検索情報は一致しています。各候補ファイルの現在状態は照合時に確認します。";
     }

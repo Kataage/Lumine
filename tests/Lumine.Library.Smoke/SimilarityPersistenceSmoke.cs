@@ -246,7 +246,7 @@ internal static class SimilarityPersistenceSmoke
         await using(var conn=await db.OpenConnectionAsync(CancellationToken.None))
         await using(var cmd=conn.CreateCommand())
         {
-            cmd.CommandText="DROP TABLE asset_similarity_signature; DELETE FROM schema_migrations WHERE version=16;";
+            cmd.CommandText="DROP TABLE asset_similarity_background_signature; DROP TABLE asset_similarity_signature; DELETE FROM schema_migrations WHERE version>=16;";
             await cmd.ExecuteNonQueryAsync();
         }
         await db.InitializeAsync();

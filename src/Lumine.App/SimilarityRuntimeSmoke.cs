@@ -140,6 +140,62 @@ internal static class SimilarityRuntimeSmoke
                 SimilarityAnalysisStatus.Stored,"foreign explicit analysis");
             log.Write("product-smoke","[similarity-843-batch-aot] PASS partial commit, cancel/resume, skip ready and scope");
 
+            // Separate real transparent/opaque source library. No automatic
+            // background preparation; legacy ready rows remain eligible only
+            // after an explicit background-mode batch.
+            string backdropRoot=Path.Combine(root,"background-contrast");Directory.CreateDirectory(backdropRoot);
+            var backdropLib=await repo.RegisterLibraryAsync("Background contrast",backdropRoot,token).ConfigureAwait(false);
+            byte[] alphaPng=Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABhklEQVR42u2bTXLDIAxGnU52rHyIrDgCJ+gtzMngps6mnUkolgDhTGf8WPrnM36x+CTZuS3KeHyvu7K/3BSL/dmoHyub08v+W6f+m97XcvEBAAAAAACXHveGY2JpPcooj8vGOSZhTma9e3B+ly7wcKucJzjFh926H0w4TdLfpB8oKPqsAQAAAACwQYP1jFqjVa92zpAeT0Bw3uLD+cfnpfM1/SwlTZp+MOYRLIIAAAA2aB3RaI150r0MVY2EAHmA8y31/OHjb63nw7t+HMgjWvsF1VAhBACADX7eej5cNSZJjxAAAHmA36S4meDzmxSzle8LpH7Bn76BtR9BCGCD5zYsf8+bqXc016EGLSEAAACQByyKj+fSezv6BRPq+XO/X+AJaLCKPOE6/7ZqZBEEAAAAcPk8oPW9QHWV1X3Y9/TtU28eEYzfL/Q0Rc+qGtNJVeiRJtUgAAAAAAAA4CUP2CTrUXw4VertXPH51NgvSJ0+r/cjlP81EgIAAAAAAHBpG1wu/m7wCQ6MWXeoQtZKAAAAAElFTkSuQmCC");
+            byte[] blackPng=Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAADoElEQVR42mNkYGD4z4AHqHoKMpAif2npaxT+k5Of8eqfouKCV34T6x0MsWIXUzjbffJqvPqZ/5ej8P8lbkPhMzGMcDAaAKMBMBoAowEwogELIQUvL31lYGBgYBDX4ybKQL1oUZKqQUIAucqDgd49p8mP8fleqAFgza2Noej2z6dwNh8rOwMDAwODNbcqVgMX5B3Ba+GqZ3EM0wqPYohn9VsT1c4wnDwRrzynpzkDAwMDg0BFFPZ2CrfgaBYYDYDRABgNgNEAIKkaVGWXRrBNIKXokTO3MdTZmKgSZQmsxEcGsJqB7zE7XKxR1pVkD8BK/w8dy3DKjaYAfCkAWzsAGXStWYVT7s6DlwwHVlTgHy/AUQ+vYbkGaSe8O4Po+7+7hqFOv3k1UeafYRHAkDPh1mZY881lNAWMBsBoAIwGAPm9QUKgY/pWFH5FpjdR+vqnhUIKwaVnqOIRk/pSDLEzjd2jKWA0AAhlga5Xq/AquJY1Cadc9b6lDLwsbChi6O0KVv5YvOa7uiLGCq5ebcWQJ9ROmWaihVfehQfV/gKR2aMpYDQARgOAStVgq1M0xphe8oRZZJunrV2NIbZvOaaYU2Qr0Wai5/kJb1JHU8BoAIwGAAIwRgo6YqwPmCydjehvExi3f9/tjFdeiTmEwZIFd5OUkPkNGwTwyp96JIR/vADN/Oynr0ZTwGgAIFeDyMkdBnKfToWzv26HNHW5PcvIssCSpZvh+J9SrOLUAE3FkLnLul7i5i6nSouNpoDRABgNgNEAQBSC2PrbL5DG2H9dWQ+ld2I1oPDkT4L18N2vv7D08yHr9bI2fMOr/8ESHQyxklmI9QvroOMRO7nVsOr/ffXwaAoguTcoodQGZ398vZ5iS+K42TDEFmFJFcSCnjTE3OVGaEvvb84tDHXMU9RGy4DRABgNgNEAGA0AvOMBDAT2C7R3CzMwMDAwrFn5BUMuJJyHYH8+ROcOXvlYNSk4e6aDDsnjBU8DV+KVT3WsJL0axOqRcB4MsTUrvzDwHf2NOuDQIkZSDCB7Ov3AFUwFnrYUxfDB66hzl/aa3qNZYDQARgNgNABGA2A0AGDtAGtZQYx2QJKBDNH1sF3WIbzyrPwqDOySNnjHC/CB8/39eOWrmScTHI9ABnMuzhpNAaMBMBoAowEwGgCjAQDrDSJXeTAw78ITOJvvNWQ6uTJOnSwL2CVtGH4+P4JVnBpg878lDAwMDAy+TDFEqU/RT0PhAwBQwNPwcPJa9QAAAABJRU5ErkJggg==");
+            async Task<AssetInfo> BackgroundAsset(string name,byte[] payload)
+            {
+                string file=Path.Combine(backdropRoot,name);
+                await File.WriteAllBytesAsync(file,payload,token).ConfigureAwait(false);
+                var stat=new FileInfo(file);
+                await repo.UpsertAssetsAsync(backdropLib.Id,[new AssetUpsert(name,stat.Length,new DateTimeOffset(stat.LastWriteTimeUtc))],token).ConfigureAwait(false);
+                return await repo.GetAssetAsync(backdropLib.Id,name,token).ConfigureAwait(false)??throw new InvalidOperationException("background fixture missing");
+            }
+            var alphaAsset=await BackgroundAsset("alpha.png",alphaPng);
+            var blackAsset=await BackgroundAsset("black.png",blackPng);
+            var alphaSource=new SimilarityReviewSource(initial.CatalogIdentity,backdropLib.Id,alphaAsset.Id,alphaAsset.SourceRevision);
+            var legacyBatch=await service.AnalyzePendingBatchAsync(alphaSource,token:token).ConfigureAwait(false);
+            Require(legacyBatch.Progress.Stored==2&&(await repo.LoadSimilarityBackgroundSnapshotAsync(backdropLib.Id,token).ConfigureAwait(false)).Analyzed==0,
+                "default batch does not prepare background");
+            var beforeBackground=(await repo.LoadSimilaritySnapshotAsync(backdropLib.Id,token).ConfigureAwait(false)).GetEvidence(token);
+            Require((await service.AnalyzePendingBatchAsync(alphaSource,legacyBatch.Cursor,token:token,includeBackgroundFingerprint:true).ConfigureAwait(false)).Status==SimilarityBatchStatus.CatalogChanged,
+                "background cursor mode mismatch rejected");
+            SimilarityBatchResult firstBackground;
+            using(var cancelBackground=CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                firstBackground=await service.AnalyzePendingBatchAsync(alphaSource,limit:2,
+                    progress:progress=>{if(progress.Stored==1)cancelBackground.Cancel();},
+                    token:cancelBackground.Token,includeBackgroundFingerprint:true).ConfigureAwait(false);
+                Require(firstBackground.Status==SimilarityBatchStatus.Cancelled&&firstBackground.Progress.Stored==1&&
+                    firstBackground.Cursor is {BackgroundFingerprint:true},"background partial commit on cancel");
+            }
+            var resumedBackground=await service.AnalyzePendingBatchAsync(alphaSource,firstBackground.Cursor,
+                token:token,includeBackgroundFingerprint:true).ConfigureAwait(false);
+            Require(resumedBackground.Status==SimilarityBatchStatus.Completed&&resumedBackground.Progress.Stored==1,"background resume");
+            Require((await service.AnalyzePendingBatchAsync(alphaSource,token:token,includeBackgroundFingerprint:true).ConfigureAwait(false)).Progress.Planned==0,"skip already prepared background");
+            Require((await repo.LoadSimilaritySnapshotAsync(backdropLib.Id,token).ConfigureAwait(false)).GetEvidence(token)==beforeBackground,"normal ranking evidence unchanged");
+            var bgSession=new SimilarityReviewSession(service);bgSession.SetSource(alphaSource);
+            Require(await bgSession.SearchBackgroundAsync(new(0,0,0,64),token).ConfigureAwait(false)==SimilarityRequestCompletion.Applied&&
+                bgSession.State.Background?.Results?.Candidates.Single().AssetId==blackAsset.Id&&bgSession.State.Near is null,"separate background search");
+            Require(bgSession.SelectTarget(new(blackAsset.Id,blackAsset.SourceRevision)),"background target membership");
+            Require(await bgSession.CheckObservationAsync(token).ConfigureAwait(false)==SimilarityRequestCompletion.Applied&&
+                bgSession.State.Background?.Observation is not null,"background observation");
+            Require(await bgSession.VerifyExactAsync(token).ConfigureAwait(false)==SimilarityRequestCompletion.Applied&&
+                bgSession.State.ExactPair?.Status==SimilarityExactPairStatus.Different,"not exact bytes");
+            bgSession.SetSource(new(initial.CatalogIdentity,backdropLib.Id,blackAsset.Id,blackAsset.SourceRevision));
+            Require(await bgSession.SearchBackgroundAsync(new(0,0,0,64),token).ConfigureAwait(false)==SimilarityRequestCompletion.Applied&&
+                bgSession.State.Background?.Results?.Candidates.Single().AssetId==alphaAsset.Id,"reverse background search");
+            var backgroundObservation=bgSession.State.Background!.Observation!;
+            await repo.RemoveAssetAsync(backdropLib.Id,alphaAsset.RelativePath,token).ConfigureAwait(false);
+            Require(await service.CheckBackgroundObservationAsync(backgroundObservation,token).ConfigureAwait(false)==SimilarityObservationStatus.RefreshRequired,"background observation invalidated by deletion");
+            bgSession.Invalidate();Require(bgSession.State.Background is null&&!bgSession.SelectTarget(new(alphaAsset.Id,alphaAsset.SourceRevision)),"background stale selection rejected");
+            bgSession.Close();
+            log.Write("product-smoke","[similarity-843-background-color-aot] PASS explicit opt-in, cancel/resume, primary parity, bidirectional scoped candidates, exact separation and invalidation");
+
             await SimilarityContinuousAnalysisSmoke.RunAsync(token).ConfigureAwait(false);
             log.Write("product-smoke","[similarity-843-continuous] PASS real resume, cumulative counts, pause, stale catalog and no retry spin");
             await SimilarityBackgroundAnalysisSmoke.RunAsync(token).ConfigureAwait(false);
