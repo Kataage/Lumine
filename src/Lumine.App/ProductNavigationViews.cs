@@ -16,6 +16,11 @@ namespace Lumine.App;
 
 internal static class ProductNavigationViews
 {
+    // Match the persisted diagnostic exactly. Other synchronization
+    // failures still need to be shown as warnings.
+    private const string NtfsJournalVolumeAccessDenied =
+        "Opening NTFS volume for USN Journal failed: 5.";
+
     public static Control CreateLibraries(
         IReadOnlyList<LibraryCatalogItem> libraries,
         long? activeLibraryId,
@@ -205,15 +210,23 @@ internal static class ProductNavigationViews
             primaryContent.Children.Add(heading);
             primaryContent.Children.Add(detail);
 
-            if (!string.IsNullOrWhiteSpace(
-                    library.SyncError))
+            var syncError = library.SyncError;
+            var journalAccessDenied = string.Equals(
+                syncError,
+                NtfsJournalVolumeAccessDenied,
+                StringComparison.Ordinal);
+            if (!string.IsNullOrWhiteSpace(syncError))
             {
                 primaryContent.Children.Add(
                     new TextBlock
                     {
-                        Text = library.SyncError,
-                        Foreground =
-                            LumineDesign.Warning,
+                        // SyncError is a saved diagnostic, not a live scan state.
+                        Text = journalAccessDenied
+                            ? "NTFSの変更履歴にアクセスできませんでした（アクセス拒否）。履歴が使えない場合は、開くときにフォルダー内のファイル一覧を確認します。"
+                            : syncError,
+                        Foreground = journalAccessDenied
+                            ? LumineDesign.MutedForeground
+                            : LumineDesign.Warning,
                         FontSize =
                             LumineDesign.CaptionFontSize,
                         TextWrapping =
@@ -305,9 +318,13 @@ internal static class ProductNavigationViews
             // Pointer access to the full location must work on both
             // the selected static row and the inactive Open button,
             // not only the surrounding border.
-            ToolTip.SetTip(
-                primary,
-                $"フォルダーの場所: {library.RootPath}");
+            var locationHelp = $"フォルダーの場所: {library.RootPath}";
+            if (journalAccessDenied)
+            {
+                locationHelp += $"\n同期の診断情報: {syncError}";
+            }
+
+            ToolTip.SetTip(primary, locationHelp);
 
             var libraryRow =
                 new Grid
@@ -397,12 +414,8 @@ internal static class ProductNavigationViews
                 isActive
                     ? $"ライブラリ: {library.Name}（表示中）"
                     : $"ライブラリ: {library.Name}");
-            AutomationProperties.SetHelpText(
-                librarySurface,
-                $"フォルダーの場所: {library.RootPath}");
-            ToolTip.SetTip(
-                librarySurface,
-                $"フォルダーの場所: {library.RootPath}");
+            AutomationProperties.SetHelpText(librarySurface, locationHelp);
+            ToolTip.SetTip(librarySurface, locationHelp);
             stack.Children.Add(
                 librarySurface);
         }

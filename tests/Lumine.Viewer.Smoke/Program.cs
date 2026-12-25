@@ -29,8 +29,27 @@ internal static class Program
             Convert.FromBase64String(
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="));
 
+        var mountedBoundaryMode = Environment.GetEnvironmentVariable("LUMINE_MOUNTED_BOUNDARY_GUARD");
+        if (mountedBoundaryMode is not null)
+        {
+            // This opt-in correctness witness runs separately from the
+            // historical full-suite cancellation assertion and strict gates.
+            try
+            {
+                await MountedBoundaryGuardProbe.RunAsync(thumbnailPath, mountedBoundaryMode);
+                Console.WriteLine("Mounted mirrored boundary control OK");
+            }
+            finally
+            {
+                if (Directory.Exists(tempRoot))
+                    Directory.Delete(tempRoot, recursive: true);
+            }
+            return;
+        }
+
         try
         {
+            VerifyBitmapLookaheadBoundaryHeading();
             VerifyViewportRequestPlanner();
             VerifyViewportRequestCoordinator();
             VerifyResourcePolicyMapping();
@@ -99,6 +118,66 @@ internal static class Program
         {
             throw new InvalidOperationException(message);
         }
+    }
+
+    private static void VerifyBitmapLookaheadBoundaryHeading()
+    {
+        const int totalRows = 10;
+
+        static long[] Enumerate(long anchor, int heading, int skip, int count) =>
+            Enumerable.Range(skip, count)
+                .Select(ordinal => ThumbnailViewerControl.ResolveBitmapLookaheadRowForSmoke(
+                    anchor, ordinal, heading, totalRows))
+                .Where(row => row >= 0)
+                .ToArray();
+
+        // Mirror the same three visible rows at the two extremes. With
+        // outward wheel intent, the valid side is the primary *and* its
+        // signed step applies to near rows and the later idle continuation.
+        var top = ThumbnailViewerControl.ResolveBitmapLookaheadHeadingForSmoke(
+            beforeRow: -1, afterRow: 3, totalRows, direction: -1);
+        var bottom = ThumbnailViewerControl.ResolveBitmapLookaheadHeadingForSmoke(
+            beforeRow: 6, afterRow: 10, totalRows, direction: +1);
+        var topThree = Enumerate(top.PreferredRow, top.Heading, 0, 3);
+        var bottomThree = Enumerate(bottom.PreferredRow, bottom.Heading, 0, 3);
+        Require(topThree.SequenceEqual([3L, 4L, 5L])
+            && bottomThree.SequenceEqual([6L, 5L, 4L])
+            && top.OppositeRow == -1 && bottom.OppositeRow == -1,
+            $"Fallback escaped neither viewport: top={string.Join(',', topThree)} "
+            + $"bottom={string.Join(',', bottomThree)}.");
+
+        // All bounded plan widths keep the same direction and no
+        // budget is transferred from the unavailable side. After the
+        // unchanged near cap, idle begins at the very next valid row.
+        for (var cap = 0; cap <= totalRows + 2; cap++)
+        {
+            var topNear = Enumerate(top.PreferredRow, top.Heading, 0, cap);
+            var bottomNear = Enumerate(bottom.PreferredRow, bottom.Heading, 0, cap);
+            var topIdle = Enumerate(top.PreferredRow, top.Heading, cap, totalRows);
+            var bottomIdle = Enumerate(bottom.PreferredRow, bottom.Heading, cap, totalRows);
+            Require(topNear.Length == Math.Min(cap, 7)
+                && topNear.Concat(topIdle).SequenceEqual([3L, 4L, 5L, 6L, 7L, 8L, 9L])
+                && bottomNear.Concat(bottomIdle).SequenceEqual([6L, 5L, 4L, 3L, 2L, 1L, 0L])
+                && topNear.Select(row => totalRows - 1 - row).SequenceEqual(bottomNear),
+                $"Boundary row planning lost ordering or ignored near cap {cap}.");
+        }
+
+        Require(ThumbnailViewerControl.ResolveBitmapLookaheadHeadingForSmoke(
+                -1, 3, totalRows, +1) == (3L, -1L, +1)
+            && ThumbnailViewerControl.ResolveBitmapLookaheadHeadingForSmoke(
+                6, 10, totalRows, -1) == (6L, 10L, -1)
+            && ThumbnailViewerControl.ResolveBitmapLookaheadHeadingForSmoke(
+                2, 6, totalRows, +1) == (6L, 2L, +1)
+            && ThumbnailViewerControl.ResolveBitmapLookaheadHeadingForSmoke(
+                2, 6, totalRows, -1) == (2L, 6L, -1)
+            && ThumbnailViewerControl.ResolveBitmapLookaheadHeadingForSmoke(
+                -1, 10, totalRows, -1) == (-1L, -1L, -1)
+            && ThumbnailViewerControl.ResolveBitmapLookaheadHeadingForSmoke(
+                -1, 0, 0, +1) == (-1L, -1L, +1),
+            "Library-interior, inward-edge, or single-viewport control changed.");
+        Require(Enumerate(-1, +1, 0, 16).Length == 0
+            && Enumerate(10, -1, 0, 16).Length == 0,
+            "An unavailable anchor must not step back into the library.");
     }
 
     private static void VerifyViewportRequestPlanner()

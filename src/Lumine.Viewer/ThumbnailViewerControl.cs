@@ -1785,6 +1785,40 @@ public sealed class ThumbnailViewerControl : UserControl
                 : attachedRow + 1
         );
 
+    // Resolve only the decoded-presentation heading. The last real
+    // input, source-range policy and scheduler coalescing stay unchanged.
+    // When the intent points past a library edge, every later ordinal
+    // must continue away from the viewport on the available side.
+    internal static (long PreferredRow, long OppositeRow, int Heading)
+        ResolveBitmapLookaheadHeadingForSmoke(
+            long beforeRow, long afterRow, long totalRows, int direction)
+    {
+        var preferred = direction < 0 ? beforeRow : afterRow;
+        var opposite = direction < 0 ? afterRow : beforeRow;
+        if ((ulong)preferred < (ulong)totalRows)
+        {
+            return (preferred, opposite, direction);
+        }
+
+        return (ulong)opposite < (ulong)totalRows
+            ? (opposite, -1, -direction)
+            : (-1, -1, direction);
+    }
+
+    // No negative or beyond-end ordinal enters either decode phase. The
+    // caller still separately clamps the tile count of a partial last row.
+    internal static long ResolveBitmapLookaheadRowForSmoke(
+        long anchor, int ordinal, int heading, long totalRows)
+    {
+        if ((ulong)anchor >= (ulong)totalRows)
+        {
+            return -1;
+        }
+
+        var row = anchor + (long)ordinal * heading;
+        return (ulong)row < (ulong)totalRows ? row : -1;
+    }
+
     // Preserve the exact original bounded source request range while
     // advancing the immediately adjacent row ahead of distant prefetch.
     // In the reverse direction the nearest row is the range's tail.
@@ -2382,20 +2416,11 @@ public sealed class ThumbnailViewerControl : UserControl
             // The shared planner admits only entire rows whose
             // worst-case native bitmaps fit the configured budget.
             var nextRowCount = columns;
-            var preferredRow = direction < 0
-                ? beforeRow
-                : afterRow;
-            var oppositeRow = direction < 0
-                ? afterRow
-                : beforeRow;
-            // An edge viewport may have only one valid side. In that
-            // case, do not abandon the other offscreen neighbor.
-            if (preferredRow < 0
-                || checked(preferredRow * columns) >= session.Count)
-            {
-                preferredRow = oppositeRow;
-                oppositeRow = -1;
-            }
+            var totalRows = session.Count / columns
+                + (session.Count % columns == 0 ? 0 : 1);
+            var (preferredRow, oppositeRow, heading) =
+                ResolveBitmapLookaheadHeadingForSmoke(
+                    beforeRow, afterRow, totalRows, direction);
 
             var warmStartIndex = checked(preferredRow * columns);
             if (nextRowCount > 0
@@ -2444,10 +2469,10 @@ public sealed class ThumbnailViewerControl : UserControl
                                         cancellationToken));
                             }
 
-                            var primaryRow =
-                                preferredRow + (long)ordinal * direction;
-                            var reverseRow =
-                                oppositeRow - (long)ordinal * direction;
+                            var primaryRow = ResolveBitmapLookaheadRowForSmoke(
+                                preferredRow, ordinal, heading, totalRows);
+                            var reverseRow = ResolveBitmapLookaheadRowForSmoke(
+                                oppositeRow, ordinal, -heading, totalRows);
                             var primaryStart = primaryRow >= 0
                                 ? checked(primaryRow * columns)
                                 : -1;
@@ -2557,8 +2582,6 @@ public sealed class ThumbnailViewerControl : UserControl
                 await Task.Delay(
                     TimeSpan.FromMilliseconds(300),
                     cancellationToken).ConfigureAwait(false);
-                var totalRows = session.Count / columns
-                    + (session.Count % columns == 0 ? 0 : 1);
                 var nextIdleOffset = plan.PreferredBitmapRows;
 
                 while (true)
@@ -2583,9 +2606,9 @@ public sealed class ThumbnailViewerControl : UserControl
                     for (var batchRow = 0; batchRow < batchRows; batchRow++)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        var row = preferredRow
-                            + (long)nextIdleOffset * direction;
-                        if (row < 0 || row >= totalRows)
+                        var row = ResolveBitmapLookaheadRowForSmoke(
+                            preferredRow, nextIdleOffset, heading, totalRows);
+                        if (row < 0)
                         {
                             break;
                         }

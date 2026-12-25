@@ -5,6 +5,7 @@ on:
     branches:
       - develop
       - master
+      - diagnostic/844-integrated-review-dec25
   pull_request:
     branches:
       - develop
@@ -419,6 +420,20 @@ jobs:
 
       - name: Viewer virtualization smoke test
         run: dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release --no-build
+
+      - name: Mounted mirrored boundary candidate control (independent review only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/diagnostic/844-integrated-review-dec25'
+        shell: pwsh
+        env:
+          LUMINE_MOUNTED_BOUNDARY_GUARD: candidate
+        run: |
+          $log = @(dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release --no-build 2>&1)
+          $exitCode = $LASTEXITCODE
+          $log | ForEach-Object { Write-Host $_ }
+          if ($exitCode -ne 0 -or @($log | Where-Object { "$_" -eq 'Mounted mirrored boundary control OK' }).Count -ne 1) {
+            throw "Mounted mirrored boundary candidate failed ($exitCode)."
+          }
+
 
       - name: Generate Viewer Core benchmarks
         shell: pwsh
@@ -967,14 +982,14 @@ jobs:
           }
 
       - name: "Setup Python for #843 public-art calibration"
-        if: github.event_name == 'pull_request' && github.event.pull_request.number == 844 && github.event.pull_request.head.repo.full_name == github.repository
+        if: (github.event_name == 'pull_request' && github.event.pull_request.number == 844 && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && github.ref == 'refs/heads/diagnostic/844-integrated-review-dec25')
         uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           architecture: x64
 
       - name: Measure pinned public-art calibration on Windows NativeAOT
-        if: github.event_name == 'pull_request' && github.event.pull_request.number == 844 && github.event.pull_request.head.repo.full_name == github.repository
+        if: (github.event_name == 'pull_request' && github.event.pull_request.number == 844 && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && github.ref == 'refs/heads/diagnostic/844-integrated-review-dec25')
         shell: pwsh
         run: |
           python -m pip install --require-hashes --only-binary :all: -r tests/research/similarity_calibration_requirements_win_843.txt
@@ -984,7 +999,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'NativeAOT calibration did not produce valid evidence.' }
 
       - name: Retain calibration JSON (no input images or catalogs)
-        if: always() && github.event_name == 'pull_request' && github.event.pull_request.number == 844 && github.event.pull_request.head.repo.full_name == github.repository
+        if: always() && ((github.event_name == 'pull_request' && github.event.pull_request.number == 844 && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && github.ref == 'refs/heads/diagnostic/844-integrated-review-dec25'))
         uses: actions/upload-artifact@v7
         with:
           name: similarity-843-calibration-${{ github.run_id }}

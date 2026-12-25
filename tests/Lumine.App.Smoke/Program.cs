@@ -2196,6 +2196,91 @@ try
             navigationWindow.Close();
             Dispatcher.UIThread.RunJobs();
 
+            // A saved journal restriction can outlive the activation that
+            // produced it. Check the real composed library rows, not just a formatter.
+            const string journalAccessDenied = "Opening NTFS volume for USN Journal failed: 5.";
+            const string otherJournalError = "Opening NTFS volume for USN Journal failed: 50.";
+            const string journalNotice = "NTFSの変更履歴にアクセスできませんでした（アクセス拒否）。履歴が使えない場合は、開くときにフォルダー内のファイル一覧を確認します。";
+            var diagnosticLibraries = new[]
+            {
+                navLibraries[0] with { SyncError = journalAccessDenied },
+                navLibraries[1],
+                navLibraries[2] with
+                {
+                    ScanState = LibraryScanState.Partial,
+                    SyncError = journalAccessDenied
+                },
+                navLibraries[3] with { SyncError = otherJournalError }
+            };
+            var diagnosticView = ProductNavigationViews.CreateLibraries(
+                diagnosticLibraries,
+                activeLibraryId: 1001,
+                addLibrary: static () => Task.CompletedTask,
+                openLibrary: static _ => Task.CompletedTask,
+                rescanLibrary: static _ => Task.CompletedTask,
+                toggleEnabled: static _ => Task.CompletedTask,
+                removeLibrary: static _ => Task.CompletedTask);
+            var diagnosticWindow = new Window { Width = 420, Height = 600, Content = diagnosticView };
+            try
+            {
+                diagnosticWindow.Show();
+                Dispatcher.UIThread.RunJobs();
+                Border DiagnosticRow(long id) => diagnosticView.GetVisualDescendants()
+                    .OfType<Border>()
+                    .Single(border => AutomationProperties.GetAutomationId(border)
+                        == $"library-card-{id}");
+                static TextBlock[] DiagnosticLabels(Border row) =>
+                    row.GetVisualDescendants().OfType<TextBlock>().ToArray();
+
+                foreach (var id in new[] { 1001L, 1003L })
+                {
+                    var row = DiagnosticRow(id);
+                    var labels = DiagnosticLabels(row);
+                    var information = labels.Single(label => label.Text == journalNotice);
+                    var expectedState = id == 1001 ? "同期済み" : "一部読み込み · オフライン";
+                    var primary = ((Grid)row.Child!).Children.OfType<Control>().First();
+                    var expectedHelp = $"フォルダーの場所: {diagnosticLibraries.Single(library => library.Id == id).RootPath}"
+                        + $"\n同期の診断情報: {journalAccessDenied}";
+                    Require(
+                        labels.Any(label => label.Text?.EndsWith(expectedState, StringComparison.Ordinal) == true)
+                        && labels.All(label => label.Text != journalAccessDenied)
+                        && ReferenceEquals(information.Foreground, LumineDesign.MutedForeground)
+                        && information.TextWrapping == TextWrapping.Wrap
+                        && AutomationProperties.GetHelpText(row) == expectedHelp
+                        && ToolTip.GetTip(row) as string == expectedHelp
+                        && ToolTip.GetTip(primary) as string == expectedHelp,
+                        "Journal restriction was shown as a live failure, lost its raw diagnostic, or masked the actual row state.");
+                }
+
+                var unknown = DiagnosticLabels(DiagnosticRow(1004)).Single(label => label.Text == otherJournalError);
+                Require(
+                    ReferenceEquals(unknown.Foreground, LumineDesign.Warning)
+                    && DiagnosticLabels(DiagnosticRow(1002)).All(label => label.Text != journalNotice),
+                    "An unexpected or absent journal diagnostic was changed.");
+
+                // Preserve the old help/tooltip and state for all non-matches.
+                foreach (var id in new[] { 1002L, 1004L })
+                {
+                    var row = DiagnosticRow(id);
+                    var primary = ((Grid)row.Child!).Children.OfType<Control>().First();
+                    var expectedHelp = $"フォルダーの場所: {diagnosticLibraries.Single(library => library.Id == id).RootPath}";
+                    var expectedState = id == 1002 ? "同期済み" : "同期済み · 無効";
+                    Require(
+                        AutomationProperties.GetHelpText(row) == expectedHelp
+                        && ToolTip.GetTip(row) as string == expectedHelp
+                        && ToolTip.GetTip(primary) as string == expectedHelp
+                        && DiagnosticLabels(row).Any(label => label.Text?.EndsWith(expectedState, StringComparison.Ordinal) == true),
+                        "A non-matching or clean library row changed its state or accessible location.");
+                }
+
+                Console.WriteLine("LUMINE_844_USN_ACCESS_UI_SMOKE_OK");
+            }
+            finally
+            {
+                diagnosticWindow.Close();
+                Dispatcher.UIThread.RunJobs();
+            }
+
             var largeFolders =
                 Enumerable.Range(0, 10_000)
                     .Select(index =>
