@@ -1,0 +1,21 @@
+--- a/src/Lumine.App/SimilaritySearchDialog.cs
++++ b/src/Lumine.App/SimilaritySearchDialog.cs
+@@ -180,6 +180,8 @@
+         button.Click+=async (_,_)=>await ExecuteAsync(work);
+         _commands.Add(button);return button;
+     }
++    internal Window WindowForSmoke => _window;
++
+     internal async Task ShowAsync(Window owner)
+     {
+         _catalogObserver=ObserveCatalogAsync();
+--- a/tests/Lumine.App.Smoke/Program.cs
++++ b/tests/Lumine.App.Smoke/Program.cs
+@@ -1708,6 +1708,7 @@
+                 "Fatal/bootstrap failure did not render a Lumine product-state window.");
+             fatalStartup.Close();
+             await GenerationSearchUiSmoke.RunAsync(root, CaptureVisualEvidence);
++            await SimilarityBackgroundUiSmoke.RunAsync(root, CaptureVisualEvidence);
+ 
+             // Strict navigation acceptance: large secondary collections must
+             // stay virtualized, active/offline/disabled library rows must

@@ -1,0 +1,48 @@
+name: Lumine 843 mounted background-color review
+on:
+  push:
+    branches: [diagnostic/843-background-mounted-dec25]
+permissions:
+  contents: read
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_CLI_USE_MSBUILD_SERVER: '0'
+  MSBUILDDISABLENODEREUSE: '1'
+  GIT_CONFIG_COUNT: '2'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  GIT_CONFIG_KEY_1: core.eol
+  GIT_CONFIG_VALUE_1: lf
+jobs:
+  windows-mounted-app:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Apply exact integrated candidate and mounted UI smoke
+        shell: pwsh
+        run: |
+          ./tests/research/background-integration/apply_integration.ps1
+          $patch = 'tests/research/background-mounted/mounted.patch'
+          if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash.ToLowerInvariant() -ne '4a4c2e92ec8cc5118b97997852cb5dad0d623cfc3cb1827c2a005d153cea03e3') { throw 'Mounted patch pin mismatch' }
+          git apply --check $patch
+          if ($LASTEXITCODE -ne 0) { throw 'Mounted patch check failed' }
+          git apply $patch
+          if ($LASTEXITCODE -ne 0) { throw 'Mounted patch apply failed' }
+          $p = 'tests/research/background-mounted/SimilarityBackgroundUiSmoke.cs'
+          if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() -ne '359b6b8f5ff0ae78e41210dc9b9516cea6ff20e13b1c17ff29b0e425cb603d13') { throw 'Mounted test source pin mismatch' }
+          Copy-Item -LiteralPath $p -Destination tests/Lumine.App.Smoke/SimilarityBackgroundUiSmoke.cs
+          if ((Get-FileHash -LiteralPath src/Lumine.App/SimilaritySearchDialog.cs -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2f92e4881018ee91a2abd9f3367a7e4f7323c75c36e54a562a14dedc12328365') { throw 'Mounted dialog pin mismatch' }
+          if ((Get-FileHash -LiteralPath tests/Lumine.App.Smoke/Program.cs -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'ccd68abde2a460060191b604dc70716130d0c1509eaa6cf8bf0198a85ae8c44d') { throw 'Mounted App smoke pin mismatch' }
+      - name: Run entire Windows App smoke with actual mounted background dialog
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP "lumine-mounted-ui.log"
+          dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release -- --visual-output=artifacts/visual-regression | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (@(Select-String -Path $log -SimpleMatch '[similarity-843-background-mounted] PASS').Count -ne 1) { throw 'Mounted UI smoke marker missing or repeated' }
