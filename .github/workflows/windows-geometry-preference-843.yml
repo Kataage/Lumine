@@ -1,0 +1,36 @@
+name: Lumine 843 transformed preference core oracle
+on:
+  push:
+    branches: [diagnostic/843-transformed-preference-dec25]
+permissions:
+  contents: read
+jobs:
+  windows-core-preference:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Publish NativeAOT core oracle
+        shell: pwsh
+        run: |
+          dotnet publish tools/Lumine.GeometryPreference.Oracle/GeometryPreference.Oracle.csproj -c Release -r win-x64 --self-contained true -o artifacts/geometry-preference
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compare original, default, preferred against full-sort oracle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory artifacts/geometry-preference-evidence | Out-Null
+          & artifacts/geometry-preference/GeometryPreference.Oracle.exe artifacts/geometry-preference-evidence/result.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve numeric evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: geometry-preference-843-${{ github.run_id }}
+          path: artifacts/geometry-preference-evidence/result.json
+          if-no-files-found: warn
+          retention-days: 14
