@@ -114,10 +114,7 @@ internal sealed class ViewerTechnicalMetadataBatcher : IAsyncDisposable
     private readonly SemaphoreSlim _slots = new(MaxQueuedWrites, MaxQueuedWrites);
     private readonly Queue<PendingWrite> _pending = new();
     private bool _draining;
-    // The high bit closes admission; remaining bits count callers,
-    // including waiters which have not yet acquired a queue slot.
-    private const int RetiringMask = int.MinValue;
-    private int _admissions;
+    private int _activeCalls;
     private TaskCompletionSource? _retirement;
     private int _activeSqliteService;
     private long _committedBatches;
@@ -170,7 +167,6 @@ internal sealed class ViewerTechnicalMetadataBatcher : IAsyncDisposable
         {
             _retirement ??= new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously);
-            Interlocked.Or(ref _admissions, RetiringMask);
             CompleteRetirementIfIdleLocked();
             return new ValueTask(_retirement.Task);
         }
@@ -179,8 +175,7 @@ internal sealed class ViewerTechnicalMetadataBatcher : IAsyncDisposable
     private void CompleteRetirementIfIdleLocked()
     {
         if (_retirement is null || _retirement.Task.IsCompleted
-            || Volatile.Read(ref _admissions) != RetiringMask
-            || _draining || _pending.Count != 0)
+            || _activeCalls != 0 || _draining || _pending.Count != 0)
             return;
 
         _slots.Dispose();
@@ -234,13 +229,11 @@ internal sealed class ViewerTechnicalMetadataBatcher : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(item);
         cancellationToken.ThrowIfCancellationRequested();
 
-        int observed;
-        do
+        lock (_gate)
         {
-            observed = Volatile.Read(ref _admissions);
-            ObjectDisposedException.ThrowIf(observed < 0, this);
+            ObjectDisposedException.ThrowIf(_retirement is not null, this);
+            _activeCalls++;
         }
-        while (Interlocked.CompareExchange(ref _admissions, observed + 1, observed) != observed);
         try
         {
             // Unlike an unbounded channel, this gates even callers waiting for
@@ -276,12 +269,10 @@ internal sealed class ViewerTechnicalMetadataBatcher : IAsyncDisposable
         }
         finally
         {
-            // No additional monitor acquisition on normal thumbnail writes.
-            // Only the final retiring caller needs to check owner completion.
-            if (Interlocked.Decrement(ref _admissions) == RetiringMask)
+            lock (_gate)
             {
-                lock (_gate)
-                    CompleteRetirementIfIdleLocked();
+                _activeCalls--;
+                CompleteRetirementIfIdleLocked();
             }
         }
     }
