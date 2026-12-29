@@ -4906,6 +4906,43 @@ try
             StringComparison.Ordinal),
         "Identity repair did not persist the replacement source identity.");
 
+    // A directly constructed empty shell has no browse grid. Its layout
+    // command must remain safe even when a caller requests Inspector docking.
+    var emptyShellRoot = Path.Combine(root, "empty-shell-library");
+    Directory.CreateDirectory(emptyShellRoot);
+    var emptyShellRuntime = await CoreViewerRuntime.OpenAsync(
+        emptyShellRoot,
+        AppDataPaths.FromRoot(Path.Combine(root, "empty-shell-data")),
+        Lumine.App.Program.ResourcePolicy);
+    try
+    {
+        Require(emptyShellRuntime.AssetCount == 0,
+            "Empty shell fixture unexpectedly contains assets.");
+        await headless.Dispatch(
+            async () =>
+            {
+                var emptyShell = new CoreViewerShell(emptyShellRuntime);
+                try
+                {
+                    emptyShell.SetInspectorPinnedForSmoke(true);
+                    emptyShell.SetInspectorPinnedForSmoke(false);
+                    Require(emptyShell.Content is not null,
+                        "Empty shell layout request removed the empty state.");
+                    Console.WriteLine("[warning-audit-empty-shell] PASS");
+                }
+                finally
+                {
+                    await emptyShell.DetachAsync();
+                }
+                return 0;
+            },
+            CancellationToken.None);
+    }
+    finally
+    {
+        await emptyShellRuntime.DisposeAsync();
+    }
+
     var shellLibraryRoot =
         Path.Combine(root, "shell-library");
     var shellDataRoot =

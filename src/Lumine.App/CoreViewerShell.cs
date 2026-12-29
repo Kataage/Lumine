@@ -40,7 +40,7 @@ internal sealed class CoreViewerShell : UserControl
         Array.Empty<LibraryTagInfo>();
     private readonly ContextualAssetDetailPanel _contextDetail;
     private readonly Border _contextSurface;
-    private readonly Grid _browseViewer;
+    private readonly Grid? _browseViewer;
     private readonly Border _focusedSurface;
     private readonly ContentControl _noMatchSurface;
     private readonly Button _noMatchRecoveryButton;
@@ -753,6 +753,12 @@ internal sealed class CoreViewerShell : UserControl
         double width,
         double? height = null)
     {
+        // An empty library intentionally has no browse surface.
+        if (_browseViewer is not { } browseViewer)
+        {
+            return;
+        }
+
         // Keep the Inspector drawer-first through normal 1440-class
         // desktop layouts. A permanent right column is reserved for genuinely
         // wide canvases so navigation and metadata cannot squeeze the image
@@ -772,7 +778,7 @@ internal sealed class CoreViewerShell : UserControl
 
         if (canDock)
         {
-            _browseViewer.ColumnDefinitions =
+            browseViewer.ColumnDefinitions =
                 new ColumnDefinitions("*,Auto");
             Grid.SetColumn(
                 _contextSurface,
@@ -798,7 +804,7 @@ internal sealed class CoreViewerShell : UserControl
         }
         else
         {
-            _browseViewer.ColumnDefinitions =
+            browseViewer.ColumnDefinitions =
                 new ColumnDefinitions("*");
             Grid.SetColumn(
                 _contextSurface,

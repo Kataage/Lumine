@@ -2055,7 +2055,7 @@ internal static class ProductNavigationViews
                     "lumine-muted-caption");
 
             string ResolveKind() =>
-                destinationKind.SelectedItem as string
+                (destinationKind.SelectedItem as string)
                     switch
                     {
                         "Pixiv" => "pixiv",
@@ -2452,7 +2452,7 @@ internal static class ProductNavigationViews
                                     saved;
                             }
                         }
-                        else
+                        else if (createDestination is not null)
                         {
                             saved =
                                 await createDestination(
@@ -2463,6 +2463,10 @@ internal static class ProductNavigationViews
                                 destinationItems.Add(
                                     saved);
                             }
+                        }
+                        else
+                        {
+                            return;
                         }
 
                         if (saved is not null)
@@ -2568,7 +2572,7 @@ internal static class ProductNavigationViews
                                     saved;
                             }
                         }
-                        else
+                        else if (createAccount is not null)
                         {
                             saved =
                                 await createAccount(
@@ -2582,6 +2586,10 @@ internal static class ProductNavigationViews
                                 accountItems.Add(
                                     saved);
                             }
+                        }
+                        else
+                        {
+                            return;
                         }
 
                         if (saved is not null)

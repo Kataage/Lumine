@@ -1761,7 +1761,8 @@ public sealed class MainWindow : Window
             previousSettingsView?.GetVisualDescendants()
                 .OfType<Expander>()
                 .Where(expander => expander.IsExpanded)
-                .Select(expander => expander.Header as string)
+                .Select(expander => expander.Header)
+                .OfType<string>()
                 .Where(header => !string.IsNullOrWhiteSpace(header))
                 .ToHashSet(StringComparer.Ordinal);
         var settingsScrollOffset =

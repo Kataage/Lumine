@@ -495,6 +495,20 @@ internal sealed class BrowseWorkspaceControls : UserControl
         AutomationProperties.SetName(_generationRefreshButton, "生成検索結果を更新");
         _generationRefreshButton.Click += async (_, _) => await RefreshGenerationResultsAsync();
         _filterPanel.Children.Add(_generationRefreshButton);
+        _filterFlyout =
+            new Flyout
+            {
+                Placement =
+                    PlacementMode.BottomEdgeAlignedRight,
+                Content =
+                    CreatePopoverHost(
+                        _filterPanel,
+                        width: 340,
+                        maxWidth: 380)
+            };
+        _filterButton.Flyout =
+            _filterFlyout;
+
         if (openSavedSearches is not null)
         {
             var savedSearchButton = LumineDesign.ConfigureSecondaryButton(new Button
@@ -531,20 +545,6 @@ internal sealed class BrowseWorkspaceControls : UserControl
             };
             _filterPanel.Children.Add(_savedSearchRefreshButton);
         }
-
-        _filterFlyout =
-            new Flyout
-            {
-                Placement =
-                    PlacementMode.BottomEdgeAlignedRight,
-                Content =
-                    CreatePopoverHost(
-                        _filterPanel,
-                        width: 340,
-                        maxWidth: 380)
-            };
-        _filterButton.Flyout =
-            _filterFlyout;
 
         var mode =
             new StackPanel

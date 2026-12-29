@@ -629,7 +629,7 @@ internal static class ProductSettingsView
             LumineDesign.ConfigureTextBox(
                 new TextBox
                 {
-                    Watermark =
+                    PlaceholderText =
                         "例: .jfif",
                     MinWidth = 180,
                     HorizontalAlignment =
