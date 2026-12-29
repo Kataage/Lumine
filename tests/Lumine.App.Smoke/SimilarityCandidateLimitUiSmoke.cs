@@ -141,6 +141,8 @@ internal static class SimilarityCandidateLimitUiSmoke
             foreach(string name in new[]{"dHash64距離上限","pHash63距離上限","pHash255距離上限"})
                 window.GetVisualDescendants().OfType<TextBox>().Single(t=>AutomationProperties.GetName(t)==name).Text="0";
             Require(choice.SelectedItem is 64&&list.Items.Count==0,"64 default and no automatic search");
+            Require(HasText("指定した上限のいずれか1つを満たせば候補です")&&
+                HasText("距離0は画素やバイト列の一致を証明しません"),"explicit OR and non-identity explanation");
             var expectedNear=Paths(near.Candidates.Select(c=>c.AssetId));
             var first=await Search(ordinary,expectedNear,64,near.MatchCount);
             choice.SelectedIndex=1;

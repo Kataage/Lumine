@@ -111,7 +111,7 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
             RefreshButtons();
         };
         body.Children.Add(Text("連続解析は1件ずつ処理し、この画面を閉じると停止します。保存済みの特徴量は再取得しません。未対応・失敗などを再確認するには最初から開始してください。"));
-        body.Children.Add(Text("距離の上限（小さいほど厳しい、空欄は無効）。類似・派生検索の推奨値は未確定です。"));
+        body.Children.Add(Text("距離の上限（小さいほど厳しい、空欄は無効）。指定した上限のいずれか1つを満たせば候補です。距離0は画素やバイト列の一致を証明しません。推奨値は未確定です。"));
         var fields=new Grid{ColumnDefinitions=new ColumnDefinitions("*,*,*")};
         var d=Field("dHash64",_d);var p=Field("pHash63",_p);var q=Field("pHash255",_q);
         Grid.SetColumn(p,1);Grid.SetColumn(q,2);
