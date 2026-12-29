@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Lumine.Core.Similarity;
 
@@ -47,11 +48,14 @@ public static class SimilarityGeometrySearch
             (policy.P63Radius is null&&policy.P255Radius is null))
             throw new ArgumentOutOfRangeException(nameof(policy));
         foreach(var v in variants)if(!v.IsCanonical)throw new ArgumentException("Noncanonical hypothesis.",nameof(variants));
+        // Valid distances are nonnegative; -1 represents a disabled metric.
+        int radiusP=policy.P63Radius??-1, radiusQ=policy.P255Radius??-1;
+        bool preferTransformed=policy.PreferTransformedHypotheses;
         var queue=new PriorityQueue<SimilarityGeometryCandidate,(int,int,int,int,long)>(policy.Limit);
         long last=0,count=0,skipped=0;
         bool hasCursor=typeof(TPage)==typeof(SimilarityAfterPage);
         bool cursorFound=!hasCursor;
-        var afterPriority=hasCursor?Priority(after,policy.PreferTransformedHypotheses):default;
+        var afterPriority=hasCursor?Priority(after,preferTransformed):default;
         for(int i=0;i<rows.Length;i++)
         {
             if((i&255)==0)token.ThrowIfCancellationRequested();
@@ -69,7 +73,7 @@ public static class SimilarityGeometrySearch
                 int p=BitOperations.PopCount(h.P63^v.P63);
                 int q=BitOperations.PopCount(h.P255A^v.P255A)+BitOperations.PopCount(h.P255B^v.P255B)+
                     BitOperations.PopCount(h.P255C^v.P255C)+BitOperations.PopCount(h.P255D^v.P255D);
-                int mask=(policy.P63Radius is int rp&&p<=rp?1:0)|(policy.P255Radius is int rq&&q<=rq?2:0);
+                int mask=(p<=radiusP?1:0)|(q<=radiusQ?2:0);
                 if(mask==0)continue;
                 int rank=Math.Min((mask&1)!=0?p*(Scale/63):int.MaxValue,(mask&2)!=0?q*(Scale/255):int.MaxValue);
                 var key=(rank,q,p,j);
@@ -82,7 +86,7 @@ public static class SimilarityGeometrySearch
             // rank interval gives the optional transformed-first ordering
             // without changing candidate evidence, best-hypothesis selection,
             // default ordering, heap size, or the distinct match count.
-            var priority=Priority(best,policy.PreferTransformedHypotheses);
+            var priority=Priority(best,preferTransformed);
             if(hasCursor&&priority.CompareTo(afterPriority)>=0)
             {
                 skipped++;
@@ -100,6 +104,7 @@ public static class SimilarityGeometrySearch
         return new(count,Array.AsReadOnly(result)){SkippedCount=skipped};
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static (int,int,int,int,long) Priority(SimilarityGeometryCandidate candidate,bool preferTransformed)
     {
         int presentationRank=candidate.NormalizedRank+

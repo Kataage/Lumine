@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Lumine.Core.Similarity;
 
@@ -90,6 +91,8 @@ public static class SimilarityCandidateSearch
             (policy.D64Radius is null && policy.P63Radius is null && policy.P255Radius is null))
             throw new ArgumentOutOfRangeException(nameof(policy), "Invalid explicit candidate policy.");
 
+        // A disabled radius is less than every valid Hamming distance.
+        int r64 = policy.D64Radius ?? -1, r63 = policy.P63Radius ?? -1, r255 = policy.P255Radius ?? -1;
         var queue = new PriorityQueue<SimilarityCandidate, (int, int, int, int, long)>(policy.Limit);
         long lastId = 0, count = 0, skipped = 0;
         bool hasCursor = typeof(TPage) == typeof(SimilarityAfterPage);
@@ -104,14 +107,14 @@ public static class SimilarityCandidateSearch
             lastId = row.AssetId;
             if (row.AssetId == queryAssetId) continue;
 
-            var d = Distances(query, row.Fingerprint);
+            var d = DistancesCanonical(query, row.Fingerprint);
             int rank = int.MaxValue;
             int matched = 0;
-            if (policy.D64Radius is int r64 && d.D64 <= r64)
+            if (d.D64 <= r64)
             { rank = Math.Min(rank, d.D64 * (RankScale / 64)); matched |= 1; }
-            if (policy.P63Radius is int r63 && d.P63 <= r63)
+            if (d.P63 <= r63)
             { rank = Math.Min(rank, d.P63 * (RankScale / 63)); matched |= 2; }
-            if (policy.P255Radius is int r255 && d.P255 <= r255)
+            if (d.P255 <= r255)
             { rank = Math.Min(rank, d.P255 * (RankScale / 255)); matched |= 4; }
             if (matched == 0) continue;
             count++;
@@ -142,6 +145,7 @@ public static class SimilarityCandidateSearch
         return new(count, Array.AsReadOnly(result)) { SkippedCount = skipped };
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static (int, int, int, int, long) Priority(int rank, SimilarityDistances distances, long id) =>
         (-rank, -distances.P255, -distances.P63, -distances.D64, -id);
 
@@ -152,12 +156,17 @@ public static class SimilarityCandidateSearch
     {
         if (!a.IsCanonical || !b.IsCanonical)
             throw new ArgumentException("Noncanonical fingerprint padding.");
-        return new(
+        return DistancesCanonical(a, b);
+    }
+
+    // Scan has already validated the query and each row's canonical padding.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static SimilarityDistances DistancesCanonical(SimilarityFingerprint a, SimilarityFingerprint b) =>
+        new(
             BitOperations.PopCount(a.D64 ^ b.D64),
             BitOperations.PopCount(a.P63 ^ b.P63),
             BitOperations.PopCount(a.P255A ^ b.P255A) +
             BitOperations.PopCount(a.P255B ^ b.P255B) +
             BitOperations.PopCount(a.P255C ^ b.P255C) +
             BitOperations.PopCount(a.P255D ^ b.P255D));
-    }
 }

@@ -1129,11 +1129,12 @@ jobs:
           }
 
       - name: Measure generation ingestion foreground Viewer A/B
+        id: generation_viewer_measure
         shell: pwsh
         run: ./build/Test-GenerationIngestionViewer.ps1 -NativeAotDirectory "./artifacts/native-aot" -OutputDirectory "./artifacts/generation-viewer-evidence" -ExpectedRevision $env:GITHUB_SHA
 
       - name: Retain generation Viewer evidence
-        if: always()
+        if: ${{ always() && (steps.generation_viewer_measure.outcome == 'success' || steps.generation_viewer_measure.outcome == 'failure' || steps.generation_viewer_measure.outcome == 'cancelled') }}
         uses: actions/upload-artifact@v7
         with:
           name: generation-viewer-evidence-${{ github.run_id }}
