@@ -34,7 +34,7 @@ jobs:
         with:
           global-json-file: global.json
       - name: Publish existing NativeAOT diagnostic
-        run: dotnet publish tests/Lumine.GenerationMetadata.Benchmark/Lumine.GenerationMetadata.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/assigned-tag-benchmark
+        run: dotnet publish tests/Lumine.GenerationMetadata.Benchmark/Lumine.GenerationMetadata.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/assigned-tag-benchmark -warnaserror
       - name: Validate assigned-tag product APIs and record timings
         shell: pwsh
         run: |

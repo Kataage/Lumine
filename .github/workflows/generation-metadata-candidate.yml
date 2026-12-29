@@ -31,7 +31,7 @@ jobs:
         with:
           global-json-file: global.json
       - name: Publish exact NativeAOT diagnostic executable
-        run: dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o artifacts/metadata-candidate
+        run: dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o artifacts/metadata-candidate -warnaserror
       - name: Independent metadata golden and resource diagnostics
         shell: pwsh
         run: |
@@ -57,7 +57,7 @@ jobs:
             if (Test-Path -LiteralPath $corpus) { Remove-Item -LiteralPath $corpus -Recurse -Force }
           }
       - name: Publish isolated MetadataExtractor 2.9.3 NativeAOT comparator
-        run: dotnet publish tests/Lumine.MetadataExtractor.Candidate/Lumine.MetadataExtractor.Candidate.csproj -c Release -r win-x64 --self-contained true -o artifacts/metadataextractor-candidate
+        run: dotnet publish tests/Lumine.MetadataExtractor.Candidate/Lumine.MetadataExtractor.Candidate.csproj -c Release -r win-x64 --self-contained true -o artifacts/metadataextractor-candidate -warnaserror
       - name: Three-way same-corpus comparison (valid synthetic PNG only)
         shell: pwsh
         run: |

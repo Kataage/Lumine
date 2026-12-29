@@ -36,7 +36,7 @@ jobs:
         with:
           global-json-file: global.json
       - name: Publish NativeAOT ingestion diagnostic
-        run: dotnet publish tests/Lumine.GenerationMetadata.Benchmark/Lumine.GenerationMetadata.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/generation-benchmark
+        run: dotnet publish tests/Lumine.GenerationMetadata.Benchmark/Lumine.GenerationMetadata.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/generation-benchmark -warnaserror
       - name: Measure automatic ingestion and current sweep
         shell: pwsh
         run: |
@@ -71,7 +71,7 @@ jobs:
         with:
           global-json-file: global.json
       - name: Publish NativeAOT search diagnostic
-        run: dotnet publish tests/Lumine.GenerationMetadata.Benchmark/Lumine.GenerationMetadata.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/generation-benchmark
+        run: dotnet publish tests/Lumine.GenerationMetadata.Benchmark/Lumine.GenerationMetadata.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/generation-benchmark -warnaserror
       - name: Measure generation search projection and index candidates
         shell: pwsh
         run: |
@@ -108,7 +108,7 @@ jobs:
         with:
           global-json-file: global.json
       - name: Publish NativeAOT compact search diagnostic
-        run: dotnet publish tests/Lumine.GenerationMetadata.Benchmark/Lumine.GenerationMetadata.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/generation-benchmark
+        run: dotnet publish tests/Lumine.GenerationMetadata.Benchmark/Lumine.GenerationMetadata.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/generation-benchmark -warnaserror
       - name: Measure direct compact projection and index candidates
         shell: pwsh
         run: |
@@ -144,7 +144,7 @@ jobs:
         with:
           global-json-file: global.json
       - name: Publish NativeAOT product search diagnostic
-        run: dotnet publish tests/Lumine.GenerationMetadata.Benchmark/Lumine.GenerationMetadata.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/generation-benchmark
+        run: dotnet publish tests/Lumine.GenerationMetadata.Benchmark/Lumine.GenerationMetadata.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/generation-benchmark -warnaserror
       - name: Measure actual product projection and query APIs
         shell: pwsh
         run: |

@@ -28,7 +28,7 @@ jobs:
         with:
           global-json-file: global.json
       - name: Publish isolated SQLite NativeAOT diagnostic
-        run: dotnet publish tests/Lumine.Similarity.Benchmark/Lumine.Similarity.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/similarity-benchmark
+        run: dotnet publish tests/Lumine.Similarity.Benchmark/Lumine.Similarity.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/similarity-benchmark -warnaserror
       - name: Compare scoped paged reads and packed candidates
         shell: pwsh
         run: |

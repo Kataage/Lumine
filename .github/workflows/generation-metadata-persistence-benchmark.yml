@@ -35,7 +35,7 @@ jobs:
         with:
           global-json-file: global.json
       - name: Publish NativeAOT persistence diagnostic
-        run: dotnet publish tests/Lumine.GenerationMetadata.Benchmark/Lumine.GenerationMetadata.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/generation-benchmark
+        run: dotnet publish tests/Lumine.GenerationMetadata.Benchmark/Lumine.GenerationMetadata.Benchmark.csproj -c Release -r win-x64 --self-contained true -o artifacts/generation-benchmark -warnaserror
       - name: Measure guarded single-asset persistence and readback
         shell: pwsh
         run: |

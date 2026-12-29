@@ -79,9 +79,9 @@ jobs:
         with:
           global-json-file: global.json
       - name: Restore
-        run: dotnet restore Lumine.sln
+        run: dotnet restore Lumine.sln -warnaserror
       - name: Publish NativeAOT
-        run: dotnet publish src/Lumine.App/Lumine.App.csproj -c Release -r win-x64 --self-contained true --no-restore -o artifacts/native-aot
+        run: dotnet publish src/Lumine.App/Lumine.App.csproj -c Release -r win-x64 --self-contained true --no-restore -o artifacts/native-aot -warnaserror
       - name: Check genuine portable product boot and cleanup
         shell: pwsh
         run: |
@@ -211,7 +211,7 @@ jobs:
       - name: Publish scale probe using the production repository as NativeAOT
         shell: pwsh
         run: |
-          dotnet publish tools/Lumine.Similarity.ProductQueryProbe -c Release -r win-x64 --self-contained true -p:PublishAot=true -o artifacts/similarity-scale-publish
+          dotnet publish tools/Lumine.Similarity.ProductQueryProbe -c Release -r win-x64 --self-contained true -p:PublishAot=true -o artifacts/similarity-scale-publish -warnaserror
           if ($LASTEXITCODE -ne 0) { throw 'Similarity NativeAOT probe could not be published.' }
       - name: Measure dense and mixed 400k catalogs with parity checks
         shell: pwsh
@@ -312,7 +312,7 @@ jobs:
           global-json-file: global.json
 
       - name: Restore
-        run: dotnet restore Lumine.sln
+        run: dotnet restore Lumine.sln -warnaserror
 
       - name: Verify architecture boundaries
         shell: pwsh
@@ -369,7 +369,7 @@ jobs:
           }
 
       - name: Build release
-        run: dotnet build Lumine.sln -c Release --no-restore
+        run: dotnet build Lumine.sln -c Release --no-restore -warnaserror
 
       - name: Foundation runtime smoke test
         run: dotnet run --project tests/Lumine.Foundation.Smoke/Lumine.Foundation.Smoke.csproj -c Release --no-build
@@ -824,7 +824,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish NativeAOT
-        run: dotnet publish src/Lumine.App/Lumine.App.csproj -c Release -r win-x64 --self-contained true --no-restore -o artifacts/native-aot
+        run: dotnet publish src/Lumine.App/Lumine.App.csproj -c Release -r win-x64 --self-contained true --no-restore -o artifacts/native-aot -warnaserror
 
       - name: Stamp NativeAOT acceptance revision
         shell: pwsh
@@ -1175,7 +1175,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish NativeAOT Image runtime smoke
-        run: dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true --no-restore -o artifacts/native-aot-image-smoke
+        run: dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true --no-restore -o artifacts/native-aot-image-smoke -warnaserror
 
       - name: Run NativeAOT Image runtime smoke
         shell: pwsh
