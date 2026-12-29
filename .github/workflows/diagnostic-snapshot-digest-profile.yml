@@ -1,0 +1,112 @@
+name: snapshot-digest-profile-diagnostic
+
+on:
+  push:
+    branches:
+      - diagnostic/843-snapshot-digest-profile-dec30
+
+permissions:
+  contents: read
+
+jobs:
+  windows-native-digest:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Generate isolated baseline and bounded hashing prototype from exact source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $revision = '8aa515919b1c70ba4c6020e070311d2142f51805'
+          $probe = Join-Path $env:RUNNER_TEMP 'snapshot-digest-profile'
+          New-Item -ItemType Directory -Path $probe | Out-Null
+          Copy-Item -LiteralPath 'tools/diagnostic-snapshot-digest/Program.cs' -Destination $probe
+          function Get-PinnedSource([string]$path,[string]$expected) {
+            $object = "${revision}:$path"
+            $actual = (git rev-parse $object).Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) { throw "Pinned blob mismatch: $object" }
+            $s = (git show $object) -join "`n"
+            if ($LASTEXITCODE -ne 0) { throw "Source extraction failed: $object" }
+            Write-Host "Pinned blob $path $actual"
+            return $s
+          }
+          function Replace-One([string]$s,[string]$old,[string]$new) {
+            if ([regex]::Matches($s,[regex]::Escape($old)).Count -ne 1) { throw "Prototype anchor not unique: $old" }
+            return $s.Replace($old,$new)
+          }
+          $lf = "`n"
+          $core = Get-PinnedSource 'src/Lumine.Core/Similarity/SimilarityCandidateSearch.cs' 'de33299bab6844cf2afeebf5beaf224d56c7d78a'
+          Set-Content -LiteralPath (Join-Path $probe 'SimilarityCandidateSearch.cs') -Value $core -Encoding utf8
+          $core = Get-PinnedSource 'src/Lumine.Core/Similarity/SimilarityGeometrySearch.cs' '7b45272146281cf89dc67a990ad62c9401249970'
+          Set-Content -LiteralPath (Join-Path $probe 'SimilarityGeometrySearch.cs') -Value $core -Encoding utf8
+          foreach ($spec in @(
+            @{Name='Similarity';Path='src/Lumine.Library/LibraryRepository.Similarity.cs';Sha='c4ee7bfac4420243f3cdee5dc3cfad2f5a882a2e';Size=64;Hash='sha';Row='data';Item='var row=_rows[i];var h=row.Fingerprint;';End='return new(CatalogIdentity,LibraryId,SimilarityDescriptorContract.Version,TotalAssets,Ready,'},
+            @{Name='Background';Path='src/Lumine.Library/LibraryRepository.SimilarityBackground.cs';Sha='d01e1dd72041f849b7369af29df1ffcb93d01c7d';Size=113;Hash='digest';Row='row';Item='var item=_rows[i];';End='return new(CatalogIdentity,LibraryId,SimilarityDescriptorContract.Version,SimilarityBackgroundDescriptorContract.Version,'}
+          )) {
+            $s = Get-PinnedSource $spec.Path $spec.Sha
+            $cut = $s.IndexOf('public sealed partial class LibraryRepository',[StringComparison]::Ordinal)
+            if ($cut -le 0) { throw 'Detached class boundary not found' }
+            $prefix = $s.Substring(0,$cut)
+            $prefix = Replace-One $prefix "using Microsoft.Data.Sqlite;$lf" ''
+            $base = Replace-One $prefix 'namespace Lumine.Library;' 'namespace Baseline.Library;'
+            Set-Content -LiteralPath (Join-Path $probe "Baseline$($spec.Name).cs") -Value $base -Encoding utf8
+            $candidate = Replace-One $prefix 'namespace Lumine.Library;' 'namespace Candidate.Library;'
+            $row = $spec.Row
+            $hash = $spec.Hash
+            $bytes = $spec.Size
+            $candidate = Replace-One $candidate "Span<byte> $row=stackalloc byte[$bytes];" "const int RowBytes=$bytes, RowsPerBlock=64;$lf        Span<byte> block=stackalloc byte[RowBytes*RowsPerBlock];$lf        int buffered=0;"
+            $candidate = Replace-One $candidate $spec.Item "Span<byte> $row=block.Slice(buffered*RowBytes,RowBytes);$lf            $($spec.Item)"
+            $candidate = Replace-One $candidate "$hash.AppendData($row);" "if(++buffered==RowsPerBlock){$hash.AppendData(block);buffered=0;}"
+            $end = "token.ThrowIfCancellationRequested();$lf        $($spec.End)"
+            $candidate = Replace-One $candidate $end "token.ThrowIfCancellationRequested();$lf        if(buffered!=0)$hash.AppendData(block[..(buffered*RowBytes)]);$lf        token.ThrowIfCancellationRequested();$lf        $($spec.End)"
+            Set-Content -LiteralPath (Join-Path $probe "Candidate$($spec.Name).cs") -Value $candidate -Encoding utf8
+          }
+          @'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net10.0</TargetFramework>
+              <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+              <SelfContained>true</SelfContained>
+              <PublishAot>true</PublishAot>
+              <PublishTrimmed>true</PublishTrimmed>
+              <TrimMode>full</TrimMode>
+              <IlcOptimizationPreference>Speed</IlcOptimizationPreference>
+              <Nullable>enable</Nullable>
+              <ImplicitUsings>enable</ImplicitUsings>
+              <LangVersion>14.0</LangVersion>
+              <AnalysisLevel>latest-recommended</AnalysisLevel>
+              <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+            </PropertyGroup>
+          </Project>
+          '@ | Set-Content -LiteralPath (Join-Path $probe 'DigestProbe.csproj') -Encoding utf8
+          dotnet publish (Join-Path $probe 'DigestProbe.csproj') -c Release -r win-x64 -o (Join-Path $probe 'published') -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict NativeAOT publish failed' }
+      - name: Exact-byte digest oracle and paired profile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $probe = Join-Path $env:RUNNER_TEMP 'snapshot-digest-profile'
+          $exe = Join-Path $probe 'published/DigestProbe.exe'
+          foreach ($seed in @(873,874)) {
+            & $exe $seed | Tee-Object -FilePath (Join-Path $probe "results-$seed.txt")
+            if ($LASTEXITCODE -ne 0) { throw "Probe failed: seed $seed" }
+            $result = Get-Content -LiteralPath (Join-Path $probe "results-$seed.txt")
+            if (($result | Where-Object { $_ -like 'digest_summary *' }).Count -ne 8 -or
+                ($result | Where-Object { $_ -like 'digest_sample *' }).Count -ne 96 -or
+                ($result | Where-Object { $_ -like 'digest_oracle_pass *' }).Count -ne 1 -or
+                ($result | Where-Object { $_ -like 'digest_ab_pass *' }).Count -ne 1) { throw "Incomplete evidence: seed $seed" }
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: snapshot-digest-numeric-logs
+          path: ${{ runner.temp }}/snapshot-digest-profile/results-*.txt
+          if-no-files-found: ignore
