@@ -1895,6 +1895,7 @@ try
             await SimilarityBackgroundUiSmoke.RunAsync(root, CaptureVisualEvidence);
             await SimilarityRegistrationUiSmoke.RunAsync(root, CaptureVisualEvidence);
             await SimilarityGeometryPreferenceUiSmoke.RunAsync(root, CaptureVisualEvidence);
+            await SimilarityCandidateLimitUiSmoke.RunAsync(root, CaptureVisualEvidence);
 
             // Strict navigation acceptance: large secondary collections must
             // stay virtualized, active/offline/disabled library rows must

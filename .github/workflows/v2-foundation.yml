@@ -7,6 +7,7 @@ on:
       - master
       - diagnostic/844-transformed-review-dec25
       - diagnostic/844-warning-correctness-dec29
+      - diagnostic/843-expanded-candidate-limit-dec29
   pull_request:
     branches:
       - develop

@@ -898,12 +898,35 @@ internal static class ImageSimilarityComparison
                 .ThenBy(x=>x.P63Distance).ThenBy(x=>x.HypothesisId).First());
         }
         var top=expected.OrderBy(x=>x.NormalizedRank).ThenBy(x=>x.P255Distance)
-            .ThenBy(x=>x.P63Distance).ThenBy(x=>x.HypothesisId).ThenBy(x=>x.AssetId).Take(64).ToArray();
+            .ThenBy(x=>x.P63Distance).ThenBy(x=>x.HypothesisId).ThenBy(x=>x.AssetId)
+            .Take(Lumine.Core.Similarity.SimilarityCandidateSearch.MaxResults).ToArray();
         var watch=Stopwatch.StartNew();
         var actual=Lumine.Core.Similarity.SimilarityGeometrySearch.Search(rows,1,variants,new(6,10,64));
         double ms=watch.Elapsed.TotalMilliseconds;
-        Require(actual.MatchCount==expected.Count&&actual.Candidates.SequenceEqual(top),"400k distinct union and topK oracle");
+        Require(actual.MatchCount==expected.Count&&actual.Candidates.SequenceEqual(top.Take(64)),"400k distinct union and topK oracle");
         Console.WriteLine(FormattableString.Invariant($"[similarity-843-geometry-search] PASS rotations={rotations} rows={n} hypotheses=17 matches={actual.MatchCount} scan_ms={ms:F3} excludes_decode_and_oracle=true"));
+        var preferredTop=expected.OrderBy(x=>x.HypothesisId==0).ThenBy(x=>x.NormalizedRank).ThenBy(x=>x.P255Distance)
+            .ThenBy(x=>x.P63Distance).ThenBy(x=>x.HypothesisId).ThenBy(x=>x.AssetId)
+            .Take(Lumine.Core.Similarity.SimilarityCandidateSearch.MaxResults).ToArray();
+        var preferredBase=Lumine.Core.Similarity.SimilarityGeometrySearch.Search(rows,1,variants,
+            new Lumine.Core.Similarity.SimilarityGeometryQueryPolicy(6,10,64){PreferTransformedHypotheses=true});
+        Require(preferredBase.MatchCount==expected.Count&&preferredBase.Candidates.SequenceEqual(preferredTop.Take(64)),
+            "400k default transformed preference oracle");
+        foreach(int limit in new[]{128,Lumine.Core.Similarity.SimilarityCandidateSearch.MaxResults})
+        {
+            watch.Restart();
+            var expanded=Lumine.Core.Similarity.SimilarityGeometrySearch.Search(rows,1,variants,new(6,10,limit));
+            double normalMs=watch.Elapsed.TotalMilliseconds;
+            watch.Restart();
+            var preferred=Lumine.Core.Similarity.SimilarityGeometrySearch.Search(rows,1,variants,
+                new Lumine.Core.Similarity.SimilarityGeometryQueryPolicy(6,10,limit){PreferTransformedHypotheses=true});
+            double preferredMs=watch.Elapsed.TotalMilliseconds;
+            Require(expanded.MatchCount==expected.Count&&expanded.Candidates.SequenceEqual(top.Take(limit))&&
+                expanded.Candidates.Take(64).SequenceEqual(actual.Candidates),"400k expanded geometry oracle and unchanged prefix");
+            Require(preferred.MatchCount==expected.Count&&preferred.Candidates.SequenceEqual(preferredTop.Take(limit))&&
+                preferred.Candidates.Take(64).SequenceEqual(preferredBase.Candidates),"400k expanded transformed preference oracle and unchanged prefix");
+            Console.WriteLine(FormattableString.Invariant($"[similarity-843-geometry-expanded] PASS rows={n} matches={expanded.MatchCount} top={expanded.Candidates.Count} normal_ms={normalMs:F3} preferred_ms={preferredMs:F3} excludes_decode_and_oracle=true"));
+        }
     }
 
     // Eight disjoint 8-bit slices: any <=6-bit neighbor has at least two

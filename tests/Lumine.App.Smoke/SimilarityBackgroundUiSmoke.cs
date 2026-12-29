@@ -25,8 +25,8 @@ internal static class SimilarityBackgroundUiSmoke
         if(!OperatingSystem.IsWindows())return;
         var root=Path.Combine(tempRoot,"background-ui-mounted");var images=Path.Combine(root,"images");Directory.CreateDirectory(images);
         var alpha=Path.Combine(images,"alpha.png");var black=Path.Combine(images,"black.png");
-        await File.WriteAllBytesAsync(alpha,Convert.FromBase64String(Alpha));
-        await File.WriteAllBytesAsync(black,Convert.FromBase64String(Black));
+        await File.WriteAllBytesAsync(alpha,AlphaFixture());
+        await File.WriteAllBytesAsync(black,OpaqueFixture());
         var db=new LibraryDatabase(Path.Combine(root,"catalog.db"));await db.InitializeAsync();var repo=new LibraryRepository(db);
         var library=await repo.RegisterLibraryAsync("Background UI",images);
         await using var sync=await new WindowsLibrarySyncService(db).StartAsync(library.Id);
@@ -84,6 +84,8 @@ internal static class SimilarityBackgroundUiSmoke
             review.RequestClose();await shown;await review.DisposeAsync();owner.Close();
         }
     }
+    internal static byte[] AlphaFixture()=>Convert.FromBase64String(Alpha);
+    internal static byte[] OpaqueFixture()=>Convert.FromBase64String(Black);
     private const string Alpha="iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABhklEQVR42u2bTXLDIAxGnU52rHyIrDgCJ+gtzMngps6mnUkolgDhTGf8WPrnM36x+CTZuS3KeHyvu7K/3BSL/dmoHyub08v+W6f+m97XcvEBAAAAAACXHveGY2JpPcooj8vGOSZhTma9e3B+ly7wcKucJzjFh926H0w4TdLfpB8oKPqsAQAAAACwQYP1jFqjVa92zpAeT0Bw3uLD+cfnpfM1/SwlTZp+MOYRLIIAAAA2aB3RaI150r0MVY2EAHmA8y31/OHjb63nw7t+HMgjWvsF1VAhBACADX7eej5cNSZJjxAAAHmA36S4meDzmxSzle8LpH7Bn76BtR9BCGCD5zYsf8+bqXc016EGLSEAAACQByyKj+fSezv6BRPq+XO/X+AJaLCKPOE6/7ZqZBEEAAAAcPk8oPW9QHWV1X3Y9/TtU28eEYzfL/Q0Rc+qGtNJVeiRJtUgAAAAAAAA4CUP2CTrUXw4VertXPH51NgvSJ0+r/cjlP81EgIAAAAAAHBpG1wu/m7wCQ6MWXeoQtZKAAAAAElFTkSuQmCC";
     private const string Black="iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAADoElEQVR42mNkYGD4z4AHqHoKMpAif2npaxT+k5Of8eqfouKCV34T6x0MsWIXUzjbffJqvPqZ/5ej8P8lbkPhMzGMcDAaAKMBMBoAowEwogELIQUvL31lYGBgYBDX4ybKQL1oUZKqQUIAucqDgd49p8mP8fleqAFgza2Noej2z6dwNh8rOwMDAwODNbcqVgMX5B3Ba+GqZ3EM0wqPYohn9VsT1c4wnDwRrzynpzkDAwMDg0BFFPZ2CrfgaBYYDYDRABgNgNEAIKkaVGWXRrBNIKXokTO3MdTZmKgSZQmsxEcGsJqB7zE7XKxR1pVkD8BK/w8dy3DKjaYAfCkAWzsAGXStWYVT7s6DlwwHVlTgHy/AUQ+vYbkGaSe8O4Po+7+7hqFOv3k1UeafYRHAkDPh1mZY881lNAWMBsBoAIwGAPm9QUKgY/pWFH5FpjdR+vqnhUIKwaVnqOIRk/pSDLEzjd2jKWA0AAhlga5Xq/AquJY1Cadc9b6lDLwsbChi6O0KVv5YvOa7uiLGCq5ebcWQJ9ROmWaihVfehQfV/gKR2aMpYDQARgOAStVgq1M0xphe8oRZZJunrV2NIbZvOaaYU2Qr0Wai5/kJb1JHU8BoAIwGAAIwRgo6YqwPmCydjehvExi3f9/tjFdeiTmEwZIFd5OUkPkNGwTwyp96JIR/vADN/Oynr0ZTwGgAIFeDyMkdBnKfToWzv26HNHW5PcvIssCSpZvh+J9SrOLUAE3FkLnLul7i5i6nSouNpoDRABgNgNEAQBSC2PrbL5DG2H9dWQ+ld2I1oPDkT4L18N2vv7D08yHr9bI2fMOr/8ESHQyxklmI9QvroOMRO7nVsOr/ffXwaAoguTcoodQGZ398vZ5iS+K42TDEFmFJFcSCnjTE3OVGaEvvb84tDHXMU9RGy4DRABgNgNEAGA0AvOMBDAT2C7R3CzMwMDAwrFn5BUMuJJyHYH8+ROcOXvlYNSk4e6aDDsnjBU8DV+KVT3WsJL0axOqRcB4MsTUrvzDwHf2NOuDQIkZSDCB7Ov3AFUwFnrYUxfDB66hzl/aa3qNZYDQARgNgNABGA2A0AGDtAGtZQYx2QJKBDNH1sF3WIbzyrPwqDOySNnjHC/CB8/39eOWrmScTHI9ABnMuzhpNAaMBMBoAowEwGgCjAQDrDSJXeTAw78ITOJvvNWQ6uTJOnSwL2CVtGH4+P4JVnBpg878lDAwMDAy+TDFEqU/RT0PhAwBQwNPwcPJa9QAAAABJRU5ErkJggg==";
 }

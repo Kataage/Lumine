@@ -87,11 +87,21 @@ internal static class SimilarityCandidateContractSmoke
             return new SimilarityCandidate(x.AssetId,x.SourceRevision,new(d,p,q),rank,mask);
         }).Where(x=>x.MatchedMetrics!=0).ToArray();
         var top=expected.OrderBy(x=>x.NormalizedRank).ThenBy(x=>x.Distances.P255)
-            .ThenBy(x=>x.Distances.P63).ThenBy(x=>x.Distances.D64).ThenBy(x=>x.AssetId).Take(64).ToArray();
+            .ThenBy(x=>x.Distances.P63).ThenBy(x=>x.Distances.D64).ThenBy(x=>x.AssetId)
+            .Take(SimilarityCandidateSearch.MaxResults).ToArray();
         var watch=Stopwatch.StartNew();
         var large=SimilarityCandidateSearch.Search(data,1,zero,new(6,6,10,64));
         double elapsed=watch.Elapsed.TotalMilliseconds;
-        Require(large.MatchCount==expected.LongLength&&large.Candidates.SequenceEqual(top),"400k full-sort oracle");
+        Require(large.MatchCount==expected.LongLength&&large.Candidates.SequenceEqual(top.Take(64)),"400k full-sort oracle");
         Console.WriteLine(FormattableString.Invariant($"[similarity-843-candidate-contract] PASS count={n} matches={large.MatchCount} top={large.Candidates.Count} first_measured_ms={elapsed:F3} includes_validation_and_topK=true"));
+        foreach(int limit in new[]{128,SimilarityCandidateSearch.MaxResults})
+        {
+            watch.Restart();
+            var expanded=SimilarityCandidateSearch.Search(data,1,zero,new(6,6,10,limit));
+            double expandedMs=watch.Elapsed.TotalMilliseconds;
+            Require(expanded.MatchCount==expected.LongLength&&expanded.Candidates.SequenceEqual(top.Take(limit))&&
+                expanded.Candidates.Take(64).SequenceEqual(large.Candidates),"400k expanded full-sort oracle and unchanged prefix");
+            Console.WriteLine(FormattableString.Invariant($"[similarity-843-candidate-expanded] PASS count={n} matches={expanded.MatchCount} top={expanded.Candidates.Count} scan_ms={expandedMs:F3} includes_validation_and_topK=true"));
+        }
     }
 }

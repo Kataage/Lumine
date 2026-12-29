@@ -54,6 +54,10 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
     private readonly TextBox _d=Radius("0～64");
     private readonly TextBox _p=Radius("0～63");
     private readonly TextBox _q=Radius("0～255");
+    private readonly ComboBox _candidateLimit=new()
+    {
+        ItemsSource=new[]{64,128,SimilarityCandidateSearch.MaxResults},SelectedIndex=0
+    };
     private Button _next=null!,_exact=null!,_visual=null!,_geometry=null!,_registration=null!,_check=null!;
     private Task _operation=Task.CompletedTask;
     private SimilarityBatchCursor? _batchCursor;
@@ -112,6 +116,12 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
         var d=Field("dHash64",_d);var p=Field("pHash63",_p);var q=Field("pHash255",_q);
         Grid.SetColumn(p,1);Grid.SetColumn(q,2);
         fields.Children.Add(d);fields.Children.Add(p);fields.Children.Add(q);body.Children.Add(fields);
+        AutomationProperties.SetName(_candidateLimit,"類似候補の表示上限");
+        var limitOptions=new WrapPanel();
+        var limitLabel=Text("候補の表示上限（類似・派生・背景違いの次回検索から）");
+        limitLabel.VerticalAlignment=VerticalAlignment.Center;
+        limitOptions.Children.Add(limitLabel);limitOptions.Children.Add(_candidateLimit);
+        body.Children.Add(limitOptions);
         var searches=new WrapPanel();
         searches.Children.Add(ButtonFor("類似画像を検索",()=>SearchAsync(0)));
         searches.Children.Add(ButtonFor("派生画像を検索",()=>SearchAsync(1)));
@@ -292,6 +302,7 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
         bool enabled=!_closed&&!_running;
         foreach(var b in _commands)b.IsEnabled=enabled;
         _list.IsEnabled=enabled;_d.IsEnabled=enabled;_p.IsEnabled=enabled;_q.IsEnabled=enabled;_analysisMode.IsEnabled=enabled;
+        _candidateLimit.IsEnabled=enabled;
         var s=_session.State;bool target=enabled&&s.Target is not null;
         _next.IsEnabled=enabled&&s.ExactPage?.NextAfterAssetId is not null;
         _check.IsEnabled=enabled&&(s.Background?.Observation is not null||(s.Near?.Observation??s.Geometry?.Observation) is not null);
@@ -403,11 +414,14 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
         SimilarityQueryPolicy near=default;SimilarityGeometryQueryPolicy geometry=default;
         if(mode<2||mode is 4 or 5)
         {
+            if(_candidateLimit.SelectedItem is not int limit||
+                limit is not (64 or 128 or SimilarityCandidateSearch.MaxResults))
+            {_status.Text="候補の表示上限を選択してください。";return;}
             try
             {
                 int? d=(mode is 0 or 4)?ReadRadius(_d,64):null,p=ReadRadius(_p,63),q=ReadRadius(_q,255);
                 if(d is null&&p is null&&q is null)throw new ArgumentException("At least one distance limit is required.");
-                near=new(d,p,q,64);geometry=new(p,q,64){PreferTransformedHypotheses=mode==5};
+                near=new(d,p,q,limit);geometry=new(p,q,limit){PreferTransformedHypotheses=mode==5};
             }
             catch(ArgumentException){_status.Text="距離上限を範囲内の整数で1つ以上指定してください。";return;}
         }
