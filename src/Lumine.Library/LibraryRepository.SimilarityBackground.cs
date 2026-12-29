@@ -48,7 +48,11 @@ public sealed class SimilarityBackgroundSnapshot
     {
         token.ThrowIfCancellationRequested();
         using var digest=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        Span<byte> row=stackalloc byte[113];
+        // Feed the same canonical bytes in bounded blocks, avoiding a native
+        // hash call for every small row. The final partial block is exact-sized.
+        const int RowBytes=113, RowsPerBlock=64;
+        Span<byte> block=stackalloc byte[RowBytes*RowsPerBlock];
+        int buffered=0;
         static void Write(Span<byte> b,SimilarityFingerprint h)
         {
             BinaryPrimitives.WriteUInt64LittleEndian(b[..8],h.D64);
@@ -61,14 +65,17 @@ public sealed class SimilarityBackgroundSnapshot
         for(int i=0;i<_rows.Length;i++)
         {
             if((i&1023)==0)token.ThrowIfCancellationRequested();
+            Span<byte> row=block.Slice(buffered*RowBytes,RowBytes);
             var item=_rows[i];
             BinaryPrimitives.WriteInt64LittleEndian(row[..8],item.AssetId);
             BinaryPrimitives.WriteInt64LittleEndian(row.Slice(8,8),item.Revision);
             row[16]=(byte)(item.Alternate.HasValue?2:1);
             Write(row.Slice(17,48),item.Primary);
             if(item.Alternate is { } alt)Write(row.Slice(65,48),alt);else row.Slice(65,48).Clear();
-            digest.AppendData(row);
+            if(++buffered==RowsPerBlock){digest.AppendData(block);buffered=0;}
         }
+        token.ThrowIfCancellationRequested();
+        if(buffered!=0)digest.AppendData(block[..(buffered*RowBytes)]);
         token.ThrowIfCancellationRequested();
         return new(CatalogIdentity,LibraryId,SimilarityDescriptorContract.Version,SimilarityBackgroundDescriptorContract.Version,
             PrimaryReady,Analyzed,Transparent,Convert.ToHexString(digest.GetHashAndReset()));

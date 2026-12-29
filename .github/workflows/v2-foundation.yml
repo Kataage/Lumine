@@ -9,6 +9,7 @@ on:
       - diagnostic/844-warning-correctness-dec29
       - diagnostic/843-expanded-candidate-limit-dec29
       - diagnostic/843-candidate-pagination-dec30
+      - diagnostic/843-integrated-quality-dec30
   pull_request:
     branches:
       - develop

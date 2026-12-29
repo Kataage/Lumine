@@ -209,6 +209,7 @@ try
 
     await TagDictionaryStoreSmoke.RunAsync(tempRoot);
     await AssignedTagQuerySmoke.RunAsync(tempRoot);
+    SimilaritySnapshotDigestSmoke.Run();
     await SimilarityPersistenceSmoke.RunAsync(tempRoot);
     await SimilarityBackgroundPersistenceSmoke.RunAsync(tempRoot);
     await GenerationMetadataPersistenceSmoke.RunAsync(tempRoot);
