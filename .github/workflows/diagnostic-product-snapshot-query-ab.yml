@@ -1,0 +1,84 @@
+name: product-snapshot-query-ab-diagnostic
+
+on:
+  push:
+    branches:
+      - diagnostic/843-product-query-ab-dec30
+
+permissions:
+  contents: read
+
+jobs:
+  windows-product-query-ab:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Publish exact before and after repository query probes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'product-query-ab'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $specs = @(
+            @{ Name='A'; Sha='8aa515919b1c70ba4c6020e070311d2142f51805' },
+            @{ Name='B'; Sha='826fbacb0710c918227288dbf44416f83a0b9768' }
+          )
+          foreach ($spec in $specs) {
+            $rev = $spec.Sha
+            foreach ($file in @(
+              @{ Path='tools/Lumine.Similarity.ProductQueryProbe/Program.cs'; Hash='c8e6f27663e368e9fc5f67d570974d15d6e1dda3' },
+              @{ Path='tools/Lumine.Similarity.ProductQueryProbe/Lumine.Similarity.ProductQueryProbe.csproj'; Hash='ccd42f3d7b03108f96b9646265d5588d73d2dd66' }
+            )) {
+              $actual = (git rev-parse "${rev}:$($file.Path)").Trim()
+              if ($LASTEXITCODE -ne 0 -or $actual -cne $file.Hash) { throw 'Probe source or project changed between arms.' }
+            }
+            $checkout = Join-Path $root "repo-$($spec.Name)"
+            git worktree add --detach $checkout $rev
+            if ($LASTEXITCODE -ne 0) { throw "Cannot check out exact arm $rev" }
+            $actual = (git -C $checkout rev-parse HEAD).Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $rev) { throw 'Worktree revision differs.' }
+            Write-Host "Pinned arm $($spec.Name): $actual"
+            Push-Location $checkout
+            try {
+              dotnet publish tools/Lumine.Similarity.ProductQueryProbe -c Release -r win-x64 --self-contained true -p:PublishAot=true -p:IlcOptimizationPreference=Speed -o (Join-Path $root "published-$($spec.Name)") -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw "NativeAOT publish failed for $rev" }
+            } finally { Pop-Location }
+          }
+      - name: Measure actual scoped repository queries and digest in counterbalanced order
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'product-query-ab'
+          $evidence = New-Item -ItemType Directory -Path (Join-Path $root 'numeric-evidence')
+          foreach ($trial in @(
+            @{ Arm='A'; Mode='dense'; Args=@('4000','10000','100000','400000'); Rows=8 },
+            @{ Arm='B'; Mode='dense'; Args=@('4000','10000','100000','400000'); Rows=8 },
+            @{ Arm='B'; Mode='sparse'; Args=@('--sparse'); Rows=10 },
+            @{ Arm='A'; Mode='sparse'; Args=@('--sparse'); Rows=10 }
+          )) {
+            $exe = Join-Path $root "published-$($trial.Arm)/Lumine.Similarity.ProductQueryProbe.exe"
+            $log = Join-Path $evidence.FullName "$($trial.Arm)-$($trial.Mode).txt"
+            Write-Host "Starting arm=$($trial.Arm) mode=$($trial.Mode)"
+            $probeArgs = $trial.Args
+            & $exe @probeArgs | Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { throw 'NativeAOT product repository parity failed.' }
+            $lines = Get-Content -LiteralPath $log
+            if ($lines -notcontains '[similarity-843-scale] mode=nativeaot os=windows arch=X64' -or
+                $lines -notcontains '[similarity-843-scale] PASS scoped snapshot, near and geometry ranks against independent oracles' -or
+                @($lines | Where-Object { $_ -match '^layout=.+ geometry_ms=' }).Count -ne $trial.Rows) {
+              throw "Incomplete exact evidence for arm=$($trial.Arm), mode=$($trial.Mode)"
+            }
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: product-query-ab-numeric-evidence
+          path: ${{ runner.temp }}/product-query-ab/numeric-evidence/*.txt
+          if-no-files-found: ignore
