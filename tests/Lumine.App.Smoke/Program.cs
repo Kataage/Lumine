@@ -1375,6 +1375,130 @@ try
                     originalSource.SourceIdentity)),
             "Duplicate-write smoke could not restore the fixture metadata.");
 
+        // A cancellation after a background write entered SQLite releases
+        // the caller, not the shared writer's COMMIT. Retirement must join
+        // that write before the runtime may checkpoint or clear pools.
+        var retirementMetadata = new AssetTechnicalMetadata(
+            alteredSource.Width, alteredSource.Height,
+            alteredSource.RawWidth, alteredSource.RawHeight,
+            alteredSource.HasAlpha, alteredSource.Format,
+            alteredSource.SourceIdentity);
+        var retirementItem = new TechnicalMetadataBatchItem(
+            duplicateAsset.Id, duplicateAsset.SourceRevision,
+            duplicateAsset.FileSize, duplicateAsset.ModifiedAtUtcTicks,
+            retirementMetadata);
+        await using (var writerBlock = new SqliteConnection(
+            new SqliteConnectionStringBuilder
+            {
+                DataSource = realBatchDatabase,
+                Pooling = false
+            }.ToString()))
+        {
+            await writerBlock.OpenAsync();
+            using var holdingWriter = writerBlock.BeginTransaction();
+            await using (var writerCommand = writerBlock.CreateCommand())
+            {
+                writerCommand.Transaction = holdingWriter;
+                writerCommand.CommandText = """
+                    UPDATE libraries
+                    SET updated_at_utc_ticks = updated_at_utc_ticks
+                    WHERE id = $id;
+                    """;
+                writerCommand.Parameters.AddWithValue("$id", realBatchLibrary.Id);
+                Require(await writerCommand.ExecuteNonQueryAsync() == 1,
+                    "Retirement test failed to hold SQLite writer lock.");
+            }
+
+            using var cancelledCaller = new CancellationTokenSource();
+            var inFlightWrite = realBatcher.WriteAsync(
+                realBatchLibrary.Id, retirementItem, cancelledCaller.Token);
+            var activeDeadline = Stopwatch.StartNew();
+            while (!realBatcher.HasActiveSqliteService
+                && activeDeadline.Elapsed < TimeSpan.FromSeconds(5))
+                await Task.Delay(10);
+            Require(realBatcher.HasActiveSqliteService,
+                "Retirement fixture did not enter SQLite service.");
+
+            // One active write owns a slot. Fill the other 127 positions
+            // and prove a further caller waits for capacity, then cancel
+            // queued and capacity-waiting callers before retiring the owner.
+            var queuedBefore = realBatcher.Diagnostics;
+            using var queuedCancellation = new CancellationTokenSource();
+            var queued = Enumerable.Range(0, 127).Select(_ =>
+                realBatcher.WriteAsync(realBatchLibrary.Id, retirementItem,
+                    queuedCancellation.Token)).ToArray();
+            var capacityWaiter = realBatcher.WriteAsync(realBatchLibrary.Id,
+                retirementItem, queuedCancellation.Token);
+            Require(realBatcher.Diagnostics.QueuedWrites - queuedBefore.QueuedWrites == 127
+                && !capacityWaiter.IsCompleted,
+                "Retirement fixture did not fill the bounded writer capacity.");
+            queuedCancellation.Cancel();
+            try
+            {
+                await Task.WhenAll(queued.Append(capacityWaiter))
+                    .WaitAsync(TimeSpan.FromSeconds(5));
+                throw new InvalidOperationException(
+                    "Cancelled queued/capacity callers unexpectedly completed.");
+            }
+            catch (OperationCanceledException) when (queuedCancellation.IsCancellationRequested)
+            {
+            }
+
+            cancelledCaller.Cancel();
+            try
+            {
+                await inFlightWrite.WaitAsync(TimeSpan.FromSeconds(5));
+                throw new InvalidOperationException(
+                    "Cancelled background caller did not return cancellation.");
+            }
+            catch (OperationCanceledException) when (cancelledCaller.IsCancellationRequested)
+            {
+            }
+
+            var retire = ViewerTechnicalMetadataBatcher.RetireForAsync(realBatchService).AsTask();
+            Require(!retire.IsCompleted && realBatcher.HasActiveSqliteService,
+                "Retirement returned while the accepted SQLite write was blocked.");
+            try
+            {
+                await realBatcher.WriteAsync(
+                    realBatchLibrary.Id, retirementItem, CancellationToken.None);
+                throw new InvalidOperationException(
+                    "A retired writer accepted a new metadata request.");
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            holdingWriter.Commit();
+            await retire.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(realBatcher.Diagnostics.CanceledBeforeWrite
+                    - queuedBefore.CanceledBeforeWrite == 127,
+                "Retirement did not discard all cancelled queued positions.");
+            await realBatcher.DisposeAsync();
+        }
+        Require(
+            !realBatcher.HasActiveSqliteService
+            && (await realBatchService.GetAssetAsync(
+                realBatchLibrary.Id, "direct-foreground.png"))?.Width
+                == alteredSource.Width,
+            "Retirement did not join the cancelled caller's accepted COMMIT.");
+        Require(await realBatchService.UpdateTechnicalMetadataAsync(
+                realBatchLibrary.Id,
+                duplicateAsset.Id,
+                duplicateAsset.SourceRevision,
+                duplicateAsset.FileSize,
+                duplicateAsset.ModifiedAtUtcTicks,
+                new AssetTechnicalMetadata(
+                    originalSource.Width,
+                    originalSource.Height,
+                    originalSource.RawWidth,
+                    originalSource.RawHeight,
+                    originalSource.HasAlpha,
+                    originalSource.Format,
+                    originalSource.SourceIdentity)),
+            "Retirement smoke could not restore the fixture metadata.");
+        Console.WriteLine("[warning-audit-metadata-retirement] PASS");
+
         Console.WriteLine(
             $"Real Viewer background metadata: {backgroundFixtureCount} PNGs, " +
             $"queued={routeAfter.QueuedWrites - routeBefore.QueuedWrites}, " +

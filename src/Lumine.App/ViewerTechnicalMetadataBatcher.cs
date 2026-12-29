@@ -103,7 +103,7 @@ internal static class ViewerTechnicalMetadataLatencyHistogram
     }
 }
 
-internal sealed class ViewerTechnicalMetadataBatcher
+internal sealed class ViewerTechnicalMetadataBatcher : IAsyncDisposable
 {
     private const int MaxQueuedWrites = 128;
     private static readonly ConditionalWeakTable<
@@ -114,6 +114,9 @@ internal sealed class ViewerTechnicalMetadataBatcher
     private readonly SemaphoreSlim _slots = new(MaxQueuedWrites, MaxQueuedWrites);
     private readonly Queue<PendingWrite> _pending = new();
     private bool _draining;
+    private int _activeCalls;
+    private TaskCompletionSource? _retirement;
+    private int _activeSqliteService;
     private long _committedBatches;
     private long _batchedRows;
     private long _acceptedBatchedRows;
@@ -150,6 +153,39 @@ internal sealed class ViewerTechnicalMetadataBatcher
             library,
             static key => new ViewerTechnicalMetadataBatcher(key));
     }
+
+    // Owner invokes this only after all Viewer/pipeline producers join.
+    // A caller cancelled while waiting for COMMIT is not a drained queue.
+    internal static ValueTask RetireForAsync(LibraryService library) =>
+        Writers.TryGetValue(library, out var writer)
+            ? writer.DisposeAsync()
+            : ValueTask.CompletedTask;
+
+    public ValueTask DisposeAsync()
+    {
+        lock (_gate)
+        {
+            _retirement ??= new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            CompleteRetirementIfIdleLocked();
+            return new ValueTask(_retirement.Task);
+        }
+    }
+
+    private void CompleteRetirementIfIdleLocked()
+    {
+        if (_retirement is null || _retirement.Task.IsCompleted
+            || _activeCalls != 0 || _draining || _pending.Count != 0)
+            return;
+
+        _slots.Dispose();
+        _retirement.TrySetResult();
+    }
+
+    // Numeric observation used to distinguish a blocked active COMMIT
+    // from a merely queued/cancelled request in the lifecycle regression.
+    internal bool HasActiveSqliteService =>
+        Volatile.Read(ref _activeSqliteService) != 0;
 
     internal ViewerTechnicalMetadataBatchDiagnostics Diagnostics =>
         new(
@@ -193,33 +229,52 @@ internal sealed class ViewerTechnicalMetadataBatcher
         ArgumentNullException.ThrowIfNull(item);
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Unlike an unbounded channel, this gates even callers waiting for
-        // scheduling capacity and never launches one Task.Run per image.
-        await _slots.WaitAsync(cancellationToken).ConfigureAwait(false);
-        var pending = new PendingWrite(libraryId, item, cancellationToken);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_retirement is not null, this);
+            _activeCalls++;
+        }
         try
+        {
+            // Unlike an unbounded channel, this gates even callers waiting for
+            // scheduling capacity and never launches one Task.Run per image.
+            await _slots.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var pending = new PendingWrite(libraryId, item, cancellationToken);
+            try
+            {
+                lock (_gate)
+                {
+                    _pending.Enqueue(pending);
+                    Interlocked.Increment(ref _queuedWrites);
+                    _peakPendingDepth = Math.Max(
+                        _peakPendingDepth, _pending.Count);
+                    if (!_draining)
+                    {
+                        _draining = true;
+                        // This worker owns all accepted queue positions, including
+                        // later callers. An individual caller cannot cancel its
+                        // startup or strand other queued writes.
+                        _ = Task.Run(DrainAsync, CancellationToken.None);
+                    }
+                }
+            }
+            catch
+            {
+                _slots.Release();
+                throw;
+            }
+
+            return await pending.Completion.Task.WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
         {
             lock (_gate)
             {
-                _pending.Enqueue(pending);
-                Interlocked.Increment(ref _queuedWrites);
-                _peakPendingDepth = Math.Max(
-                    _peakPendingDepth, _pending.Count);
-                if (!_draining)
-                {
-                    _draining = true;
-                    _ = Task.Run(DrainAsync);
-                }
+                _activeCalls--;
+                CompleteRetirementIfIdleLocked();
             }
         }
-        catch
-        {
-            _slots.Release();
-            throw;
-        }
-
-        return await pending.Completion.Task.WaitAsync(cancellationToken)
-            .ConfigureAwait(false);
     }
 
     private async Task DrainAsync()
@@ -236,6 +291,7 @@ internal sealed class ViewerTechnicalMetadataBatcher
                 if (_pending.Count == 0)
                 {
                     _draining = false;
+                    CompleteRetirementIfIdleLocked();
                     return;
                 }
 
@@ -263,6 +319,9 @@ internal sealed class ViewerTechnicalMetadataBatcher
                         live.Add(pending);
                     }
                 }
+
+                if (live.Count != 0)
+                    Volatile.Write(ref _activeSqliteService, 1);
 
                 if (live.Count == 1)
                 {
@@ -348,6 +407,7 @@ internal sealed class ViewerTechnicalMetadataBatcher
             }
             finally
             {
+                Volatile.Write(ref _activeSqliteService, 0);
                 // Every accepted queue position is returned even after
                 // SQLite exception, cancellation, or a conflicting revision.
                 foreach (var _ in selected)

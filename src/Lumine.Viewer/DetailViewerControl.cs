@@ -778,11 +778,14 @@ public sealed class DetailViewerControl : UserControl
         // command has a stronger contract: when SelectAsync completes, the
         // selected bitmap must already be reflected by the visual. Otherwise
         // heavy Grid rendering can leave Snapshot=PreviewReady while the
-        // focused Image.Source is still null.
+        // focused Image.Source is still null. The session has already
+        // accepted the selection; reconcile its current snapshot even if
+        // the caller cancels after the check above.
         await Dispatcher.UIThread.InvokeAsync(
             () => ApplySnapshot(
                 _session.Snapshot),
-            DispatcherPriority.Render);
+            DispatcherPriority.Render,
+            CancellationToken.None);
     }
 
     public void BindGrid(ThumbnailViewerControl grid)

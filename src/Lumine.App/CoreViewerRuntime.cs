@@ -540,6 +540,8 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
                     .ConfigureAwait(false);
             }
 
+            await ViewerTechnicalMetadataBatcher.RetireForAsync(libraryService)
+                .ConfigureAwait(false);
             LibraryDatabase.ClearPools();
             throw;
         }
@@ -899,6 +901,19 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
             try
             {
                 await _thumbnailPipeline.DisposeAsync()
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                failure ??= exception;
+            }
+
+            // Cancelled thumbnail waiters can finish before the shared
+            // metadata writer's COMMIT; join after producers have retired
+            // and before the catalog checkpoint/pool cleanup.
+            try
+            {
+                await ViewerTechnicalMetadataBatcher.RetireForAsync(LibraryService)
                     .ConfigureAwait(false);
             }
             catch (Exception exception)

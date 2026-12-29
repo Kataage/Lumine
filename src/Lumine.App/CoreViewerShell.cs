@@ -3810,7 +3810,7 @@ internal sealed class CoreViewerShell : UserControl
                                     asset.RelativePath);
                             }
                         }
-                    });
+                    }, CancellationToken.None);
 
                 // Cancellation can arrive after physical files have already
                 // been deleted. Always reconcile those successful deletions
