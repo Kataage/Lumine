@@ -3,6 +3,8 @@ name: tag-dictionary-pinned-source-probe
 # Test-only pinned public CSV retrieval. No bundled data, no artifact
 # uploads, no product network behavior. Recheck rights before distribution.
 on:
+  push:
+    branches: [diagnostic/841-pinned-warning-audit-dec30]
   pull_request:
     branches: [develop]
     paths:
@@ -20,8 +22,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
       - name: Fetch and verify exact pinned source (test only)
@@ -31,12 +33,19 @@ jobs:
           Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/PYU224/tagdb-updater/b846ac3f403e7d8d8bab220b6c129e79886b197e/dist/danbooru-ja.csv' -OutFile $csv
           $actual = (git hash-object --no-filters -- $csv).Trim()
           if ($LASTEXITCODE -ne 0 -or $actual -ne '930e5fb59e7d3ecdd8255009bcda1cd7a3a1840c') { throw 'Pinned source Git blob mismatch' }
+      - name: Restore and build pinned probe with strict warning gate
+        shell: pwsh
+        run: |
+          dotnet restore tests/Lumine.Library.Smoke/Lumine.Library.Smoke.csproj -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned probe restore failed' }
+          dotnet build tests/Lumine.Library.Smoke/Lumine.Library.Smoke.csproj -c Release --no-restore -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned probe build failed' }
       - name: Run actual product dictionary importer and lookup timings
         shell: pwsh
         run: |
           $csv = Join-Path $env:RUNNER_TEMP 'lumine-841-pinned.csv'
           $log = Join-Path $env:RUNNER_TEMP 'lumine-841-pinned-probe.log'
-          dotnet run --project tests/Lumine.Library.Smoke/Lumine.Library.Smoke.csproj -c Release -- --dictionary-pinned-csv $csv 2>&1 | Tee-Object -FilePath $log
+          dotnet run --project tests/Lumine.Library.Smoke/Lumine.Library.Smoke.csproj -c Release --no-build -- --dictionary-pinned-csv $csv 2>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) { throw 'Pinned source probe failed' }
           if (-not (Select-String -Path $log -SimpleMatch '[tag-841-foreground-suite] PASS count=100000' -Quiet)) { throw 'Missing foreground overlap evidence' }
       - name: Delete downloaded source
