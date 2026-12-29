@@ -10,6 +10,59 @@ internal static class GenerationMetadataCoordinatorSmoke
         if (!ok) throw new InvalidOperationException("Generation metadata coordinator #821: " + detail);
     }
 
+    private static async Task VerifyNonWaitingGateAsync<T>(
+        Func<Action, CancellationToken, Task<T>> invoke,
+        Func<T, bool> isBusy, string label)
+    {
+        using var ownerCancellation = new CancellationTokenSource();
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var active = invoke(() =>
+        {
+            entered.TrySetResult();
+            Require(release.Wait(TimeSpan.FromSeconds(15)), label + ": owner release timeout");
+        }, ownerCancellation.Token);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var contender = await invoke(
+                () => throw new InvalidOperationException(label + ": contender entered owner work"),
+                CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+            Require(isBusy(contender), label + ": contender must return Busy without waiting");
+
+            using var cancelledContender = new CancellationTokenSource();
+            cancelledContender.Cancel();
+            try
+            {
+                await invoke(
+                    () => throw new InvalidOperationException(label + ": cancelled contender entered"),
+                    cancelledContender.Token).WaitAsync(TimeSpan.FromSeconds(5));
+                throw new InvalidOperationException(label + ": pre-cancelled contender returned");
+            }
+            catch (OperationCanceledException ex)
+            {
+                Require(ex.CancellationToken == cancelledContender.Token,
+                    label + ": original contender token");
+            }
+        }
+        finally
+        {
+            ownerCancellation.Cancel();
+            release.Set();
+            try
+            {
+                await active.WaitAsync(TimeSpan.FromSeconds(10));
+                throw new InvalidOperationException(label + ": active owner ignored cancellation");
+            }
+            catch (OperationCanceledException ex)
+            {
+                Require(ex.CancellationToken == ownerCancellation.Token,
+                    label + ": original owner token");
+            }
+        }
+    }
+
     internal static async Task RunAsync()
     {
         GenerationReuseSelectionSmoke.Run();
@@ -274,6 +327,13 @@ internal static class GenerationMetadataCoordinatorSmoke
             var cancelCandidate = await DiscoverFile("cancel.png", png);
             try { await service.LoadDiscoveredAsync(cancelCandidate, cancel.Token); throw new InvalidOperationException("automatic cancel lost"); }
             catch (OperationCanceledException) { }
+            await VerifyNonWaitingGateAsync(
+                (hold, token) => service.LoadDiscoveredAsync(cancelCandidate, token,
+                    observePhase: (phase, _) =>
+                    {
+                        if (phase == GenerationIngestionPhase.Catalog) hold();
+                    }),
+                result => result.Status == GenerationMetadataLoadStatus.Busy, "coordinator gate");
             Require((await service.LoadDiscoveredAsync(cancelCandidate)).Status == GenerationMetadataLoadStatus.Stored, "cancel did not poison gate");
             Console.WriteLine("[metadata-825-coordinator] real unvisited extraction, compressed save, stable negative skip, changed/disabled/deleted/locked source and cancellation passed");
 
@@ -342,6 +402,17 @@ internal static class GenerationMetadataCoordinatorSmoke
             var first=await AddPumpFile("first.png");
             var blocked=await AddPumpFile("blocked.png");
             for(int i=0;i<9;i++) await AddPumpFile($"extra-{i:D2}.png");
+            await VerifyNonWaitingGateAsync(
+                (hold, token) => pump.RunSliceAsync(() => { hold(); return true; }, token),
+                result => result.Status == GenerationIngestionSliceStatus.Busy, "ingestion gate");
+            var projectionGate = new GenerationSearchProjectionPump(pumpRepo, pumpLibrary.Id);
+            await VerifyNonWaitingGateAsync(
+                (hold, token) => projectionGate.RunSliceAsync(() => { hold(); return true; }, token),
+                result => result.Status == GenerationSearchSliceStatus.Busy, "projection gate");
+            Require((await projectionGate.RunSliceAsync(() => false)).Status
+                    == GenerationSearchSliceStatus.Paused,
+                "projection gate recovered after owner cancellation");
+            Console.WriteLine("[warning-audit-nonwaiting-gates] PASS contender Busy, cancellation token isolation, owner recovery");
             var paused=await pump.RunSliceAsync(()=>false);
             Require(paused.Status==GenerationIngestionSliceStatus.Paused&&paused.Scanned==0&&paused.Attempted==0,"paused before discovery");
             int checks=0;

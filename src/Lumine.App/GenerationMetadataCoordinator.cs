@@ -22,7 +22,8 @@ internal sealed record GenerationMetadataLoadResult(
 internal sealed class GenerationMetadataCoordinator(LibraryRepository repository,
     Action<GenerationMetadataPersistenceTiming>? observePersistence = null)
 {
-    private readonly SemaphoreSlim _gate = new(1, 1);
+    // Single-flight admission only: callers never wait on this gate.
+    private int _running;
 
     internal Task<GenerationMetadataLoadResult> LoadAsync(
         long libraryId, string relativePath, CancellationToken token = default) =>
@@ -50,15 +51,18 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
         ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
         token.ThrowIfCancellationRequested();
-        if (!await _gate.WaitAsync(0, token).ConfigureAwait(false))
+        if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
+        {
+            token.ThrowIfCancellationRequested();
             return Failure(GenerationMetadataLoadStatus.Busy);
+        }
         try
         {
             // Microsoft.Data.Sqlite async operations may execute synchronously. Keep work off UI.
             return await Task.Run(() => LoadCoreAsync(libraryId, relativePath, refresh, token, discovered, canContinue, observePhase), token)
                 .ConfigureAwait(false);
         }
-        finally { _gate.Release(); }
+        finally { Volatile.Write(ref _running, 0); }
     }
 
     private async Task<GenerationMetadataLoadResult> LoadCoreAsync(

@@ -31,7 +31,8 @@ internal sealed class GenerationMetadataIngestionPump(
     internal static readonly TimeSpan PausedDelay = TimeSpan.FromSeconds(1);
     internal static readonly TimeSpan BetweenSweeps = TimeSpan.FromSeconds(60);
 
-    private readonly SemaphoreSlim _sliceGate = new(1, 1);
+    // Single-flight admission only: callers never wait on this gate.
+    private int _running;
     private long? _horizon;
     private long _afterId;
     private bool _wideNext;
@@ -61,13 +62,16 @@ internal sealed class GenerationMetadataIngestionPump(
     {
         ArgumentNullException.ThrowIfNull(canRun);
         token.ThrowIfCancellationRequested();
-        if (!await _sliceGate.WaitAsync(0, token).ConfigureAwait(false))
+        if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
+        {
+            token.ThrowIfCancellationRequested();
             return new(GenerationIngestionSliceStatus.Busy, 0, 0, 0, 0, 0, 0, 0, 0, TimeSpan.Zero);
+        }
         try
         {
             return await Task.Run(() => RunCoreAsync(canRun, token), token).ConfigureAwait(false);
         }
-        finally { _sliceGate.Release(); }
+        finally { Volatile.Write(ref _running, 0); }
     }
 
     private async Task<GenerationIngestionSlice> RunCoreAsync(Func<bool> canRun, CancellationToken token)

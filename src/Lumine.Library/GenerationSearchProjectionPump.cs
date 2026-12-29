@@ -17,16 +17,20 @@ public sealed class GenerationSearchProjectionPump(LibraryRepository repository,
 {
     public const int MaxWritesPerSlice=8;
     public static readonly TimeSpan SoftSliceBudget=TimeSpan.FromMilliseconds(100);
-    private readonly SemaphoreSlim _gate=new(1,1);
+    // Single-flight admission only: callers never wait on this gate.
+    private int _running;
     private GenerationSearchSweepCursor? _cursor;
 
     public async Task<GenerationSearchSlice> RunSliceAsync(Func<bool> canRun,CancellationToken token=default)
     {
         ArgumentNullException.ThrowIfNull(canRun);token.ThrowIfCancellationRequested();
-        if(!await _gate.WaitAsync(0,token).ConfigureAwait(false))
+        if(Interlocked.CompareExchange(ref _running,1,0)!=0)
+        {
+            token.ThrowIfCancellationRequested();
             return new(GenerationSearchSliceStatus.Busy,default,0,0,0,0,0);
+        }
         try{return await Task.Run(()=>RunCoreAsync(canRun,token),token).ConfigureAwait(false);}
-        finally{_gate.Release();}
+        finally{Volatile.Write(ref _running,0);}
     }
 
     private async Task<GenerationSearchSlice> RunCoreAsync(Func<bool> canRun,CancellationToken token)
