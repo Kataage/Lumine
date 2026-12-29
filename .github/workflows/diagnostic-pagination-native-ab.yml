@@ -1,0 +1,93 @@
+name: pagination-native-ab-diagnostic
+
+on:
+  push:
+    branches:
+      - diagnostic/843-pagination-native-ab-opt-dec30
+
+permissions:
+  contents: read
+
+jobs:
+  windows-native-ab:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Generate isolated probe from pinned source blobs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'cc014738af9ab3dabcc78f7e59b77ee3a9e5c199'
+          $candidate = '8aa515919b1c70ba4c6020e070311d2142f51805'
+          $probe = Join-Path $env:RUNNER_TEMP 'pagination-native-ab'
+          New-Item -ItemType Directory -Path $probe | Out-Null
+          Copy-Item -LiteralPath 'tools/diagnostic-pagination-native-ab/Program.cs' -Destination $probe
+          $specs = @(
+            @{ Name='SimilarityCandidateSearch.cs'; Base='458dace1f72583d8f6fab1e5372efe8bbcbe8126'; Candidate='de33299bab6844cf2afeebf5beaf224d56c7d78a' }
+            @{ Name='SimilarityGeometrySearch.cs'; Base='648e62e45afde8a0114453f2001f605fc4d81834'; Candidate='7b45272146281cf89dc67a990ad62c9401249970' }
+          )
+          foreach ($spec in $specs) {
+            $path = 'src/Lumine.Core/Similarity/' + $spec.Name
+            foreach ($item in @(@{ Revision=$base; Expected=$spec.Base; Prefix='Baseline'; Rename=$true }, @{ Revision=$candidate; Expected=$spec.Candidate; Prefix='Candidate'; Rename=$false })) {
+              $object = "$($item.Revision):$path"
+              $actual = (git rev-parse $object).Trim()
+              if ($LASTEXITCODE -ne 0 -or $actual -cne $item.Expected) { throw "Pinned blob mismatch: $object" }
+              $source = (git show $object) -join "`n"
+              if ($LASTEXITCODE -ne 0) { throw "Source extraction failed" }
+              if ($item.Rename) {
+                $original = 'namespace Lumine.Core.Similarity;'
+                if ([regex]::Matches($source, [regex]::Escape($original)).Count -ne 1) { throw 'Unexpected namespace declaration' }
+                $source = $source.Replace($original, 'namespace Baseline.Similarity;')
+              }
+              Set-Content -LiteralPath (Join-Path $probe ($item.Prefix + $spec.Name)) -Value $source -Encoding utf8
+              Write-Host "Pinned blob $($item.Prefix) $($spec.Name) $actual"
+            }
+          }
+          @'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net10.0</TargetFramework>
+              <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+              <SelfContained>true</SelfContained>
+              <PublishAot>true</PublishAot>
+              <PublishTrimmed>true</PublishTrimmed>
+              <TrimMode>full</TrimMode>
+              <IlcOptimizationPreference>Speed</IlcOptimizationPreference>
+              <Nullable>enable</Nullable>
+              <ImplicitUsings>enable</ImplicitUsings>
+              <LangVersion>14.0</LangVersion>
+              <AnalysisLevel>latest-recommended</AnalysisLevel>
+              <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+            </PropertyGroup>
+          </Project>
+          '@ | Set-Content -LiteralPath (Join-Path $probe 'PaginationProbe.csproj') -Encoding utf8
+          dotnet publish (Join-Path $probe 'PaginationProbe.csproj') -c Release -r win-x64 -o (Join-Path $probe 'published') -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict NativeAOT publish failed' }
+      - name: Run paired scans and validate independent complete ranking
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $probe = Join-Path $env:RUNNER_TEMP 'pagination-native-ab'
+          $exe = Join-Path $probe 'published/PaginationProbe.exe'
+          foreach ($seed in @(843, 844)) {
+            & $exe $seed | Tee-Object -FilePath (Join-Path $probe "results-$seed.txt")
+            if ($LASTEXITCODE -ne 0) { throw "Probe failed: seed $seed" }
+            $results = Get-Content -LiteralPath (Join-Path $probe "results-$seed.txt")
+            if (($results | Where-Object { $_ -like 'ab_summary *' }).Count -ne 24 -or
+                ($results | Where-Object { $_ -like 'ab_sample *' }).Count -ne 288 -or
+                ($results | Where-Object { $_ -like '[[]pagination-native-ab[]] PASS*' }).Count -ne 1) { throw "Incomplete evidence: seed $seed" }
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: paging-native-ab-numeric-logs
+          path: ${{ runner.temp }}/pagination-native-ab/results-*.txt
+          if-no-files-found: warn
