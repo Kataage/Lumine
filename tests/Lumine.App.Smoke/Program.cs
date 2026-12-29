@@ -16864,7 +16864,7 @@ try
                 "error-900x600-text225"
             };
         if (OperatingSystem.IsWindows())
-            expectedVisualEvidence = expectedVisualEvidence.Append("similarity-background-review").Append("similarity-registration-review").Append("similarity-geometry-preference-review").ToArray();
+            expectedVisualEvidence = expectedVisualEvidence.Append("similarity-background-review").Append("similarity-registration-review").Append("similarity-geometry-preference-review").Append("similarity-expanded-candidate-review").ToArray();
         var missingEvidence =
             expectedVisualEvidence
                 .Where(
