@@ -168,6 +168,17 @@ public sealed partial class LibraryRepository
         AND b.background_descriptor_version=$backgroundVersion
         """;
 
+    // Keep a genuine NULL (opaque) distinct from a malformed non-null
+    // alternate. The integer sentinel is rejected below without fetching
+    // an oversized or wrongly typed managed payload.
+    private const string SimilarityAlternateBlobProjection="""
+        CASE WHEN b.fingerprint IS NULL THEN NULL
+             WHEN typeof(b.fingerprint)='blob'
+             THEN CASE WHEN length(b.fingerprint)=$fingerprintBytes THEN b.fingerprint ELSE 0 END
+             ELSE 0
+        END
+        """;
+
     public async Task<SimilarityBackgroundSnapshot> LoadSimilarityBackgroundSnapshotAsync(long libraryId,CancellationToken token=default)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);token.ThrowIfCancellationRequested();
@@ -221,8 +232,10 @@ public sealed partial class LibraryRepository
         var rows=new SimilarityBackgroundRow[checked((int)analyzed)];
         await using(var cmd=c.CreateCommand())
         {
-            Bind(cmd);cmd.CommandText="SELECT a.id,a.source_revision,s.fingerprint,b.status,b.fingerprint"+from+
+            Bind(cmd);cmd.CommandText="SELECT a.id,a.source_revision,"+SimilarityPrimaryBlobProjection+
+                ",b.status,"+SimilarityAlternateBlobProjection+from+
                 (paged?" AND a.id>$after ORDER BY a.id LIMIT $limit":" ORDER BY a.id");
+            cmd.Parameters.AddWithValue("$fingerprintBytes",SimilarityDescriptorContract.FingerprintBytes);
             if(paged){cmd.Parameters.AddWithValue("$after",0L);cmd.Parameters.AddWithValue("$limit",SimilarityPageSize);}
             long after=0;int loaded=0;
             while(true)
@@ -234,15 +247,15 @@ public sealed partial class LibraryRepository
                     while(await rd.ReadAsync(token).ConfigureAwait(false))
                     {
                         token.ThrowIfCancellationRequested();long id=rd.GetInt64(0),revision=rd.GetInt64(1);
-                        if(id<=after||revision<=0||loaded>=rows.Length||rd.GetBytes(2,0,null,0,0)!=SimilarityDescriptorContract.FingerprintBytes)
+                        if(id<=after||revision<=0||loaded>=rows.Length||rd.GetValue(2) is not byte[] primaryPayload)
                             throw new InvalidDataException("Background snapshot primary row invariant failed.");
-                        var primary=SimilarityDescriptorContract.Decode((byte[])rd.GetValue(2));
+                        var primary=SimilarityDescriptorContract.Decode(primaryPayload);
                         var status=(SimilarityBackgroundStatus)rd.GetInt32(3);
+                        object alternatePayload=rd.GetValue(4);
                         SimilarityFingerprint? alternate=null;
-                        if(status==SimilarityBackgroundStatus.Transparent&&!rd.IsDBNull(4)&&
-                            rd.GetBytes(4,0,null,0,0)==SimilarityDescriptorContract.FingerprintBytes)
-                            alternate=SimilarityDescriptorContract.Decode((byte[])rd.GetValue(4));
-                        else if(status!=SimilarityBackgroundStatus.Opaque||!rd.IsDBNull(4))
+                        if(status==SimilarityBackgroundStatus.Transparent&&alternatePayload is byte[] bytes)
+                            alternate=SimilarityDescriptorContract.Decode(bytes);
+                        else if(status!=SimilarityBackgroundStatus.Opaque||alternatePayload is not DBNull)
                             throw new InvalidDataException("Background snapshot payload mismatch.");
                         rows[loaded++]=new(id,revision,primary,alternate);after=id;page++;
                     }

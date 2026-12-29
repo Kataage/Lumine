@@ -177,6 +177,15 @@ public sealed class SimilarityCatalogSnapshot
 public sealed partial class LibraryRepository
 {
     private const int SimilarityPageSize=1024;
+    // Microsoft.Data.Sqlite.GetBytes(null) can first materialize a joined
+    // BLOB through GetStream. Reject invalid payloads inside SQLite instead,
+    // before returning any managed byte array. Do not filter rows out: an
+    // invalid eligible row must fail the snapshot rather than look complete.
+    private const string SimilarityPrimaryBlobProjection="""
+        CASE WHEN typeof(s.fingerprint)='blob'
+             THEN CASE WHEN length(s.fingerprint)=$fingerprintBytes THEN s.fingerprint END
+        END
+        """;
     private const string SimilarityEligibleJoin="""
         FROM assets a
         JOIN libraries l ON l.id=a.library_id AND l.is_enabled=1
@@ -433,13 +442,14 @@ public sealed partial class LibraryRepository
             const int MaxOneSortScope=16_384;
             bool paged=total>MaxOneSortScope;
             string assetScan=paged?"assets a NOT INDEXED":"assets a INDEXED BY idx_assets_library_folder";
-            cmd.CommandText="SELECT a.id,a.source_revision,s.fingerprint FROM "+assetScan+" "+"""
+            cmd.CommandText="SELECT a.id,a.source_revision,"+SimilarityPrimaryBlobProjection+" FROM "+assetScan+" "+"""
                 CROSS JOIN asset_technical_metadata t ON t.asset_id=a.id
                 CROSS JOIN asset_similarity_signature s ON s.asset_id=a.id
                 """+" "+SimilarityCurrentRowsWhere+" AND s.status=1"+
                 (paged?" AND a.id>$after ORDER BY a.id LIMIT $limit":" ORDER BY a.id");
             cmd.Parameters.AddWithValue("$library",libraryId);
             cmd.Parameters.AddWithValue("$version",SimilarityDescriptorContract.Version);
+            cmd.Parameters.AddWithValue("$fingerprintBytes",SimilarityDescriptorContract.FingerprintBytes);
             if(paged)
             {
                 cmd.Parameters.AddWithValue("$after",0L);
@@ -459,11 +469,9 @@ public sealed partial class LibraryRepository
                         long id=rd.GetInt64(0),revision=rd.GetInt64(1);
                         if(id<=after||revision<=0||loaded>=rows.Length)
                             throw new InvalidDataException("Similarity snapshot row invariant failed.");
-                        // The SQL schema enforces length; never materialize an
-                        // oversized/corrupt blob if constraints were bypassed.
-                        if(rd.GetBytes(2,0,null,0,0)!=SimilarityDescriptorContract.FingerprintBytes)
-                            throw new InvalidDataException("Similarity snapshot blob length mismatch.");
-                        rows[loaded++]=new(id,revision,SimilarityDescriptorContract.Decode((byte[])rd.GetValue(2)));
+                        if(rd.GetValue(2) is not byte[] payload)
+                            throw new InvalidDataException("Similarity snapshot blob type or length mismatch.");
+                        rows[loaded++]=new(id,revision,SimilarityDescriptorContract.Decode(payload));
                         after=id;page++;
                     }
                 }

@@ -62,6 +62,74 @@ internal static class SimilarityBackgroundPersistenceSmoke
         Require(snap.Search(a.AssetId,a.Revision,exactPolicy).Candidates.Single().AssetId==b.AssetId,"forward supplement");
         Require(snap.Search(b.AssetId,b.Revision,exactPolicy).Candidates.Single().AssetId==a.AssetId,"reverse excludes all primary matches");
         Require(snap.Search(c.AssetId,c.Revision,exactPolicy).MatchCount==0,"already primary excluded");
+        // A corrupt database can bypass CHECK constraints. A rejected
+        // fingerprint must not cross the managed boundary as a large blob.
+        async Task CorruptAsync(long id,string statement)
+        {
+            await using var connection=await db.OpenConnectionAsync(CancellationToken.None);
+            await using var command=connection.CreateCommand();
+            command.CommandText="PRAGMA ignore_check_constraints=ON;";
+            await command.ExecuteNonQueryAsync();
+            try
+            {
+                command.CommandText=statement;
+                command.Parameters.AddWithValue("$id",id);
+                await command.ExecuteNonQueryAsync();
+            }
+            finally
+            {
+                command.Parameters.Clear();
+                command.CommandText="PRAGMA ignore_check_constraints=OFF;";
+                await command.ExecuteNonQueryAsync();
+            }
+        }
+        async Task ReadPrimaryAsync(){_ =await repo.LoadSimilaritySnapshotAsync(lib.Id);}
+        async Task ReadBackgroundAsync(){_ =await repo.LoadSimilarityBackgroundSnapshotAsync(lib.Id);}
+        async Task RejectPayloadAsync(Func<Task> read,string label,bool large)
+        {
+            long before=GC.GetTotalAllocatedBytes(precise:true);
+            bool rejected=false;
+            try{await read();}
+            catch(InvalidDataException){rejected=true;}
+            long allocated=GC.GetTotalAllocatedBytes(precise:true)-before;
+            Require(rejected,label+" malformed payload must be rejected");
+            if(large)
+            {
+                Console.WriteLine(FormattableString.Invariant($"[similarity-843-malformed-allocation] {label} managed_bytes={allocated}"));
+                Require(allocated<4*1024*1024,label+" oversized 8 MiB payload was materialized in managed memory");
+            }
+        }
+        async Task RestoreSourceAsync()
+        {
+            Require(await repo.StoreSimilaritySignatureAsync(a,SimilaritySignatureStatus.Ready,high,background:transparent),"restore source fixture");
+        }
+        foreach(string value in new[]{"zeroblob(8388608)","printf('%048d',0)","zeroblob(47)","NULL"})
+        {
+            await CorruptAsync(a.AssetId,"UPDATE asset_similarity_signature SET fingerprint="+value+" WHERE asset_id=$id;");
+            await RejectPayloadAsync(ReadPrimaryAsync,"primary-"+value,value=="zeroblob(8388608)");
+            await RestoreSourceAsync();
+        }
+        // Keep the corrupt primary rows equal, so the sidecar remains eligible
+        // and the background snapshot must reject the actual oversized data.
+        await CorruptAsync(a.AssetId,"UPDATE asset_similarity_signature SET fingerprint=zeroblob(8388608) WHERE asset_id=$id; "+
+            "UPDATE asset_similarity_background_signature SET primary_fingerprint=zeroblob(8388608) WHERE asset_id=$id;");
+        await RejectPayloadAsync(ReadBackgroundAsync,"background-primary-large",true);
+        await RestoreSourceAsync();
+        foreach(string value in new[]{"zeroblob(8388608)","printf('%048d',0)","zeroblob(47)","NULL"})
+        {
+            await CorruptAsync(a.AssetId,"UPDATE asset_similarity_background_signature SET fingerprint="+value+" WHERE asset_id=$id;");
+            await RejectPayloadAsync(ReadBackgroundAsync,"transparent-"+value,value=="zeroblob(8388608)");
+            await RestoreSourceAsync();
+        }
+        foreach(string value in new[]{"zeroblob(8388608)","zeroblob(48)","printf('%048d',0)"})
+        {
+            await CorruptAsync(b.AssetId,"UPDATE asset_similarity_background_signature SET fingerprint="+value+" WHERE asset_id=$id;");
+            await RejectPayloadAsync(ReadBackgroundAsync,"opaque-"+value,value=="zeroblob(8388608)");
+            Require(await repo.StoreSimilaritySignatureAsync(b,SimilaritySignatureStatus.Ready,zero,background:opaque),"restore opaque fixture");
+        }
+        Require((await repo.LoadSimilaritySnapshotAsync(lib.Id)).GetEvidence()==primary&&
+            (await repo.LoadSimilarityBackgroundSnapshotAsync(lib.Id)).GetEvidence()==snap.GetEvidence(),"restored exact snapshots after corrupt fixture controls");
+        Console.WriteLine("[similarity-843-malformed-payload] PASS bounded malformed primary and alternate rejection, opaque sentinel, exact restored evidence");
         try{_ =snap.Search(d.AssetId,d.Revision,exactPolicy);throw new InvalidOperationException("unknown query accepted");}
         catch(InvalidOperationException ex) when(ex.Message.Contains("unavailable",StringComparison.Ordinal)){}
         try{_ =snap.Search(a.AssetId,a.Revision+1,exactPolicy);throw new InvalidOperationException("stale query accepted");}
