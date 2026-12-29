@@ -54,7 +54,7 @@ internal static class CoreAcceptanceFunctionalScenario
                 await using var sync =
                     await service.StartWindowsSyncAsync(
                         library.Id,
-                        cancellationToken);
+                        cancellationToken: cancellationToken);
 
                 _ = await WaitForAssetAsync(
                     service,
@@ -189,7 +189,7 @@ internal static class CoreAcceptanceFunctionalScenario
                 await using var restarted =
                     await service.StartWindowsSyncAsync(
                         library.Id,
-                        cancellationToken);
+                        cancellationToken: cancellationToken);
 
                 restartMode =
                     restarted.BootstrapMode;

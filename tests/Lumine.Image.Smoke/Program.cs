@@ -886,11 +886,11 @@ try
             StringComparison.Ordinal)
         && exif.GpsLatitude is not null
         && exif.GpsLatitude.Contains(
-            "N",
+            'N',
             StringComparison.Ordinal)
         && exif.GpsLongitude is not null
         && exif.GpsLongitude.Contains(
-            "E",
+            'E',
             StringComparison.Ordinal),
         $"EXIF probe did not recover the representative metadata fixture: {exif}");
 

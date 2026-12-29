@@ -104,7 +104,7 @@ public sealed class LibraryScanner
                         var info = new FileInfo(entry);
                         current = LibraryPaths.NormalizeRelativePath(
                             Path.GetRelativePath(library.RootPath, entry));
-                        var extension = _fileTypes.GetFormat(entry);
+                        var extension = LibraryFileTypes.GetFormat(entry);
 
                         batch.Add(new AssetUpsert(
                             current,

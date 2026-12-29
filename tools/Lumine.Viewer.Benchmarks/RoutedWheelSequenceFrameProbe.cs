@@ -49,7 +49,7 @@ internal static class RoutedWheelSequenceFrameProbe
             ?? throw new InvalidOperationException(
                 "Sequence probe has no pre-input Skia raster."))
         {
-            baseline.Save(beforeImage);
+            baseline.Save(beforeImage, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
         }
 
         // 4 forward, 4 reverse, 2 forward. No synthetic rest between events.
@@ -119,7 +119,7 @@ internal static class RoutedWheelSequenceFrameProbe
                     ?? throw new InvalidOperationException(
                         "Wheel sequence produced no Skia raster."))
                 {
-                    frame.Save(path);
+                    frame.Save(path, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
                 }
                 changed = UnflushedRoutedWheelFirstFrameProbe
                     .CountChangedViewerSamples(beforeImage, path);

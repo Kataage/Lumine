@@ -268,8 +268,8 @@ public sealed partial class LibraryRepository
     // obtaining the actual fast identity under a held source guard. Commit
     // both records atomically or neither. No filesystem access here.
     public async Task<bool> StoreSimilaritySignatureAsync(SimilaritySourceStamp stamp,
-        SimilaritySignatureStatus status,SimilarityFingerprint? fingerprint,CancellationToken token=default,
-        AssetTechnicalMetadata? discoveredTechnical=null, SimilarityBackgroundSignature? background=null)
+        SimilaritySignatureStatus status,SimilarityFingerprint? fingerprint,AssetTechnicalMetadata? discoveredTechnical=null,
+        SimilarityBackgroundSignature? background=null, CancellationToken token=default)
     {
         ArgumentNullException.ThrowIfNull(stamp);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(stamp.LibraryId);
@@ -331,11 +331,11 @@ public sealed partial class LibraryRepository
             preflight.Parameters.AddWithValue("$root",stamp.RootPath);
             preflight.Parameters.AddWithValue("$catalog",stamp.CatalogIdentity);
             preflight.Parameters.AddWithValue("$identity",stamp.Identity!);
-            if(Convert.ToInt64(await preflight.ExecuteScalarAsync(token).ConfigureAwait(false))!=1)
+            if(Convert.ToInt64(await preflight.ExecuteScalarAsync(token).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture)!=1)
             {tx.Rollback();return false;}
             bool established=await UpdateTechnicalMetadataOnConnectionAsync(c,stamp.LibraryId,stamp.AssetId,
                 stamp.Revision,stamp.Size,stamp.ModifiedUtcTicks,discovered,stamp.Identity!,
-                DateTimeOffset.UtcNow.UtcDateTime.Ticks,token,null,0L,batchTransaction:tx).ConfigureAwait(false);
+                DateTimeOffset.UtcNow.UtcDateTime.Ticks,cancellationToken: token,timingObserver: null,connectionOpenTicks: 0L,batchTransaction:tx).ConfigureAwait(false);
             if(!established){tx.Rollback();return false;}
         }
         await using var cmd=c.CreateCommand();

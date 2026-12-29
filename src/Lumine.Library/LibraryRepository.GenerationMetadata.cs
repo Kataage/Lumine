@@ -140,8 +140,8 @@ public sealed partial class LibraryRepository
     // Discovered path is matched byte-for-byte, and enabled state and format are
     // checked in the same transaction. Ordinary Store retains its stricter contract.
     public Task<bool> StoreDiscoveredGenerationMetadataAsync(MetadataDocument document,
-        string expectedRelativePath, CancellationToken cancellationToken = default,
-        Action<GenerationMetadataPersistenceTiming>? observeTiming = null)
+        string expectedRelativePath, Action<GenerationMetadataPersistenceTiming>? observeTiming = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedRelativePath);
         return StoreGenerationMetadataCoreAsync(document, null, cancellationToken,

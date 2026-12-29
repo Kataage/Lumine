@@ -820,7 +820,7 @@ public sealed partial class LibraryRepository
         if (identifier.Length > 256)
         {
             throw new ArgumentOutOfRangeException(
-                nameof(create.AccountIdentifier),
+                nameof(create),
                 "Account identifier must be at most 256 characters.");
         }
 
@@ -898,7 +898,7 @@ public sealed partial class LibraryRepository
         if (identifier.Length > 256)
         {
             throw new ArgumentOutOfRangeException(
-                nameof(update.AccountIdentifier),
+                nameof(update),
                 "Account identifier must be at most 256 characters.");
         }
 
@@ -2271,11 +2271,11 @@ public sealed partial class LibraryRepository
         string table,
         string ownerColumn,
         long ownerId,
-        IReadOnlyList<long> assetIds,
+        long[] assetIds,
         bool includePrimary,
         CancellationToken cancellationToken)
     {
-        if (assetIds.Count == 0)
+        if (assetIds.Length == 0)
         {
             return;
         }
@@ -2308,7 +2308,7 @@ public sealed partial class LibraryRepository
         }
 
         command.Prepare();
-        for (var index = 0; index < assetIds.Count; index++)
+        for (var index = 0; index < assetIds.Length; index++)
         {
             assetParameter.Value = assetIds[index];
             orderParameter.Value = index;

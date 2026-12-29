@@ -43,7 +43,7 @@ internal static class SavedSearchContractSmoke
             generation.Family == MetadataFamily.ComfyGraph && generation.Status == MetadataStatus.Partial,
             "typed scope and status");
         tags.Clear(); terms.Clear(); groups.Clear();
-        Require(copy.RequiredTags!.SequenceEqual(new[] { "共通", "Example" }) &&
+        Require(copy.RequiredTags is ["共通", "Example"] &&
             generation.Alternatives.Count == 1 && generation.Alternatives[0].Count == 3 &&
             generation.Alternatives[0][0].Value == " café 日本語 " &&
             generation.Alternatives[0][1].Value == "18446744073709551615" &&

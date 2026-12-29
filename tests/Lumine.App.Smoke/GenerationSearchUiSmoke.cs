@@ -15,7 +15,7 @@ using Lumine.Library;
 
 internal static class GenerationSearchUiSmoke
 {
-    private static void Require(bool ok, string detail)
+    private static void Require([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool ok, string detail)
     {
         if (!ok) throw new InvalidOperationException("Generation search UI #833: " + detail);
     }

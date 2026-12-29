@@ -42,8 +42,8 @@ public static class SimilarityImageExtractor
 
     public static Task<T> ExtractAndPublishAsync<T>(
         FullResolutionSource source, Func<SimilarityExtractionResult,CancellationToken,Task<T>> publish,
-        CancellationToken token=default,bool includeDetailedGrid=false,bool includePreview=false,
-        bool includeBlackBackgroundFingerprint=false,bool includeRegistrationRaster=false)
+        bool includeDetailedGrid=false,bool includePreview=false,bool includeBlackBackgroundFingerprint=false,
+        bool includeRegistrationRaster=false,CancellationToken token=default)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(publish);
@@ -54,13 +54,13 @@ public static class SimilarityImageExtractor
            FileSourceIdentityProbe.GetKind(identity)==FileSourceIdentityKind.Sha256 ||
            !string.Equals(FileSourceIdentityProbe.Normalize(identity),identity,StringComparison.Ordinal))
             throw new ArgumentException("Canonical fast source identity required.",nameof(source));
-        return Task.Run(()=>RunAsync(source,publish,token,includeDetailedGrid,includePreview,
-            includeBlackBackgroundFingerprint,includeRegistrationRaster),token);
+        return Task.Run(()=>RunAsync(source,publish,token: token,includeDetailedGrid: includeDetailedGrid,includePreview: includePreview,
+            includeBlackBackgroundFingerprint: includeBlackBackgroundFingerprint,includeRegistrationRaster: includeRegistrationRaster),token);
     }
 
     private static async Task<T> RunAsync<T>(FullResolutionSource source,
-        Func<SimilarityExtractionResult,CancellationToken,Task<T>> publish,CancellationToken token,bool includeDetailedGrid,bool includePreview,
-        bool includeBlackBackgroundFingerprint,bool includeRegistrationRaster)
+        Func<SimilarityExtractionResult,CancellationToken,Task<T>> publish,bool includeDetailedGrid,bool includePreview,bool includeBlackBackgroundFingerprint,
+        bool includeRegistrationRaster,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var guard=new FileStream(source.SourcePath,FileMode.Open,FileAccess.Read,FileShare.Read,
@@ -92,8 +92,8 @@ public static class SimilarityImageExtractor
                 else if(info.Width<Grid||info.Height<Grid)
                     result=Unavailable(SimilarityExtractionStatus.Unsupported,"minimum-grid-dimension",info.Width,info.Height);
                 else
-                    result=await ExtractPrepared(prepared,token,includeDetailedGrid,includePreview,
-                        includeBlackBackgroundFingerprint,includeRegistrationRaster).ConfigureAwait(false);
+                    result=await ExtractPrepared(prepared,token: token,includeDetailedGrid: includeDetailedGrid,includePreview: includePreview,
+                        includeBlackBackgroundFingerprint: includeBlackBackgroundFingerprint,includeRegistrationRaster: includeRegistrationRaster).ConfigureAwait(false);
             }
         }
         Validate(guard,source,token);
@@ -150,8 +150,8 @@ public static class SimilarityImageExtractor
         return "png-chunk-budget";
     }
 
-    private static async Task<SimilarityExtractionResult> ExtractPrepared(FullResolutionPreparedSource prepared,CancellationToken token,bool includeDetailedGrid,bool includePreview,
-        bool includeBlackBackgroundFingerprint,bool includeRegistrationRaster)
+    private static async Task<SimilarityExtractionResult> ExtractPrepared(FullResolutionPreparedSource prepared,bool includeDetailedGrid,bool includePreview,bool includeBlackBackgroundFingerprint,
+        bool includeRegistrationRaster,CancellationToken token)
     {
         int w=prepared.Info.Width,h=prepared.Info.Height;
         double[] gray=new double[Grid*Grid],dh=new double[72];

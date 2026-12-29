@@ -40,7 +40,7 @@ internal static class SimilarityRuntimeSmoke
                     using var guard=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
                     var identity=FileSourceIdentityProbe.ReadFast(guard,token)??throw new InvalidOperationException("fixture fast identity missing");
                     Require(await repo.UpdateTechnicalMetadataAsync(library,asset.Id,asset.SourceRevision,asset.FileSize,
-                        asset.ModifiedAtUtc.UtcDateTime.Ticks,new AssetTechnicalMetadata(64,64,64,64,false,"png",identity.Value),token)
+                        asset.ModifiedAtUtc.UtcDateTime.Ticks,new AssetTechnicalMetadata(64,64,64,64,false,"png",identity.Value),cancellationToken: token)
                         .ConfigureAwait(false),"fixture technical stamp");
                 }
                 return asset;
@@ -107,14 +107,14 @@ internal static class SimilarityRuntimeSmoke
                 stopped.Cancel();
                 try
                 {
-                    _=await service.AnalyzeAsync(lib.Id,pending.Id,stopped.Token).ConfigureAwait(false);
+                    _=await service.AnalyzeAsync(lib.Id,pending.Id,token: stopped.Token).ConfigureAwait(false);
                     throw new InvalidOperationException("cancelled discovery accepted");
                 }
                 catch(OperationCanceledException) when(stopped.IsCancellationRequested){}
             }
             Require(await repo.GetSimilaritySourceStampAsync(lib.Id,pending.Id,token).ConfigureAwait(false) is null,
                 "cancelled discovery leaves source unprobed");
-            Require((await service.AnalyzeAsync(lib.Id,outside.Id,token).ConfigureAwait(false)).Status==
+            Require((await service.AnalyzeAsync(lib.Id,outside.Id,token: token).ConfigureAwait(false)).Status==
                 SimilarityAnalysisStatus.SourceUnavailable,"foreign asset rejected");
             var batchSource=new SimilarityReviewSource(initial.CatalogIdentity,lib.Id,a.Id,a.SourceRevision);
             using(var batchStop=CancellationTokenSource.CreateLinkedTokenSource(token))
@@ -136,7 +136,7 @@ internal static class SimilarityRuntimeSmoke
                 "restart skips stored signatures");
             Require((await repo.LoadSimilaritySnapshotAsync(other.Id,token).ConfigureAwait(false)).Ready==0,
                 "batch scope isolation");
-            Require((await service.AnalyzeAsync(other.Id,outside.Id,token).ConfigureAwait(false)).Status==
+            Require((await service.AnalyzeAsync(other.Id,outside.Id,token: token).ConfigureAwait(false)).Status==
                 SimilarityAnalysisStatus.Stored,"foreign explicit analysis");
             log.Write("product-smoke","[similarity-843-batch-aot] PASS partial commit, cancel/resume, skip ready and scope");
 
@@ -244,11 +244,11 @@ internal static class SimilarityRuntimeSmoke
                 a.Id,a.SourceRevision,b.Id,b.SourceRevision+1,token).ConfigureAwait(false)).Status==
                 SimilarityExactPairStatus.CatalogChanged,"wrong displayed revision rejected");
             var visual=await service.CompareVisualPairAsync(snapshot.CatalogIdentity,lib.Id,
-                a.Id,a.SourceRevision,b.Id,b.SourceRevision,token).ConfigureAwait(false);
+                a.Id,a.SourceRevision,b.Id,b.SourceRevision,token: token).ConfigureAwait(false);
             Require(visual.Status==SimilarityVisualPairStatus.Compared&&visual.Evidence is {NormalizedRasterDigestMatches:true} detail&&
                 detail.Local.MaxWhiteRgb==0&&detail.Local.MaxAlpha==0&&visual.Geometry is null,"actual guarded visual comparison");
             var geometry=await service.CompareVisualPairAsync(snapshot.CatalogIdentity,lib.Id,
-                a.Id,a.SourceRevision,b.Id,b.SourceRevision,token,includeGeometry:true,includePreview:true).ConfigureAwait(false);
+                a.Id,a.SourceRevision,b.Id,b.SourceRevision,token: token,includeGeometry:true,includePreview:true).ConfigureAwait(false);
             Require(geometry.Status==SimilarityVisualPairStatus.Compared&&geometry.Geometry is {Count:26} hypotheses&&
                 hypotheses[0].Local.MaxWhiteRgb==0&&hypotheses[0].Local.MaxAlpha==0,
                 "explicit guarded geometry comparison");
@@ -256,7 +256,7 @@ internal static class SimilarityRuntimeSmoke
                 previews.Left.Width==64&&previews.Right.Width==64&&previews.Left.ByteCount==64*64*4,
                 "opt-in pair preview from guarded normalized raster");
             Require((await service.CompareVisualPairAsync(snapshot.CatalogIdentity,lib.Id,
-                a.Id,a.SourceRevision,b.Id,b.SourceRevision+1,token).ConfigureAwait(false)).Status==
+                a.Id,a.SourceRevision,b.Id,b.SourceRevision+1,token: token).ConfigureAwait(false)).Status==
                 SimilarityVisualPairStatus.CatalogChanged,"visual stale displayed revision rejected");
             Require((await service.CreateReviewedRelationAsync(new(SimilarityVisualPairStatus.SourceUnavailable),
                 false,"variation",null,token).ConfigureAwait(false)).Status==SimilarityRelationActionStatus.ReviewRequired,
@@ -308,11 +308,11 @@ internal static class SimilarityRuntimeSmoke
                 a.Id,a.SourceRevision,b.Id,b.SourceRevision,token).ConfigureAwait(false)).Status==
                 SimilarityExactPairStatus.SourceUnavailable,"unsynced source change is unknown, not different");
             Require((await service.CompareVisualPairAsync(snapshot.CatalogIdentity,lib.Id,
-                a.Id,a.SourceRevision,b.Id,b.SourceRevision,token).ConfigureAwait(false)).Status==
+                a.Id,a.SourceRevision,b.Id,b.SourceRevision,token: token).ConfigureAwait(false)).Status==
                 SimilarityVisualPairStatus.SourceUnavailable,"visual unsynced mutation rejected");
             try
             {
-                _=await new SimilarityAnalysisCoordinator(repo).AnalyzeAsync(lib.Id,b.Id,token).ConfigureAwait(false);
+                _=await new SimilarityAnalysisCoordinator(repo).AnalyzeAsync(lib.Id,b.Id,token: token).ConfigureAwait(false);
                 throw new InvalidOperationException("changed source accepted");
             }
             catch(IOException){}
@@ -337,7 +337,7 @@ internal static class SimilarityRuntimeSmoke
                 var identity=FileSourceIdentityProbe.ReadFast(guard,token)??throw new InvalidOperationException("missing fast identity");
                 Require(await repo.UpdateTechnicalMetadataAsync(lib.Id,changedAsset.Id,changedAsset.SourceRevision,
                     changedAsset.FileSize,changedAsset.ModifiedAtUtc.UtcDateTime.Ticks,
-                    new AssetTechnicalMetadata(64,64,64,64,false,"png",identity.Value),token).ConfigureAwait(false),
+                    new AssetTechnicalMetadata(64,64,64,64,false,"png",identity.Value),cancellationToken: token).ConfigureAwait(false),
                     "explicit byte comparison fixture stamp");
             }
             Require((await service.VerifyExactPairAsync(snapshot.CatalogIdentity,lib.Id,
@@ -391,7 +391,7 @@ internal static class SimilarityRuntimeSmoke
             var info=new FileInfo(path);
             await repo.UpsertAssetsAsync(lib.Id,[new AssetUpsert(name,info.Length,new DateTimeOffset(info.LastWriteTimeUtc))],token).ConfigureAwait(false);
             var a=await repo.GetAssetAsync(lib.Id,name,token).ConfigureAwait(false)??throw new InvalidOperationException("registration asset missing");
-            Require((await coordinator.AnalyzeAsync(lib.Id,a.Id,token).ConfigureAwait(false)).Status==SimilarityAnalysisStatus.Stored,"registration fixture analyzed");
+            Require((await coordinator.AnalyzeAsync(lib.Id,a.Id,token: token).ConfigureAwait(false)).Status==SimilarityAnalysisStatus.Stored,"registration fixture analyzed");
             return a;
         }
         byte[] left=RegistrationFixture(),right=RegistrationFixture(4);
@@ -422,7 +422,7 @@ internal static class SimilarityRuntimeSmoke
             distancePolicy with{PreferTransformedHypotheses=true},token).ConfigureAwait(false)).Status==SimilarityVisualPairStatus.CatalogChanged,"stale preference rejected");
         log.Write("product-smoke","[similarity-843-geometry-preference-aot] PASS default and opt-in order, identical candidate evidence and count, byte separation, stale guard");
         async Task<SimilarityVisualPairResult> Compare(AssetInfo x,AssetInfo y,bool include,CancellationToken ct)
-            =>await coordinator.CompareVisualPairAsync(snapshot.CatalogIdentity,lib.Id,x.Id,x.SourceRevision,y.Id,y.SourceRevision,ct,includePreview:true,includeRegistration:include).ConfigureAwait(false);
+            =>await coordinator.CompareVisualPairAsync(snapshot.CatalogIdentity,lib.Id,x.Id,x.SourceRevision,y.Id,y.SourceRevision,token: ct,includePreview:true,includeRegistration:include).ConfigureAwait(false);
         var normal=await Compare(a,b,false,token).ConfigureAwait(false);
         Require(normal.Status==SimilarityVisualPairStatus.Compared&&normal.Registration is null,"ordinary comparison does not register");
         var result=await Compare(a,b,true,token).ConfigureAwait(false);

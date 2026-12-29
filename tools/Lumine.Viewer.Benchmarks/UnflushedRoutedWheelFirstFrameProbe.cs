@@ -73,7 +73,7 @@ internal static class UnflushedRoutedWheelFirstFrameProbe
             ?? throw new InvalidOperationException(
                 "Unflushed routed-wheel probe lacks a pre-input raster baseline."))
         {
-            before.Save(beforePath);
+            before.Save(beforePath, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
         }
 
         // The witness occupies only the top-right 16x16 pixels, outside
@@ -136,7 +136,7 @@ internal static class UnflushedRoutedWheelFirstFrameProbe
             ?? throw new InvalidOperationException(
                 "Headless first unflushed routed-wheel render tick produced no frame."))
         {
-            first.Save(firstPath);
+            first.Save(firstPath, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
         }
 
         var firstTickChangedRaster =
@@ -168,7 +168,7 @@ internal static class UnflushedRoutedWheelFirstFrameProbe
                 ?? throw new InvalidOperationException(
                     "Post-dispatch headless tick produced no raster."))
             {
-                postDispatch.Save(postDispatchPath);
+                postDispatch.Save(postDispatchPath, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
             }
 
             postDispatchWitnessChanged = HasWitnessColor(
@@ -210,7 +210,7 @@ internal static class UnflushedRoutedWheelFirstFrameProbe
             ?? throw new InvalidOperationException(
                 "Headless flush produced no raster frame."))
         {
-            settled.Save(settledPath);
+            settled.Save(settledPath, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
         }
 
         var settledAudit = RenderedFrameTileAudit.Inspect(

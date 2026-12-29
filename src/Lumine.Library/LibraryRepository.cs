@@ -182,8 +182,8 @@ public sealed partial class LibraryRepository
             expectedFileSize,
             expectedModifiedAtUtcTicks,
             metadata,
-            cancellationToken,
-            timings => stageTimings = timings).ConfigureAwait(false);
+            cancellationToken: cancellationToken,
+            timingObserver: timings => stageTimings = timings).ConfigureAwait(false);
         if (stored && stageTimings is null)
         {
             throw new InvalidOperationException(
@@ -199,8 +199,8 @@ public sealed partial class LibraryRepository
         long expectedFileSize,
         long expectedModifiedAtUtcTicks,
         AssetTechnicalMetadata metadata,
-        CancellationToken cancellationToken = default,
-        Action<TechnicalMetadataWriteTimings>? timingObserver = null)
+        Action<TechnicalMetadataWriteTimings>? timingObserver = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(metadata);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
@@ -259,9 +259,9 @@ public sealed partial class LibraryRepository
                     metadata,
                     normalizedIdentity,
                     nowTicks,
-                    cancellationToken,
-                    timingObserver,
-                    connectionOpenTicks).ConfigureAwait(false);
+                    cancellationToken: cancellationToken,
+                    timingObserver: timingObserver,
+                    connectionOpenTicks: connectionOpenTicks).ConfigureAwait(false);
             }
             catch (SqliteException exception)
                 when (attempt == 0
@@ -291,9 +291,9 @@ public sealed partial class LibraryRepository
         AssetTechnicalMetadata metadata,
         string normalizedIdentity,
         long nowTicks,
-        CancellationToken cancellationToken,
         Action<TechnicalMetadataWriteTimings>? timingObserver,
         long connectionOpenTicks,
+        CancellationToken cancellationToken,
         SqliteTransaction? batchTransaction = null)
     {
         var beginStarted = timingObserver is null

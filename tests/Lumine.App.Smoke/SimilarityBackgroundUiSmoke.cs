@@ -81,7 +81,7 @@ internal static class SimilarityBackgroundUiSmoke
         }
         finally
         {
-            review.RequestClose();await shown;await review.CloseAndDrainAsync();owner.Close();
+            review.RequestClose();await shown;await review.DisposeAsync();owner.Close();
         }
     }
     private const string Alpha="iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABhklEQVR42u2bTXLDIAxGnU52rHyIrDgCJ+gtzMngps6mnUkolgDhTGf8WPrnM36x+CTZuS3KeHyvu7K/3BSL/dmoHyub08v+W6f+m97XcvEBAAAAAACXHveGY2JpPcooj8vGOSZhTma9e3B+ly7wcKucJzjFh926H0w4TdLfpB8oKPqsAQAAAACwQYP1jFqjVa92zpAeT0Bw3uLD+cfnpfM1/SwlTZp+MOYRLIIAAAA2aB3RaI150r0MVY2EAHmA8y31/OHjb63nw7t+HMgjWvsF1VAhBACADX7eej5cNSZJjxAAAHmA36S4meDzmxSzle8LpH7Bn76BtR9BCGCD5zYsf8+bqXc016EGLSEAAACQByyKj+fSezv6BRPq+XO/X+AJaLCKPOE6/7ZqZBEEAAAAcPk8oPW9QHWV1X3Y9/TtU28eEYzfL/Q0Rc+qGtNJVeiRJtUgAAAAAAAA4CUP2CTrUXw4VertXPH51NgvSJ0+r/cjlP81EgIAAAAAAHBpG1wu/m7wCQ6MWXeoQtZKAAAAAElFTkSuQmCC";

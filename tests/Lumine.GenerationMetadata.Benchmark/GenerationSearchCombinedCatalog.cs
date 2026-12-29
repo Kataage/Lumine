@@ -105,7 +105,7 @@ internal static partial class GenerationSearchContractSmoke
                 source,"png",MetadataFamily.A1111Compatible,MetadataStatus.Recognized,[],[],
                 [new("declared",ProjectionScope.DeclaredFlat,"42",null,null,null,null,null,null,
                     [new("positive",i%4==0?"other":"日本語, portrait",new("png","parameters",0))],[],[],[])],[],[],null,null);
-            if(!await repo.StoreDiscoveredGenerationMetadataAsync(doc,rel,token))throw new InvalidOperationException("combined cache store");
+            if(!await repo.StoreDiscoveredGenerationMetadataAsync(doc,rel,cancellationToken: token))throw new InvalidOperationException("combined cache store");
             if(i!=13)
             {
                 var entry=await repo.GetDiscoveredGenerationMetadataEntryAsync(source,rel,token)??throw new InvalidOperationException();

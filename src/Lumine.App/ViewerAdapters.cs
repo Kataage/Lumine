@@ -67,7 +67,7 @@ internal sealed class LibraryViewerPageSource : IViewerPageSource
     }
 }
 
-internal sealed class LibraryViewerQueryPageSource : IViewerPageSource
+internal sealed class LibraryViewerQueryPageSource : IViewerPageSource, IDisposable
 {
     private readonly LibraryService _library;
     private readonly long _libraryId;
@@ -75,6 +75,7 @@ internal sealed class LibraryViewerQueryPageSource : IViewerPageSource
     private readonly SemaphoreSlim _orderGate =
         new(1, 1);
     private IReadOnlyList<long>? _orderedIds;
+    private int _disposed;
 
     public LibraryViewerQueryPageSource(
         LibraryService library,
@@ -95,11 +96,19 @@ internal sealed class LibraryViewerQueryPageSource : IViewerPageSource
 
     public long Count { get; }
 
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _orderedIds = null;
+        _orderGate.Dispose();
+    }
+
     public async ValueTask<ViewerAssetPage> GetPageAsync(
         int limit,
         ViewerPageCursor? cursor = null,
         CancellationToken cancellationToken = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (UsesMaterializedOrder(_query.SortOrder))
         {
             return await GetMaterializedPageAsync(

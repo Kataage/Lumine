@@ -56,7 +56,7 @@ internal static class SavedSearchRuntimeSmoke
                     var parsed=await coordinator.LoadAsync(libraryId,name,token).ConfigureAwait(false);
                     Require(parsed.Status==GenerationMetadataLoadStatus.Stored&&
                         parsed.Document?.Stages.Single().SeedDecimal==Seed,"actual PNG parser "+name);
-                    Require(await repo.PublishGenerationSearchAsync(parsed.Document!.Source,name,token)
+                    Require(await repo.PublishGenerationSearchAsync(parsed.Document!.Source,name,cancellationToken: token)
                         .ConfigureAwait(false)==GenerationSearchPublishOutcome.Published,"actual projection "+name);
                     var asset=(await repo.GetAssetAsync(libraryId,name,token).ConfigureAwait(false))!;
                     if(name!="manual.png")

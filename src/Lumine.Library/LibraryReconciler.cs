@@ -118,7 +118,7 @@ public sealed class LibraryReconciler
                                 current,
                                 info.Length,
                                 new DateTimeOffset(info.LastWriteTimeUtc),
-                                Format: _fileTypes.GetFormat(entry),
+                                Format: LibraryFileTypes.GetFormat(entry),
                                 ObservationGeneration: generation));
                         discovered++;
 

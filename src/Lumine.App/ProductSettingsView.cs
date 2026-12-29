@@ -31,6 +31,12 @@ internal sealed record ProductSettingsSnapshot(
 
 internal static class ProductSettingsView
 {
+    private static readonly IReadOnlyList<string> DensityLabels =
+        Array.AsReadOnly(new[] { "コンパクト", "標準", "ゆったり" });
+
+    private static readonly IReadOnlyList<string> ViewModeLabels =
+        Array.AsReadOnly(new[] { "グリッド", "リスト" });
+
     private static readonly long[] DiskBudgetOptions =
     [
         1L * 1024 * 1024 * 1024,
@@ -200,7 +206,7 @@ internal static class ProductSettingsView
         };
     }
 
-    private static Control CreateViewerDefaults(
+    private static StackPanel CreateViewerDefaults(
         ProductSettingsSnapshot snapshot,
         Func<BrowsePreferences, Task> save)
     {
@@ -212,11 +218,7 @@ internal static class ProductSettingsView
                 {
                     MinWidth = 120,
                     ItemsSource =
-                        new[]
-                        {
-                            "グリッド",
-                            "リスト"
-                        },
+                        ViewModeLabels,
                     SelectedIndex =
                         snapshot.ViewerDefaults.ViewMode
                             == BrowseViewMode.Grid
@@ -229,12 +231,7 @@ internal static class ProductSettingsView
                 {
                     MinWidth = 120,
                     ItemsSource =
-                        new[]
-                        {
-                            "コンパクト",
-                            "標準",
-                            "ゆったり"
-                        },
+                        DensityLabels,
                     SelectedIndex =
                         snapshot.ViewerDefaults.Density
                 });
@@ -244,23 +241,9 @@ internal static class ProductSettingsView
                 {
                     MinWidth = 210,
                     ItemsSource =
-                        new[]
-                        {
-                            "更新日時: 新しい順",
-                            "更新日時: 古い順",
-                            "作成日時: 新しい順",
-                            "作成日時: 古い順",
-                            "ファイル名: A → Z",
-                            "ファイル名: Z → A",
-                            "サイズ: 大きい順",
-                            "サイズ: 小さい順",
-                            "評価: 高い順",
-                            "評価: 低い順",
-                            "状態: A → Z",
-                            "状態: Z → A"
-                        },
+                        BrowseSortChoice.SettingsLabels,
                     SelectedIndex =
-                        SortIndex(
+                        BrowseSortChoice.IndexOf(
                             snapshot.ViewerDefaults.SortOrder)
                 });
         var status = CreateStatusText();
@@ -355,7 +338,7 @@ internal static class ProductSettingsView
                             density.SelectedIndex,
                             0,
                             2),
-                        SortFromIndex(
+                        BrowseSortChoice.FromIndex(
                             sort.SelectedIndex));
                 await save(requested);
                 lastSavedDefaults = requested;
@@ -376,7 +359,7 @@ internal static class ProductSettingsView
                             : 0;
                 density.SelectedIndex = lastSavedDefaults.Density;
                 sort.SelectedIndex =
-                    SortIndex(lastSavedDefaults.SortOrder);
+                    BrowseSortChoice.IndexOf(lastSavedDefaults.SortOrder);
                 status.Foreground = LumineDesign.Danger;
                 status.Text =
                     "保存できませんでした。もう一度お試しください。";
@@ -411,7 +394,7 @@ internal static class ProductSettingsView
             content);
     }
 
-    private static Control CreateScanExtensionSettings(
+    private static StackPanel CreateScanExtensionSettings(
         ProductSettingsSnapshot snapshot,
         Func<IReadOnlyList<string>, Task> save,
         Func<Task> rescan)
@@ -934,7 +917,7 @@ internal static class ProductSettingsView
             content);
     }
 
-    private static Control CreateCacheSettings(
+    private static StackPanel CreateCacheSettings(
         ProductSettingsSnapshot snapshot,
         Func<ThumbnailStorageMode, Task> saveThumbnailMode,
         Func<long, Task> saveDiskBudget,
@@ -1428,7 +1411,7 @@ internal static class ProductSettingsView
             content);
     }
 
-    private static Control CreateStorageSettings(
+    private static StackPanel CreateStorageSettings(
         ProductSettingsSnapshot snapshot,
         Func<Task> showDiagnostics,
         bool expandDetails = false)
@@ -1585,7 +1568,7 @@ internal static class ProductSettingsView
             Spacing = LumineDesign.Space8
         };
 
-    private static Control CreateSettingsSection(
+    private static StackPanel CreateSettingsSection(
         string title,
         string description,
         Control content)
@@ -1625,7 +1608,7 @@ internal static class ProductSettingsView
         return divider;
     }
 
-    private static Control CreateSectionHeader(
+    private static StackPanel CreateSectionHeader(
         string title,
         string description)
     {
@@ -1654,7 +1637,7 @@ internal static class ProductSettingsView
         return panel;
     }
 
-    private static Control CreateField(
+    private static StackPanel CreateField(
         string label,
         Control control)
     {
@@ -1712,7 +1695,7 @@ internal static class ProductSettingsView
         return panel;
     }
 
-    private static Control CreateKeyValue(
+    private static StackPanel CreateKeyValue(
         string label,
         string value)
     {
@@ -1740,7 +1723,7 @@ internal static class ProductSettingsView
         return panel;
     }
 
-    private static Control CreateNotice(
+    private static Border CreateNotice(
         string title,
         string description,
         IBrush brush)
@@ -1783,43 +1766,6 @@ internal static class ProductSettingsView
                 LumineDesign.MutedForeground,
             FontSize = LumineDesign.CaptionFontSize,
             TextWrapping = TextWrapping.Wrap
-        };
-
-    private static int SortIndex(
-        AssetSortOrder sortOrder) =>
-        sortOrder switch
-        {
-            AssetSortOrder.ModifiedNewest => 0,
-            AssetSortOrder.ModifiedOldest => 1,
-            AssetSortOrder.CreatedNewest => 2,
-            AssetSortOrder.CreatedOldest => 3,
-            AssetSortOrder.FileNameAscending => 4,
-            AssetSortOrder.FileNameDescending => 5,
-            AssetSortOrder.FileSizeLargest => 6,
-            AssetSortOrder.FileSizeSmallest => 7,
-            AssetSortOrder.RatingHighest => 8,
-            AssetSortOrder.RatingLowest => 9,
-            AssetSortOrder.StatusAscending => 10,
-            AssetSortOrder.StatusDescending => 11,
-            _ => 0
-        };
-
-    private static AssetSortOrder SortFromIndex(
-        int index) =>
-        index switch
-        {
-            1 => AssetSortOrder.ModifiedOldest,
-            2 => AssetSortOrder.CreatedNewest,
-            3 => AssetSortOrder.CreatedOldest,
-            4 => AssetSortOrder.FileNameAscending,
-            5 => AssetSortOrder.FileNameDescending,
-            6 => AssetSortOrder.FileSizeLargest,
-            7 => AssetSortOrder.FileSizeSmallest,
-            8 => AssetSortOrder.RatingHighest,
-            9 => AssetSortOrder.RatingLowest,
-            10 => AssetSortOrder.StatusAscending,
-            11 => AssetSortOrder.StatusDescending,
-            _ => AssetSortOrder.ModifiedNewest
         };
 
     private static string DescribeMode(

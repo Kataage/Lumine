@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-using System.Text;
 
 // Failure-only Windows App Smoke forensics. This is NOT a runtime dependency.
 // Restart Manager enumerates applications/services associated with a file,
@@ -9,6 +8,7 @@ using System.Text;
 internal static class WindowsFileLockOwnerProbe
 {
     private const int ErrorMoreData = 234;
+    private const int SessionKeyChars = 33; // CCH_RM_SESSION_KEY + terminator
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RmUniqueProcess
@@ -43,7 +43,7 @@ internal static class WindowsFileLockOwnerProbe
     private static extern int RmStartSession(
         out uint handle,
         int flags,
-        StringBuilder key);
+        [Out, MarshalAs(UnmanagedType.LPArray, SizeConst = SessionKeyChars, ArraySubType = UnmanagedType.U2)] char[] key);
 
     [DllImport("rstrtmgr.dll")]
     private static extern int RmEndSession(uint handle);
@@ -74,7 +74,7 @@ internal static class WindowsFileLockOwnerProbe
                 "Restart Manager file diagnostics are Windows-only.");
         }
 
-        var key = new StringBuilder(capacity: 33);
+        var key = new char[SessionKeyChars];
         var status = RmStartSession(out var session, 0, key);
         Check(status, "RmStartSession");
         try

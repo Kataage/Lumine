@@ -12,7 +12,7 @@ namespace Lumine.App;
 // Explicit modal search, no work at construction/open. This initial mounted
 // UI exposes evidence, pair previews and explicit non-destructive relations.
 // Operations are joined on close/runtime retirement.
-internal sealed class SimilaritySearchDialog
+internal sealed class SimilaritySearchDialog : IAsyncDisposable
 {
     private sealed record Candidate(SimilarityReviewTarget Target,string Name,string Evidence)
     {
@@ -65,7 +65,9 @@ internal sealed class SimilaritySearchDialog
     };
     private Button _batchStop=null!,_batchContinue=null!,_continuousResume=null!;
     private bool _batchHasMore;
-    private bool _closed,_running,_binding,_disposed;
+    private bool _closed,_running,_binding;
+    private Task? _showOperation;
+    private TaskCompletionSource? _disposeCompletion;
 
     internal SimilaritySearchDialog(Window owner,LibraryRepository repository,SimilarityReviewSource source,string displayName,
         WindowsLibrarySyncSession sync,long catalogVersion)
@@ -187,10 +189,13 @@ internal sealed class SimilaritySearchDialog
     }
     internal Window WindowForSmoke => _window;
 
-    internal async Task ShowAsync(Window owner)
+    internal Task ShowAsync(Window owner)
     {
+        ObjectDisposedException.ThrowIf(_disposeCompletion is not null,this);
+        if(_showOperation is not null)throw new InvalidOperationException("Dialog already shown.");
         _catalogObserver=ObserveCatalogAsync();
-        await _window.ShowDialog(owner);
+        _showOperation=_window.ShowDialog(owner);
+        return _showOperation;
     }
     private async Task ObserveCatalogAsync()
     {
@@ -229,11 +234,40 @@ internal sealed class SimilaritySearchDialog
         if(_writingRelation){_closeRequested=true;return;}
         MarkClosed();_window.Close();
     }
-    internal async Task CloseAndDrainAsync()
+    // UI-thread owner: all callers await the same close and cancellation barrier.
+    public ValueTask DisposeAsync()
     {
-        MarkClosed();
-        try{await Task.WhenAll(_operation,_catalogObserver);await _preview.DrainAsync();}
-        finally{if(!_disposed){_disposed=true;_lifetime.Dispose();}}
+        if(_disposeCompletion is not null)return new(_disposeCompletion.Task);
+        var completion=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _disposeCompletion=completion;
+        _=DisposeCoreAsync(completion);
+        return new(completion.Task);
+    }
+    private async Task DisposeCoreAsync(TaskCompletionSource completion)
+    {
+        try
+        {
+            try
+            {
+                if(_showOperation is not null)
+                {
+                    if(!_showOperation.IsCompleted)RequestClose();
+                    await _showOperation;
+                }
+            }
+            finally
+            {
+                MarkClosed();
+                try{await Task.WhenAll(_operation,_catalogObserver);}
+                finally
+                {
+                    try{await _preview.DrainAsync();}
+                    finally{_lifetime.Dispose();}
+                }
+            }
+            completion.TrySetResult();
+        }
+        catch(Exception ex){completion.TrySetException(ex);}
     }
     private async Task ExecuteAsync(Func<Task> work)
     {
@@ -296,7 +330,7 @@ internal sealed class SimilaritySearchDialog
     {
         ObserveCatalogVersion();long startedAt=_seenCatalogVersion;
         _session.Invalidate();ClearRows();
-        var result=await _coordinator.AnalyzeAsync(_source.LibraryId,_source.AssetId,_lifetime.Token,
+        var result=await _coordinator.AnalyzeAsync(_source.LibraryId,_source.AssetId,token: _lifetime.Token,
             expectedCatalog:_source.CatalogIdentity,expectedRevision:_source.Revision,includeBackgroundFingerprint:_analysisMode.SelectedIndex==1);
         if(!AcceptCatalogRead(startedAt))return;
         _status.Text=result.Status switch
@@ -372,7 +406,7 @@ internal sealed class SimilaritySearchDialog
             try
             {
                 int? d=(mode is 0 or 4)?ReadRadius(_d,64):null,p=ReadRadius(_p,63),q=ReadRadius(_q,255);
-                if(d is null&&p is null&&q is null)throw new ArgumentException();
+                if(d is null&&p is null&&q is null)throw new ArgumentException("At least one distance limit is required.");
                 near=new(d,p,q,64);geometry=new(p,q,64){PreferTransformedHypotheses=mode==5};
             }
             catch(ArgumentException){_status.Text="距離上限を範囲内の整数で1つ以上指定してください。";return;}
@@ -484,7 +518,7 @@ internal sealed class SimilaritySearchDialog
         ObserveCatalogVersion();long startedAt=_seenCatalogVersion;
         ClearRelationReview();_preview.Clear();_details.Text="";
         var completion=mode==0?await _session.VerifyExactAsync(_lifetime.Token):
-            await _session.CompareVisualAsync(mode==2,_lifetime.Token,includePreview:true,includeRegistration:mode==3);
+            await _session.CompareVisualAsync(mode==2,token: _lifetime.Token,includePreview:true,includeRegistration:mode==3);
         if(!AcceptCatalogRead(startedAt))return;
         if(completion!=SimilarityRequestCompletion.Applied){_status.Text="比較できませんでした。";return;}
         var s=_session.State;

@@ -399,7 +399,7 @@ try
         await repository.ListPublicationDestinationsAsync(
             library.Id);
     Require(
-        new[] { "Pixiv", "X", "Misskey", "Bluesky", "その他" }
+        LibrarySmokeExpected.DefaultPublicationDestinations
             .All(
                 name =>
                     defaultPublicationDestinations.Any(
@@ -413,9 +413,7 @@ try
         new LibraryFileTypePolicy(
             [".JPG", "webp"]);
     Require(
-        scanFileTypes.Extensions.SequenceEqual(
-            new[] { ".jpg", ".webp" },
-            StringComparer.Ordinal),
+        scanFileTypes.Extensions is [".jpg", ".webp"],
         "Scan extension policy did not normalize case/leading dots deterministically.");
     var scanner =
         new LibraryScanner(
@@ -3082,4 +3080,10 @@ finally
     {
         Directory.Delete(tempRoot, recursive: true);
     }
+}
+
+internal static class LibrarySmokeExpected
+{
+    internal static readonly string[] DefaultPublicationDestinations =
+        ["Pixiv", "X", "Misskey", "Bluesky", "その他"];
 }

@@ -365,18 +365,6 @@ public static class ImageExifMetadataProbe
         return $"{reference} {value}";
     }
 
-    internal static string? PrimaryForSmoke(
-        string? raw) =>
-        Primary(raw);
-
-    internal static string? ExifDisplayForSmoke(
-        string? raw) =>
-        ExifDisplay(raw);
-
-    internal static int? ParseIsoForSmoke(
-        string? raw) =>
-        ParseIso(raw);
-
     internal static int MaxConcurrentProbesForSmoke =>
         MaxConcurrentProbes;
 }

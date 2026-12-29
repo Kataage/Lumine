@@ -885,20 +885,6 @@ public sealed class ThumbnailViewerControl : UserControl
         return tile.GetActionGeometryForSmoke();
     }
 
-    internal bool IsRealizedTileActionOverlayVisibleForSmoke(
-        long index)
-    {
-        var tile =
-            this.GetVisualDescendants()
-                .OfType<ViewerTileControl>()
-                .FirstOrDefault(
-                    item => item.Index == index)
-            ?? throw new InvalidOperationException(
-                $"Asset {index} is not realized.");
-
-        return tile.IsActionOverlayVisibleForSmoke();
-    }
-
     internal bool IsRealizedTileFailedForSmoke(
         long index) =>
         FindRealizedTileForSmoke(index)?.IsFailed
@@ -3744,13 +3730,6 @@ public sealed class ThumbnailViewerControl : UserControl
             }
         }
 
-        public bool IsActionOverlayVisibleForSmoke()
-        {
-            EnsureActionOverlay();
-            UpdateVisualState();
-            return _actionOverlay!.IsVisible;
-        }
-
         public List<ViewerTileActionGeometry>
             GetActionGeometryForSmoke()
         {
@@ -4283,19 +4262,6 @@ public sealed class ThumbnailViewerControl : UserControl
             }
         }
     }
-    internal static bool ShouldStartBackgroundPrefetchForSmoke(
-        int attachedTiles,
-        int readyTiles) =>
-        ShouldStartBackgroundPrefetch(
-            attachedTiles,
-            readyTiles);
-
-    private static bool ShouldStartBackgroundPrefetch(
-        int attachedTiles,
-        int readyTiles) =>
-        attachedTiles > 0
-        && readyTiles >= attachedTiles;
-
     internal static bool ResolveTileActionVisibilityForSmoke(
         ViewerLayoutMode layoutMode,
         bool selected,

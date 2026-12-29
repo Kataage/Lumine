@@ -304,11 +304,11 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
         AppDataPaths dataPaths,
         CoreResourcePolicy resourcePolicy,
         IProgress<CoreViewerOpenProgress>? progress = null,
-        CancellationToken cancellationToken = default,
         ThumbnailStorageMode thumbnailStorageMode =
             ThumbnailStorageMode.MemoryOnly,
         AssetQuery? initialQuery = null,
-        LibraryFileTypePolicy? fileTypePolicy = null)
+        LibraryFileTypePolicy? fileTypePolicy = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(libraryRoot);
         ArgumentNullException.ThrowIfNull(dataPaths);
@@ -384,6 +384,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
         WindowsLibrarySyncSession? syncSession = null;
         ThumbnailPipeline? pipeline = null;
         CursorPagedViewerAssetProvider? assetProvider = null;
+        IViewerPageSource? candidateSource = null;
         ViewerSession? viewerSession = null;
         ViewerDetailSession? detailSession = null;
 
@@ -402,9 +403,9 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
             syncSession =
                 await libraryService.StartWindowsSyncAsync(
                     library.Id,
-                    cancellationToken,
-                    fullScanProgress,
-                    reportSyncStage).ConfigureAwait(false);
+                    cancellationToken: cancellationToken,
+                    progress: fullScanProgress,
+                    reportBootstrapStage: reportSyncStage).ConfigureAwait(false);
 
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -452,7 +453,7 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
             var viewerOptions =
                 ViewerOptions.FromResourcePolicy(
                     resourcePolicy);
-            IViewerPageSource pageSource =
+            candidateSource =
                 initialQuery is null
                     ? new LibraryViewerPageSource(
                         libraryService,
@@ -465,8 +466,9 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
                         assetCount);
             assetProvider =
                 new CursorPagedViewerAssetProvider(
-                    pageSource,
-                    viewerOptions);
+                    candidateSource,
+                    viewerOptions,
+                    ownsSource: true);
 
             var thumbnailProvider =
                 new ImageViewerThumbnailProvider(
@@ -526,7 +528,8 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
                     .ConfigureAwait(false);
             }
 
-            assetProvider?.Dispose();
+            if (assetProvider is not null) assetProvider.Dispose();
+            else if (candidateSource is IDisposable unownedSource) unownedSource.Dispose();
 
             if (pipeline is not null)
             {
@@ -762,7 +765,8 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
             var nextProvider =
                 new CursorPagedViewerAssetProvider(
                     pageSource,
-                    viewerOptions);
+                    viewerOptions,
+                    ownsSource: true);
             var thumbnailProvider =
                 new ImageViewerThumbnailProvider(
                     _thumbnailPipeline,
@@ -796,17 +800,31 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
             AssetCount = nextCount;
             CurrentQuery = query;
 
-            await previousDetail.DisposeAsync()
+            await RetirePagingStateAsync(previousDetail, previousViewer, previousProvider)
                 .ConfigureAwait(false);
-            await previousViewer.DisposeAsync()
-                .ConfigureAwait(false);
-            previousProvider.Dispose();
             return indices;
         }
         finally
         {
             _queryGate.Release();
         }
+    }
+
+    private static async Task RetirePagingStateAsync(
+        ViewerDetailSession detail, ViewerSession viewer, CursorPagedViewerAssetProvider provider)
+    {
+        Exception? failure = null;
+        try { await detail.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception exception) { failure = exception; }
+        try { await viewer.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception exception)
+        {
+            failure = failure is null ? exception : new AggregateException(failure, exception);
+        }
+        if (failure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        // Release the shared provider only after both session drains succeeded.
+        provider.Dispose();
     }
 
     public async ValueTask DisposeAsync()
@@ -871,27 +889,8 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
 
             try
             {
-                await DetailSession.DisposeAsync()
+                await RetirePagingStateAsync(DetailSession, ViewerSession, _assetProvider)
                     .ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                failure ??= exception;
-            }
-
-            try
-            {
-                await ViewerSession.DisposeAsync()
-                    .ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                failure ??= exception;
-            }
-
-            try
-            {
-                _assetProvider.Dispose();
             }
             catch (Exception exception)
             {

@@ -41,7 +41,7 @@ internal sealed class SimilarityReviewSession(SimilarityAnalysisCoordinator coor
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(source.Revision);
         lock(_gate)
         {
-            if(_closed)throw new ObjectDisposedException(nameof(SimilarityReviewSession));
+            ObjectDisposedException.ThrowIf(_closed, this);
             InvalidateLocked(new(Source:source));
         }
     }
@@ -116,9 +116,9 @@ internal sealed class SimilarityReviewSession(SimilarityAnalysisCoordinator coor
             s.Source.AssetId,s.Source.Revision,s.Target!.AssetId,s.Target.Revision,ct),
             (s,r)=>s with{ExactPair=r,Visual=null},true,false,token);
 
-    internal Task<SimilarityRequestCompletion> CompareVisualAsync(bool geometry=false,CancellationToken token=default,bool includePreview=false,bool includeRegistration=false)
+    internal Task<SimilarityRequestCompletion> CompareVisualAsync(bool geometry=false,bool includePreview=false,bool includeRegistration=false,CancellationToken token=default)
         =>RunAsync((s,ct)=>coordinator.CompareVisualPairAsync(s.Source!.CatalogIdentity,s.Source.LibraryId,
-            s.Source.AssetId,s.Source.Revision,s.Target!.AssetId,s.Target.Revision,ct,includeGeometry:geometry,includePreview:includePreview,includeRegistration:includeRegistration),
+            s.Source.AssetId,s.Source.Revision,s.Target!.AssetId,s.Target.Revision,token: ct,includeGeometry:geometry,includePreview:includePreview,includeRegistration:includeRegistration),
             (s,r)=>s with{Visual=r,ExactPair=null},true,false,token);
 
     internal SimilarityPreviewPair? TakePreviews()
@@ -143,15 +143,15 @@ internal sealed class SimilarityReviewSession(SimilarityAnalysisCoordinator coor
     private Task<SimilarityRequestCompletion> RunAsync<T>(Func<SimilarityReviewState,CancellationToken,Task<T>> work,
         Func<SimilarityReviewState,T,SimilarityReviewState> apply,bool needsTarget,bool clearSearch,CancellationToken token,
         Func<SimilarityReviewState,bool>? canStart=null)
-        =>RunCoreAsync(work,apply,needsTarget,clearSearch,token,canStart);
+        =>RunCoreAsync(work,apply,needsTarget,clearSearch,token: token,canStart: canStart);
 
     // Also exercised directly by deterministic request-lifecycle smoke.
     // Work and state reducer are internal only; never use for writes.
     internal async Task<SimilarityRequestCompletion> RunCoreAsync<T>(
         Func<SimilarityReviewState,CancellationToken,Task<T>> work,
         Func<SimilarityReviewState,T,SimilarityReviewState> apply,
-        bool needsTarget,bool clearSearch,CancellationToken token=default,
-        Func<SimilarityReviewState,bool>? canStart=null)
+        bool needsTarget,bool clearSearch,Func<SimilarityReviewState,bool>? canStart=null,
+        CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();
         CancellationTokenSource request;

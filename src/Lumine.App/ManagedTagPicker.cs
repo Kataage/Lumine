@@ -348,11 +348,6 @@ internal sealed class ManagedTagPicker : UserControl
         string value) =>
         _search.Text = value;
 
-    internal void SetCustomColorForSmoke(
-        string value) =>
-        _colorEditor.SetCustomTextForSmoke(
-            value);
-
     internal void SetSelectedTags(
         IReadOnlyList<string> tags)
     {
@@ -414,21 +409,6 @@ internal sealed class ManagedTagPicker : UserControl
         _colorEditor.IsEnabled =
             enabled && !_busy;
         UpdateCreateButtonState();
-    }
-
-    internal async Task ToggleForSmokeAsync(
-        string tag)
-    {
-        var info =
-            _allTags.FirstOrDefault(
-                item =>
-                    string.Equals(
-                        item.Name,
-                        tag,
-                        StringComparison.OrdinalIgnoreCase))
-            ?? throw new InvalidOperationException(
-                $"Unknown tag '{tag}'.");
-        await ToggleAsync(info);
     }
 
     private void RenderAssigned()

@@ -14,8 +14,8 @@ public sealed partial class LibraryRepository
     // Unknown, stale and previous-version rows are candidates. No decode,
     // implicit scan at startup, or unbounded in-memory queue.
     public async Task<SimilarityPendingPage?> GetSimilarityPendingPageAsync(string catalogIdentity,long libraryId,
-        string expectedRoot,long afterAssetId=0,int limit=MaxSimilarityAnalysisBatch,CancellationToken token=default,
-        bool includeBackgroundFingerprint=false)
+        string expectedRoot,long afterAssetId=0,int limit=MaxSimilarityAnalysisBatch,bool includeBackgroundFingerprint=false,
+        CancellationToken token=default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(catalogIdentity);
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedRoot);

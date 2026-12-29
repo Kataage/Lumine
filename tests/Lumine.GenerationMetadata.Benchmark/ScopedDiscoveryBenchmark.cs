@@ -368,13 +368,13 @@ internal static class ScopedDiscoveryBenchmark
         var actual=await ReadAsync(BuildWindowSql(),true);
         Require(actual.Count>0,"exact projection sentinel present");
         var sentinel=actual[^1];
-        long last=baseline.Count==0?after:Convert.ToInt64(baseline[^1][0]);
-        Require(Convert.ToInt64(sentinel[10])==1&&Convert.ToInt64(sentinel[0])==last&&
-            Convert.ToInt64(sentinel[9])==baseline.Count,"exact projection sentinel matches global page");
-        var expected=baseline.Where(row=>Convert.ToInt64(row[1])==scope).ToArray();
+        long last=baseline.Count==0?after:Convert.ToInt64(baseline[^1][0], System.Globalization.CultureInfo.InvariantCulture);
+        Require(Convert.ToInt64(sentinel[10], System.Globalization.CultureInfo.InvariantCulture)==1&&Convert.ToInt64(sentinel[0], System.Globalization.CultureInfo.InvariantCulture)==last&&
+            Convert.ToInt64(sentinel[9], System.Globalization.CultureInfo.InvariantCulture)==baseline.Count,"exact projection sentinel matches global page");
+        var expected=baseline.Where(row=>Convert.ToInt64(row[1], System.Globalization.CultureInfo.InvariantCulture)==scope).ToArray();
         Require(actual.Count-1==expected.Length,"exact projection active count");
         for(int i=0;i<expected.Length;i++)
-            Require(Convert.ToInt64(actual[i][10])==0&&actual[i].Take(10).SequenceEqual(expected[i]),
+            Require(Convert.ToInt64(actual[i][10], System.Globalization.CultureInfo.InvariantCulture)==0&&actual[i].Take(10).SequenceEqual(expected[i]),
                 "exact projection cell equality");
         return(last,baseline.Count<limit||last==horizon);
     }

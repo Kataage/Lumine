@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 using Lumine.Core;
 using Lumine.Library;
 
-static void Require(bool condition, string message)
+static void Require([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool condition, string message)
 {
     if (!condition)
     {
@@ -211,6 +211,7 @@ try
         Require(
             manualReconcile.Completed
             && manualProgress.Count > 0
+            && finalManualProgress is not null
             && finalManualProgress.Discovered
                 == manualReconcile.Discovered
             && finalManualProgress.Persisted
@@ -260,9 +261,7 @@ try
             "Incremental change processing did not index a re-enabled extension.");
 
         fileTypes.Update(
-            LibraryFileTypes.DefaultExtensions
-                .Concat(
-                    new[] { ".jfif" }));
+            LibraryFileTypes.DefaultExtensions.Append(".jfif"));
         var customPath =
             Path.Combine(
                 libraryRoot,
@@ -461,7 +460,7 @@ try
     var concurrentShutdown =
         await syncService.StartAsync(
             library.Id,
-            startupCancellation.Token);
+            cancellationToken: startupCancellation.Token);
 
     // StartAsync cancellation owns startup only. Cancelling the caller token
     // after readiness must not terminate the returned sync session.

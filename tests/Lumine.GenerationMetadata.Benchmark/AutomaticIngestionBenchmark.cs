@@ -280,8 +280,8 @@ internal static class AutomaticIngestionBenchmark
                     var item=page.Items.Single();
                     bool allow=true;
                     long began=Stopwatch.GetTimestamp();
-                    var result=await armService.LoadDiscoveredAsync(item,token,
-                        candidate?()=>allow:null,(phase,ms)=>{
+                    var result=await armService.LoadDiscoveredAsync(item,token: token,
+                        canContinue: candidate?()=>allow:null,observePhase: (phase,ms)=>{
                             if(phase==GenerationIngestionPhase.Parse){parses++;allow=false;}
                             if(phase==GenerationIngestionPhase.Persist&&!allow)committedAfterPressure++;
                         });
@@ -296,7 +296,7 @@ internal static class AutomaticIngestionBenchmark
                         Require((await armRepo.DiscoverGenerationMetadataAsync(asset.Id-1,asset.Id,1,token)).Items.Single()==item,
                             "candidate remains eligible");
                         allow=true;
-                        result=await armService.LoadDiscoveredAsync(item,token,()=>allow,(phase,ms)=>{
+                        result=await armService.LoadDiscoveredAsync(item,token: token,canContinue: ()=>allow,observePhase: (phase,ms)=>{
                             if(phase==GenerationIngestionPhase.Parse)parses++;
                         });
                     }

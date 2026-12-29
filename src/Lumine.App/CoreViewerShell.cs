@@ -582,10 +582,9 @@ internal sealed class CoreViewerShell : UserControl
                     .OfType<DropDownButton>()
                     .ToArray();
             return commands.Length == 3
-                && commands.Select(
-                        static button => button.Content as string)
-                    .SequenceEqual(
-                        new[] { "タグ", "整理", "その他" })
+                && commands[0].Content as string == "タグ"
+                && commands[1].Content as string == "整理"
+                && commands[2].Content as string == "その他"
                 && commands.All(
                     static button =>
                         button.Flyout is Flyout { Content: not null })
@@ -866,7 +865,7 @@ internal sealed class CoreViewerShell : UserControl
 
         var selectedIndices =
             _grid.SelectedAssetIndices;
-        IReadOnlyList<long> trackedIndices;
+        long[] trackedIndices;
         if (selectedIndices.Count <= preservedSelectionLimit)
         {
             trackedIndices =
@@ -884,7 +883,7 @@ internal sealed class CoreViewerShell : UserControl
         }
 
         IReadOnlyList<long> selectedAssetIds =
-            trackedIndices.Count == 0
+            trackedIndices.Length == 0
                 ? Array.Empty<long>()
                 : await _runtime.ViewerSession
                     .GetAssetIdsAsync(
@@ -894,7 +893,7 @@ internal sealed class CoreViewerShell : UserControl
         if (_grid.SelectedAssetIndex >= 0)
         {
             for (var index = 0;
-                 index < trackedIndices.Count;
+                 index < trackedIndices.Length;
                  index++)
             {
                 if (trackedIndices[index]
@@ -1597,8 +1596,8 @@ internal sealed class CoreViewerShell : UserControl
         try{await dialog.ShowAsync(owner);}
         finally
         {
-            await dialog.CloseAndDrainAsync();
-            _similarityDialog=null;
+            try{await dialog.DisposeAsync();}
+            finally{_similarityDialog=null;}
         }
     }
 
@@ -2007,8 +2006,8 @@ internal sealed class CoreViewerShell : UserControl
                     Foreground = LumineDesign.MutedForeground
                 });
             var colorChoices =
-                new[] { "カラーを選択…" }
-                    .Concat(colors.Select(static item => item.Label))
+                colors.Select(static item => item.Label)
+                    .Prepend("カラーを選択…")
                     .ToArray();
             var colorPicker =
                 LumineDesign.ConfigureComboBox(
@@ -3090,7 +3089,7 @@ internal sealed class CoreViewerShell : UserControl
         return result;
     }
 
-    private Task ApplyPatchAsync(
+    private Task<int> ApplyPatchAsync(
         AssetUserMetadataPatch patch) =>
         RunBulkOperationAsync(
             "更新しています…",

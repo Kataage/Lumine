@@ -158,7 +158,7 @@ internal sealed class TagDictionaryManagementPanel : StackPanel
         UpdateButtons();
     }
 
-    private async Task ReadStateAsync(CancellationToken token, string message)
+    private async Task ReadStateAsync(string message, CancellationToken token)
     {
         var state = await _store.GetStateAsync(token);
         if (_stopped) return;
@@ -166,7 +166,7 @@ internal sealed class TagDictionaryManagementPanel : StackPanel
         _status.Text = message;
     }
 
-    private Task RefreshAsync(CancellationToken token) => ReadStateAsync(token, "辞書状態を確認しました。出典情報は申告値です。");
+    private Task RefreshAsync(CancellationToken token) => ReadStateAsync(token: token, message: "辞書状態を確認しました。出典情報は申告値です。");
 
     private async Task PickAsync(CancellationToken token)
     {
@@ -204,7 +204,7 @@ internal sealed class TagDictionaryManagementPanel : StackPanel
     private async Task RefreshAfterCommitAsync(string message)
     {
         if (_stopped) return;
-        try { await ReadStateAsync(CancellationToken.None, message); }
+        try { await ReadStateAsync(token: CancellationToken.None, message: message); }
         catch (Exception)
         {
             if (!_stopped) { ShowState(null); _status.Text = message + " 現在の状態は再確認してください。"; }

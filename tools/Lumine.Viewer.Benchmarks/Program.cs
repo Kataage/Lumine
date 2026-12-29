@@ -365,7 +365,7 @@ internal static class Program
                                     window.CaptureRenderedFrame()
                                     ?? throw new InvalidOperationException(
                                         "Skia headless renderer returned no frame.");
-                                frame.Save(png);
+                                frame.Save(png, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
                                 if (new FileInfo(png).Length <= 64)
                                 {
                                     throw new InvalidOperationException(
@@ -797,7 +797,7 @@ internal static class Program
         using var frame = window.CaptureRenderedFrame()
             ?? throw new InvalidOperationException(
                 "Actual wheel input left no captured Skia frame.");
-        frame.Save(pngPath);
+        frame.Save(pngPath, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
         if (new FileInfo(pngPath).Length <= 64)
         {
             throw new InvalidOperationException(

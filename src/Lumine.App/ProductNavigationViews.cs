@@ -16,6 +16,9 @@ namespace Lumine.App;
 
 internal static class ProductNavigationViews
 {
+    private static readonly IReadOnlyList<string> PublicationDestinationLabels =
+        Array.AsReadOnly(new[] { "Pixiv", "X", "Misskey", "Bluesky", "その他" });
+
     // Match the persisted diagnostic exactly. Other synchronization
     // failures still need to be shown as warnings.
     private const string NtfsJournalVolumeAccessDenied =
@@ -909,7 +912,7 @@ internal static class ProductNavigationViews
                             {
                                 Text =
                                     folder.DirectAssetCount
-                                        .ToString("N0"),
+                                        .ToString("N0", System.Globalization.CultureInfo.CurrentCulture),
                                 VerticalAlignment =
                                     VerticalAlignment.Center
                             };
@@ -1357,7 +1360,7 @@ internal static class ProductNavigationViews
                             {
                                 Text =
                                     tag.AssetCount
-                                        .ToString("N0"),
+                                        .ToString("N0", System.Globalization.CultureInfo.CurrentCulture),
                                 Foreground =
                                     LumineDesign.MutedForeground,
                                 FontSize =
@@ -1986,14 +1989,7 @@ internal static class ProductNavigationViews
                     new ComboBox
                     {
                         ItemsSource =
-                            new[]
-                            {
-                                "Pixiv",
-                                "X",
-                                "Misskey",
-                                "Bluesky",
-                                "その他"
-                            },
+                            PublicationDestinationLabels,
                         SelectedIndex = 4
                     });
             var destinationList =
@@ -2747,7 +2743,7 @@ internal static class ProductNavigationViews
                         CreatePublicationText(
                             publication.PublishedAtUtc
                                 .ToLocalTime()
-                                .ToString("yyyy-MM-dd HH:mm")
+                                .ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.CurrentCulture)
                             + $" · {publication.Destination}"
                             + (string.IsNullOrWhiteSpace(
                                     publication.Account)
@@ -3177,7 +3173,7 @@ internal static class ProductNavigationViews
         return root;
     }
 
-    private static Control CreateExpandedPublicationDetail(
+    private static Border CreateExpandedPublicationDetail(
         PublicationInfo publication)
     {
         var detail =
@@ -3497,7 +3493,7 @@ internal static class ProductNavigationViews
             Spacing = 7
         };
 
-    private static Control CreateScroll(
+    private static ScrollViewer CreateScroll(
         Control child) =>
         new ScrollViewer
         {
@@ -3535,7 +3531,7 @@ internal static class ProductNavigationViews
         return hint;
     }
 
-    private static Control CreatePlaceholder(
+    private static StackPanel CreatePlaceholder(
         string title,
         string description)
     {

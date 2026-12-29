@@ -776,7 +776,7 @@ internal static class MountedBoundaryGuardProbe
                 return result;
             }
         }
-        private static Exception MissingLayout() => new InvalidOperationException(
+        private static InvalidOperationException MissingLayout() => new InvalidOperationException(
             "Frozen exact descriptor/cache layout changed.");
     }
 

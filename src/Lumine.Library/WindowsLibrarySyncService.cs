@@ -58,11 +58,11 @@ public sealed class WindowsLibrarySyncSession : IAsyncDisposable
     public Action<string>? ShutdownProgress { get; set; }
 
     public Task<LibraryReconcileResult> ReconcileNowAsync(
-        CancellationToken cancellationToken = default,
-        IProgress<LibraryScanProgress>? progress = null) =>
+        IProgress<LibraryScanProgress>? progress = null,
+        CancellationToken cancellationToken = default) =>
         _processor.ReconcileNowAsync(
-            cancellationToken,
-            progress);
+            cancellationToken: cancellationToken,
+            progress: progress);
 
     public async ValueTask DisposeAsync()
     {
@@ -202,9 +202,9 @@ public sealed class WindowsLibrarySyncService
 
     public async Task<WindowsLibrarySyncSession> StartAsync(
         long libraryId,
-        CancellationToken cancellationToken = default,
         IProgress<LibraryScanProgress>? progress = null,
-        Action<string>? reportBootstrapStage = null)
+        Action<string>? reportBootstrapStage = null,
+        CancellationToken cancellationToken = default)
     {
         reportBootstrapStage?.Invoke("Checking Windows platform");
         if (!OperatingSystem.IsWindows())

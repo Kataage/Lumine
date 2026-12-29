@@ -120,8 +120,8 @@ internal sealed class GenerationMetadataIngestionPump(
             GenerationMetadataLoadResult outcome;
             try
             {
-                outcome = await coordinator.LoadDiscoveredAsync(item, token,
-                    cooperativeCandidate ? canRun : null, observePhase).ConfigureAwait(false);
+                outcome = await coordinator.LoadDiscoveredAsync(item, token: token,
+                    canContinue: cooperativeCandidate ? canRun : null, observePhase: observePhase).ConfigureAwait(false);
             }
             catch (InvalidDataException)
             {

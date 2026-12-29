@@ -38,7 +38,7 @@ internal static class GenerationMetadataRuntimeSmoke
                 Require(identity.IsFastIdentity && identity.BytesHashed == 0, "fast-only identity");
             }
             Require(await repository.UpdateTechnicalMetadataAsync(library.Id, asset.Id, asset.SourceRevision, asset.FileSize,
-                asset.ModifiedAtUtc.UtcDateTime.Ticks, new AssetTechnicalMetadata(8, 8, 8, 8, false, "png", identity.Value), token)
+                asset.ModifiedAtUtc.UtcDateTime.Ticks, new AssetTechnicalMetadata(8, 8, 8, 8, false, "png", identity.Value), cancellationToken: token)
                 .ConfigureAwait(false), "technical stamp");
             var stamp = new SourceStamp(library.Id, asset.Id, asset.SourceRevision, asset.FileSize,
                 asset.ModifiedAtUtc.UtcDateTime.Ticks, identity.Value);

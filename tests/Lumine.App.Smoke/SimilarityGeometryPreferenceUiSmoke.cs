@@ -80,7 +80,7 @@ internal static class SimilarityGeometryPreferenceUiSmoke
         }
         finally
         {
-            review.RequestClose();await shown;await review.CloseAndDrainAsync();owner.Close();
+            review.RequestClose();await shown;await review.DisposeAsync();owner.Close();
         }
     }
 }

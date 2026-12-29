@@ -6,6 +6,8 @@ public sealed class CursorPagedViewerAssetProvider :
     IDisposable
 {
     private readonly IViewerPageSource _source;
+    private readonly bool _ownsSource;
+    private int _disposed;
     private readonly int _pageSize;
     private readonly int _pageCacheLimit;
     private readonly int _checkpointStride;
@@ -21,8 +23,19 @@ public sealed class CursorPagedViewerAssetProvider :
     public CursorPagedViewerAssetProvider(
         IViewerPageSource source,
         ViewerOptions? options = null)
+        : this(source, options, ownsSource: false)
+    {
+    }
+
+    // Existing callers borrow their source unless ownership is explicit.
+    // The owning runtime joins all page requests before disposal.
+    public CursorPagedViewerAssetProvider(
+        IViewerPageSource source,
+        ViewerOptions? options,
+        bool ownsSource)
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
+        _ownsSource = ownsSource;
         options ??= new ViewerOptions();
 
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MetadataPageSize);
@@ -40,7 +53,16 @@ public sealed class CursorPagedViewerAssetProvider :
 
     public long Count => _source.Count;
 
-    public void Dispose() => _gate.Dispose();
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try { _gate.Dispose(); }
+        finally
+        {
+            if (_ownsSource && _source is IDisposable disposable)
+                disposable.Dispose();
+        }
+    }
 
     public ViewerPagingDiagnostics Diagnostics =>
         new(

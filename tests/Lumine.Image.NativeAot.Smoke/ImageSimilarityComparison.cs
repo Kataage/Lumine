@@ -118,7 +118,7 @@ internal static class ImageSimilarityComparison
     // Decode using the actual shipped source guard and normalized RGBA stripe
     // path. Accumulate small grids, never retain a full decoded source.
     // Nearest bin assignment is an experimental baseline, not final resize policy.
-    private static async Task<Features> Extract(string path,CancellationToken token=default, Action<int>? onStripe=null)
+    private static async Task<Features> Extract(string path,Action<int>? onStripe=null, CancellationToken token=default)
     {
         var info=new FileInfo(path);
         using var prepared=await FullResolutionDecoder.PrepareAsync(
@@ -283,7 +283,7 @@ internal static class ImageSimilarityComparison
         using(var cancel=new CancellationTokenSource())
         {
             cancel.Cancel();
-            try{_ = await Extract(Path.Combine(dir,"0-base.png"),cancel.Token);throw new InvalidOperationException("pre-cancel ignored");}
+            try{_ = await Extract(Path.Combine(dir,"0-base.png"),token: cancel.Token);throw new InvalidOperationException("pre-cancel ignored");}
             catch(OperationCanceledException) when(cancel.IsCancellationRequested){}
         }
         await CompareSourceContracts(dir);
@@ -403,7 +403,7 @@ internal static class ImageSimilarityComparison
             int rows=0;
             try
             {
-                _=await Extract(raw.Path,stop.Token,n=>{rows=n;stop.Cancel();});
+                _=await Extract(raw.Path,token: stop.Token,onStripe: n=>{rows=n;stop.Cancel();});
                 throw new InvalidOperationException("mid-decode cancellation ignored");
             }
             catch(OperationCanceledException) when(stop.IsCancellationRequested)
@@ -694,7 +694,7 @@ internal static class ImageSimilarityComparison
             try
             {
                 _=await Lumine.Image.Similarity.SimilarityImageExtractor.ExtractAndPublishAsync(stale,
-                    (x,_)=>{called=true;return Task.FromResult(x);},stop.Token);
+                    (x,_)=>{called=true;return Task.FromResult(x);},token: stop.Token);
                 throw new InvalidOperationException("pre-cancel published");
             }
             catch(OperationCanceledException) when(stop.IsCancellationRequested){Require(!called,"no cancelled publication");}

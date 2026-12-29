@@ -40,7 +40,7 @@ internal static class SimilarityReviewSessionSmoke
         var slow=session.RunCoreAsync(async (state,ct)=>
         {
             seen=ct;entered.TrySetResult();await release.Task.ConfigureAwait(false);return 1;
-        },(state,value)=>throw new InvalidOperationException("superseded reducer ran"),false,true,token);
+        },(state,value)=>throw new InvalidOperationException("superseded reducer ran"),false,true,token: token);
         await entered.Task.ConfigureAwait(false);
         session.SetSource(source with{Revision=source.Revision+1});
         Require(seen.IsCancellationRequested&&session.State.Source?.Revision==source.Revision+1&&
@@ -62,7 +62,7 @@ internal static class SimilarityReviewSessionSmoke
         var closing=session.RunCoreAsync(async (state,ct)=>
         {
             closingToken=ct;closingEntered.TrySetResult();await closingRelease.Task.ConfigureAwait(false);return 1;
-        },(state,value)=>throw new InvalidOperationException("closed reducer ran"),false,false,token);
+        },(state,value)=>throw new InvalidOperationException("closed reducer ran"),false,false,token: token);
         await closingEntered.Task.ConfigureAwait(false);
         session.Close();
         Require(closingToken.IsCancellationRequested&&session.State.Source is null&&session.State.Geometry is null,

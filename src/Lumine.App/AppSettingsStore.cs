@@ -30,6 +30,46 @@ internal sealed record AppSettingsDocument
     public string[]? ScanExtensions { get; init; }
 }
 
+// One order roster drives both Browse and settings; the two existing UI
+// label sets intentionally retain their original wording.
+internal sealed record BrowseSortChoice(
+    string Label, string SettingsLabel, AssetSortOrder SortOrder)
+{
+    private static readonly BrowseSortChoice[] Choices =
+    [
+        new("更新日 新しい順", "更新日時: 新しい順", AssetSortOrder.ModifiedNewest),
+        new("更新日 古い順", "更新日時: 古い順", AssetSortOrder.ModifiedOldest),
+        new("作成日 新しい順", "作成日時: 新しい順", AssetSortOrder.CreatedNewest),
+        new("作成日 古い順", "作成日時: 古い順", AssetSortOrder.CreatedOldest),
+        new("ファイル名 A→Z", "ファイル名: A → Z", AssetSortOrder.FileNameAscending),
+        new("ファイル名 Z→A", "ファイル名: Z → A", AssetSortOrder.FileNameDescending),
+        new("サイズ 大きい順", "サイズ: 大きい順", AssetSortOrder.FileSizeLargest),
+        new("サイズ 小さい順", "サイズ: 小さい順", AssetSortOrder.FileSizeSmallest),
+        new("評価 高い順", "評価: 高い順", AssetSortOrder.RatingHighest),
+        new("評価 低い順", "評価: 低い順", AssetSortOrder.RatingLowest),
+        new("状態 A→Z", "状態: A → Z", AssetSortOrder.StatusAscending),
+        new("状態 Z→A", "状態: Z → A", AssetSortOrder.StatusDescending),
+    ];
+
+    public static IReadOnlyList<BrowseSortChoice> All { get; } = Array.AsReadOnly(Choices);
+    public static IReadOnlyList<string> SettingsLabels { get; } =
+        Array.AsReadOnly(Choices.Select(static choice => choice.SettingsLabel).ToArray());
+
+    internal static int IndexOf(AssetSortOrder sortOrder)
+    {
+        for (var index = 0; index < Choices.Length; index++)
+            if (Choices[index].SortOrder == sortOrder) return index;
+        return 0;
+    }
+
+    internal static AssetSortOrder FromIndex(int index) =>
+        (uint)index < (uint)Choices.Length
+            ? Choices[index].SortOrder
+            : Choices[0].SortOrder;
+
+    public override string ToString() => Label;
+}
+
 internal enum BrowseViewMode
 {
     Grid = 0,
@@ -194,11 +234,10 @@ internal static class ScanExtensionPreference
             ScanExtensions =
                 OrderForProduct(
                     normalized)
-                    .ToArray()
         };
     }
 
-    private static IReadOnlyList<string> OrderForProduct(
+    private static string[] OrderForProduct(
         IEnumerable<string> extensions)
     {
         var normalized =

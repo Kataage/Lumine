@@ -27,7 +27,7 @@ public sealed partial class LibraryRepository
     // No VACUUM or forced checkpoint; freed pages are reusable by SQLite.
     public async Task<GenerationSearchCollectionPage> CollectGenerationSearchTermsAsync(
         long afterId,long throughId,int limit=MaxGenerationSearchCollectionPageSize,
-        CancellationToken token=default,Func<bool>? canRun=null)
+        Func<bool>? canRun=null,CancellationToken token=default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(afterId);
         ArgumentOutOfRangeException.ThrowIfLessThan(throughId,afterId);

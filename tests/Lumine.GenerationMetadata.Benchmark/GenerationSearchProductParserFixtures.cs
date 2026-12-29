@@ -72,7 +72,7 @@ internal static partial class GenerationSearchContractSmoke
             var result=await coordinator.LoadAsync(library.Id,item.Name,token);
             Require(result.Status==GenerationMetadataLoadStatus.Stored&&result.Document is not null&&result.MetadataBytesRead>0,"stored "+item.Name);
             var d=result.Document!;
-            Require(await repo.PublishGenerationSearchAsync(d.Source,item.Name,token)==GenerationSearchPublishOutcome.Published,"publish "+item.Name);
+            Require(await repo.PublishGenerationSearchAsync(d.Source,item.Name,cancellationToken: token)==GenerationSearchPublishOutcome.Published,"publish "+item.Name);
             var cache=await repo.GetDiscoveredGenerationMetadataEntryAsync(d.Source,item.Name,token);
             Require(cache is not null,"persisted "+item.Name);
             // Small negative documents intentionally remain raw JSON under

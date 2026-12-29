@@ -5,6 +5,14 @@ using Lumine.Library;
 
 internal static class TagDictionaryStoreSmoke
 {
+    private static async Task RequireThrowsAsync<TException>(Func<Task> action, string detail)
+        where TException : Exception
+    {
+        try { await action(); }
+        catch (TException) { return; }
+        throw new InvalidOperationException(detail);
+    }
+
     internal static async Task RunAsync(string parent)
     {
         string root = Path.Combine(parent, "辞書-841");
@@ -12,6 +20,16 @@ internal static class TagDictionaryStoreSmoke
         void Require(bool ok, string detail)
         {
             if (!ok) throw new InvalidOperationException("Dictionary #841: " + detail);
+        }
+        var invalidRoot = Path.Combine(parent, "invalid-pointer-841");
+        Directory.CreateDirectory(invalidRoot);
+        var invalidStore = new TagDictionaryStore(invalidRoot);
+        var invalidPointer = Path.Combine(invalidRoot, "active.txt");
+        foreach (string id in new[] { new string('A', 32), new string('g', 32), new string('a', 31) })
+        {
+            File.WriteAllText(invalidPointer, id, new UTF8Encoding(false));
+            await RequireThrowsAsync<InvalidDataException>(() => invalidStore.GetStateAsync(),
+                "Non-canonical snapshot ID was accepted.");
         }
         var emptyState = await store.GetStateAsync();
         Require(emptyState == new TagDictionaryState(null, null, null) && !Directory.Exists(root), "state remains lazy");
@@ -28,8 +46,7 @@ internal static class TagDictionaryStoreSmoke
         File.WriteAllBytes(input, bytes);
         var source = new TagDictionarySource("test", "v1", "fixture only");
         var pendingFirst = await store.PrepareNewCsvAsync(input, source, emptyState);
-        try { await store.PrepareNewCsvAsync(input, source, emptyState); throw new Exception("Expected stale state rejection."); }
-        catch (InvalidOperationException) { }
+        await RequireThrowsAsync<InvalidOperationException>(() => store.PrepareNewCsvAsync(input, source, emptyState), "Expected stale state rejection.");
         Require((await store.GetStateAsync()).Pending == pendingFirst, "stale review cannot replace pending");
         Require((await store.LookupAsync("帽子", TagDictionaryMatch.Exact)).Snapshot is null,
             "first preview does not activate");
@@ -37,14 +54,14 @@ internal static class TagDictionaryStoreSmoke
             "preview survives restart");
         var first = await store.ActivateAsync(pendingFirst);
         Require(first.TagCount == 5 && first.TermCount == 14 &&
-            first.Sha256 == Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
+            first.Sha256 == Convert.ToHexStringLower(SHA256.HashData(bytes)),
             "snapshot counts/hash");
         Require(first.ReportedAliasConflictCount == 2, "reported contradictory alias keys");
         var hit = await store.LookupAsync("white_shirt", TagDictionaryMatch.Exact);
         Require(hit.Hits.Count == 1 && hit.Hits[0].CanonicalName == "white shirt" &&
             hit.Hits[0].Kind == TagDictionaryTermKind.Canonical, "literal canonical");
         Require(hit.Hits[0].JapaneseLabel == "白いシャツ" &&
-            hit.Hits[0].ReportedAliases!.SequenceEqual(new[] { "shirt white", "blouse" }) &&
+            hit.Hits[0].ReportedAliases is ["shirt white", "blouse"] &&
             hit.Hits[0].ReportedAliasCount == 2, "English exact lookup includes Japanese label and reported aliases");
         var alias = await store.LookupAsync("cap", TagDictionaryMatch.Exact);
         Require(alias.Hits.Count == 2 && alias.Hits.Any(x => x.Kind == TagDictionaryTermKind.Alias) &&
@@ -84,8 +101,7 @@ internal static class TagDictionaryStoreSmoke
         await duplicateStore.ActivateAsync(duplicate);
         Require((await duplicateStore.GetStateAsync()).Active?.DuplicateRowCount == 1, "duplicate count persists");
         File.WriteAllText(duplicateInput, csv + "white shirt,0,11,\"shirt white,blouse\",白いシャツ\r\n", new UTF8Encoding(false));
-        try { await duplicateStore.PrepareCsvAsync(duplicateInput, source); throw new Exception("Expected conflicting duplicate rejection."); }
-        catch (InvalidDataException) { }
+        await RequireThrowsAsync<InvalidDataException>(() => duplicateStore.PrepareCsvAsync(duplicateInput, source), "Expected conflicting duplicate rejection.");
         Require((await duplicateStore.GetStateAsync()).Active?.Id == duplicate.Snapshot.Id, "conflict preserves active");
         // Malformed input, duplicate canonical key, invalid UTF8 and cancel:
         // never replace the previous active snapshot.
@@ -141,8 +157,7 @@ internal static class TagDictionaryStoreSmoke
         Require((await store.RollbackReviewedAsync(rollbackState))?.Id == first.Id &&
             (await store.LookupAsync("帽子", TagDictionaryMatch.Exact)).Hits.Count == 2,
             "rollback restores previous");
-        try { await store.RollbackReviewedAsync(rollbackState); throw new Exception("Expected stale rollback rejection."); }
-        catch (InvalidOperationException) { }
+        await RequireThrowsAsync<InvalidOperationException>(() => store.RollbackReviewedAsync(rollbackState), "Expected stale rollback rejection.");
         Require((await store.GetStateAsync()).Active == first, "stale rollback preserves active");
         Require((await store.RollbackAsync())?.Id == second.Id, "rollback swap");
         File.WriteAllLines(input, Enumerable.Range(0, 100).Select(i => $"item_{i:D3},0,1,,共通"), new UTF8Encoding(false));
@@ -308,7 +323,7 @@ internal static class TagDictionaryStoreSmoke
             upgradedState.Pending is null, "explicit v3 activation retains v2 rollback");
         var newHit = (await reopenedLegacy.LookupAsync("white_shirt", TagDictionaryMatch.Exact)).Hits.Single();
         Require(newHit.JapaneseLabel == "白いシャツ" && newHit.ReportedAliasCount == 1 &&
-            newHit.ReportedAliases!.SequenceEqual(new[] { "blouse" }), "upgraded details");
+            newHit.ReportedAliases is ["blouse"], "upgraded details");
         Require(await reopenedLegacy.RollbackReviewedAsync(upgradedState) == legacyState.Active,
             "reviewed rollback to legacy");
         var rolledBack = await new TagDictionaryStore(legacyRoot).LookupAsync("シャツ", TagDictionaryMatch.Contains);

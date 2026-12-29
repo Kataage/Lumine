@@ -141,7 +141,7 @@ public sealed partial class LibraryRepository
                         item.Metadata,
                         normalizedIdentity,
                         nowTicks,
-                        cancellationToken,
+                        cancellationToken: cancellationToken,
                         timingObserver: null,
                         connectionOpenTicks: 0L,
                         batchTransaction: transaction).ConfigureAwait(false);

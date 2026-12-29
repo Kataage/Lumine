@@ -127,7 +127,7 @@ internal static class Program
         }
     }
 
-    private static void Require(bool condition, string message)
+    private static void Require([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool condition, string message)
     {
         if (!condition)
         {
@@ -732,7 +732,7 @@ internal static class Program
                    new PixelSize(512, 512),
                    BitmapInterpolationMode.LowQuality))
         {
-            scaled.Save(source);
+            scaled.Save(source, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
         }
 
         var encoded = await File.ReadAllBytesAsync(source);
@@ -3412,7 +3412,7 @@ internal static class Program
                 "MB",
                 StringComparison.Ordinal)
             && gridPresentation.Organization.Contains(
-                "♥",
+                '♥',
                 StringComparison.Ordinal)
             && gridPresentation.Organization.Contains(
                 "★★★★",
@@ -3481,7 +3481,7 @@ internal static class Program
                 "MB",
                 StringComparison.Ordinal)
             && listPresentation.Secondary.Contains(
-                "♥",
+                '♥',
                 StringComparison.Ordinal)
             && listPresentation.Secondary.Contains(
                 "★★★★",
@@ -3588,6 +3588,7 @@ internal static class Program
                     failureReason,
                     "画像ファイルを読み込めませんでした。",
                     StringComparison.Ordinal)
+                && failureReason is not null
                 && !failureReason.Contains(
                     "private",
                     StringComparison.OrdinalIgnoreCase),

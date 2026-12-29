@@ -70,8 +70,8 @@ internal static class SimilarityPilotRuntime
             var asset=await repo.GetAssetAsync(lib.Id,p.Value.Name,token).ConfigureAwait(false)
                 ??throw new InvalidDataException("Pilot catalog lost "+p.Key);
             assets.Add(p.Key,asset);reverse.Add(asset.Id,p.Key);
-            var result=await service.AnalyzeAsync(lib.Id,asset.Id,token,before.CatalogIdentity,
-                asset.SourceRevision).ConfigureAwait(false);
+            var result=await service.AnalyzeAsync(lib.Id,asset.Id,token: token,expectedCatalog: before.CatalogIdentity,
+                expectedRevision: asset.SourceRevision).ConfigureAwait(false);
             analysis.Add(p.Key,result.Status);
         }
         analysisTimer.Stop();

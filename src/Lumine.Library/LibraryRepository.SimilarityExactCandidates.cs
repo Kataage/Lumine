@@ -69,7 +69,7 @@ public sealed partial class LibraryRepository
         {
             Bind(count);
             count.CommandText="SELECT count(*)"+filter;
-            total=Convert.ToInt64(await count.ExecuteScalarAsync(token).ConfigureAwait(false));
+            total=Convert.ToInt64(await count.ExecuteScalarAsync(token).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
         }
         var rows=new List<SimilarityExactSizeCandidate>(limit+1);
         await using(var page=c.CreateCommand())

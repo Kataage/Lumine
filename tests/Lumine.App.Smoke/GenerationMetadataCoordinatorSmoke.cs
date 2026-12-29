@@ -23,6 +23,7 @@ internal static class GenerationMetadataCoordinatorSmoke
             entered.TrySetResult();
             Require(release.Wait(TimeSpan.FromSeconds(15)), label + ": owner release timeout");
         }, ownerCancellation.Token);
+        Exception? contenderFailure = null;
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -46,21 +47,35 @@ internal static class GenerationMetadataCoordinatorSmoke
                     label + ": original contender token");
             }
         }
+        catch (Exception exception)
+        {
+            contenderFailure = exception;
+        }
         finally
         {
             ownerCancellation.Cancel();
             release.Set();
-            try
-            {
-                await active.WaitAsync(TimeSpan.FromSeconds(10));
-                throw new InvalidOperationException(label + ": active owner ignored cancellation");
-            }
-            catch (OperationCanceledException ex)
-            {
-                Require(ex.CancellationToken == ownerCancellation.Token,
-                    label + ": original owner token");
-            }
         }
+
+        Exception? ownerFailure = null;
+        try
+        {
+            await active.WaitAsync(TimeSpan.FromSeconds(10));
+            ownerFailure = new InvalidOperationException(label + ": active owner ignored cancellation");
+        }
+        catch (OperationCanceledException ex) when (ex.CancellationToken == ownerCancellation.Token)
+        {
+        }
+        catch (Exception exception)
+        {
+            ownerFailure = exception;
+        }
+        if (contenderFailure is not null && ownerFailure is not null)
+            throw new AggregateException(label + ": contender and owner both failed", contenderFailure, ownerFailure);
+        if (contenderFailure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(contenderFailure).Throw();
+        if (ownerFailure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ownerFailure).Throw();
     }
 
     internal static async Task RunAsync()
@@ -325,10 +340,10 @@ internal static class GenerationMetadataCoordinatorSmoke
             Require((await service.LoadDiscoveredAsync(lockedCandidate)).Status == GenerationMetadataLoadStatus.Stored,
                 "retry after lock released");
             var cancelCandidate = await DiscoverFile("cancel.png", png);
-            try { await service.LoadDiscoveredAsync(cancelCandidate, cancel.Token); throw new InvalidOperationException("automatic cancel lost"); }
+            try { await service.LoadDiscoveredAsync(cancelCandidate, token: cancel.Token); throw new InvalidOperationException("automatic cancel lost"); }
             catch (OperationCanceledException) { }
             await VerifyNonWaitingGateAsync(
-                (hold, token) => service.LoadDiscoveredAsync(cancelCandidate, token,
+                (hold, token) => service.LoadDiscoveredAsync(cancelCandidate, token: token,
                     observePhase: (phase, _) =>
                     {
                         if (phase == GenerationIngestionPhase.Catalog) hold();

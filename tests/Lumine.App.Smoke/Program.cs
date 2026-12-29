@@ -23,7 +23,7 @@ using Lumine.Viewer;
 using NetVips;
 using Microsoft.Data.Sqlite;
 
-static void Require(bool condition, string message)
+static void Require([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool condition, string message)
 {
     if (!condition)
     {
@@ -224,7 +224,8 @@ void CaptureVisualEvidence(
     Dispatcher.UIThread.RunJobs();
 
     using var frame =
-        window.CaptureRenderedFrame();
+        window.CaptureRenderedFrame()
+        ?? throw new InvalidOperationException($"Visual evidence '{name}' did not render a frame.");
     Require(
         frame.PixelSize.Width > 0
         && frame.PixelSize.Height > 0,
@@ -235,7 +236,7 @@ void CaptureVisualEvidence(
             visualOutputDirectory,
             name + ".png");
     frame.Save(
-        outputPath);
+        outputPath, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
 
     var outputInfo =
         new FileInfo(
@@ -296,6 +297,29 @@ var bmpPath = Path.Combine(libraryRoot, "adapter-source.bmp");
 
 Directory.CreateDirectory(libraryRoot);
 
+// The persisted enum values are not in UI display order; both surfaces must
+// use one explicit roster and retain the original labels/default behavior.
+AssetSortOrder[] expectedSortRoster =
+[
+    AssetSortOrder.ModifiedNewest, AssetSortOrder.ModifiedOldest,
+    AssetSortOrder.CreatedNewest, AssetSortOrder.CreatedOldest,
+    AssetSortOrder.FileNameAscending, AssetSortOrder.FileNameDescending,
+    AssetSortOrder.FileSizeLargest, AssetSortOrder.FileSizeSmallest,
+    AssetSortOrder.RatingHighest, AssetSortOrder.RatingLowest,
+    AssetSortOrder.StatusAscending, AssetSortOrder.StatusDescending
+];
+Require(BrowseSortChoice.All.Select(choice => choice.SortOrder).SequenceEqual(expectedSortRoster)
+    && BrowseSortChoice.SettingsLabels.Count == expectedSortRoster.Length
+    && Enumerable.Range(0, expectedSortRoster.Length).All(index =>
+        BrowseSortChoice.FromIndex(index) == expectedSortRoster[index]
+        && BrowseSortChoice.IndexOf(expectedSortRoster[index]) == index),
+    "Settings and Browse sort order mapping diverged.");
+Require(BrowseSortChoice.FromIndex(-1) == AssetSortOrder.ModifiedNewest
+    && BrowseSortChoice.FromIndex(expectedSortRoster.Length) == AssetSortOrder.ModifiedNewest
+    && BrowseSortChoice.IndexOf((AssetSortOrder)int.MaxValue) == 0,
+    "Sort option invalid-value fallback changed.");
+Console.WriteLine("[warning-audit-sort-roster] PASS");
+
 var defaultFileTypes =
     new LibraryFileTypePolicy();
 Require(
@@ -304,6 +328,7 @@ Require(
     && defaultFileTypes.IsSupportedPath("contract.avif"),
     "Library HEIC/HEIF/AVIF advertised-extension contract drifted from #312.");
 
+Exception? smokeFailure = null;
 try
 {
     // Validate the forensic tool against a KNOWN live file holder before
@@ -574,7 +599,7 @@ try
                     lifecycleHost.Settings,
                     out var savedScanExtensionWarning)
                 .SequenceEqual(
-                    new[] { ".jpg", ".png", ".jfif" },
+                    AppSmokeExpected.RestoredScanExtensions,
                     StringComparer.Ordinal)
             && savedScanExtensionWarning is null,
             "Built-in/custom scan-extension preference was not normalized before persistence.");
@@ -650,7 +675,7 @@ try
         Require(
             restoredScanExtensionWarning is null
             && restoredScanExtensions.SequenceEqual(
-                new[] { ".jpg", ".png", ".jfif" },
+                AppSmokeExpected.RestoredScanExtensions,
                 StringComparer.Ordinal),
             "Built-in/custom scan-extension preference did not persist across restart.");
 
@@ -762,7 +787,7 @@ try
         Require(
             normalizedScanWarning is null
             && normalizedScanExtensions.SequenceEqual(
-                new[] { ".jpg", ".png", ".jfif" },
+                AppSmokeExpected.RestoredScanExtensions,
                 StringComparer.Ordinal)
             && !string.IsNullOrWhiteSpace(
                 normalizedScanSettingsHost.SettingsWarning),
@@ -955,7 +980,7 @@ try
         viewerQueryCount == 1,
         $"App search query expected one Viewer asset, got {viewerQueryCount}.");
 
-    var viewerQuerySource = new LibraryViewerQueryPageSource(
+    using var viewerQuerySource = new LibraryViewerQueryPageSource(
         libraryService,
         library.Id,
         viewerQuery,
@@ -981,6 +1006,38 @@ try
                 StringComparison.Ordinal),
             "Search/filter page source did not preserve Library asset identity through the Viewer paging adapter.");
     }
+
+    Require((await viewerQuerySource.GetPageAsync(1)).Items.Single().Id == indexed.Id,
+        "Borrowed query source was incorrectly disposed by paging provider.");
+    var materializedQuery = viewerQuery with { SortOrder = AssetSortOrder.FileNameAscending };
+    using var borrowedMaterializedSource = new LibraryViewerQueryPageSource(
+        libraryService, library.Id, materializedQuery, viewerQueryCount);
+    using (var borrowedMaterializedProvider = new CursorPagedViewerAssetProvider(
+        borrowedMaterializedSource))
+    {
+        Require((await borrowedMaterializedProvider.GetAssetAsync(0)).Id == indexed.Id,
+            "Borrowed materialized-order page changed identity.");
+    }
+    Require((await borrowedMaterializedSource.GetPageAsync(1)).Items.Single().Id == indexed.Id,
+        "Borrowed materialized order was incorrectly disposed.");
+    var ownedQuerySource = new LibraryViewerQueryPageSource(
+        libraryService, library.Id, materializedQuery, viewerQueryCount);
+    using (var ownedQueryProvider = new CursorPagedViewerAssetProvider(
+        ownedQuerySource, new ViewerOptions(), ownsSource: true))
+    {
+        Require((await ownedQueryProvider.GetAssetAsync(0)).Id == indexed.Id,
+            "Owned materialized-order page changed identity.");
+    }
+    try
+    {
+        await ownedQuerySource.GetPageAsync(1);
+        throw new InvalidOperationException("Owned page source was not disposed.");
+    }
+    catch (ObjectDisposedException)
+    {
+    }
+    ownedQuerySource.Dispose();
+    Console.WriteLine("[warning-audit-owned-page-source] PASS");
 
     var asset = new ViewerAsset(
         indexed.Id,
@@ -1432,6 +1489,20 @@ try
             Require(realBatcher.Diagnostics.QueuedWrites - queuedBefore.QueuedWrites == 127
                 && !capacityWaiter.IsCompleted,
                 "Retirement fixture did not fill the bounded writer capacity.");
+            var retire = ViewerTechnicalMetadataBatcher.RetireForAsync(realBatchService).AsTask();
+            Require(!retire.IsCompleted && realBatcher.HasActiveSqliteService,
+                "Retirement returned while the accepted SQLite write was blocked.");
+            try
+            {
+                await realBatcher.WriteAsync(
+                    realBatchLibrary.Id, retirementItem, CancellationToken.None);
+                throw new InvalidOperationException(
+                    "A retired writer accepted a new metadata request.");
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
             queuedCancellation.Cancel();
             try
             {
@@ -1455,19 +1526,8 @@ try
             {
             }
 
-            var retire = ViewerTechnicalMetadataBatcher.RetireForAsync(realBatchService).AsTask();
             Require(!retire.IsCompleted && realBatcher.HasActiveSqliteService,
-                "Retirement returned while the accepted SQLite write was blocked.");
-            try
-            {
-                await realBatcher.WriteAsync(
-                    realBatchLibrary.Id, retirementItem, CancellationToken.None);
-                throw new InvalidOperationException(
-                    "A retired writer accepted a new metadata request.");
-            }
-            catch (ObjectDisposedException)
-            {
-            }
+                "Retirement returned before the cancelled caller's SQLite service joined.");
 
             holdingWriter.Commit();
             await retire.WaitAsync(TimeSpan.FromSeconds(10));
@@ -1825,9 +1885,9 @@ try
                 App.CreateStartupFailureWindow(
                     "bootstrap smoke failure");
             Require(
-                fatalStartup.Title.Contains(
+                fatalStartup.Title?.Contains(
                     "起動エラー",
-                    StringComparison.Ordinal)
+                    StringComparison.Ordinal) == true
                 && fatalStartup.Content is not null,
                 "Fatal/bootstrap failure did not render a Lumine product-state window.");
             fatalStartup.Close();
@@ -2094,7 +2154,7 @@ try
                     .Count() == navLibraries.Length,
                 "Library Manage accessible names were not associated with their individual rows.");
             var manageLibraryGlyph =
-                manageLibraryButton.Content as Viewbox;
+                manageLibraryButton?.Content as Viewbox;
             var manageLibraryFrame =
                 manageLibraryGlyph?.Child as Canvas;
             var manageLibraryInk =
@@ -2235,6 +2295,7 @@ try
                     navigationError,
                     "操作を完了できませんでした。もう一度お試しください。",
                     StringComparison.Ordinal)
+                && navigationError is not null
                 && !navigationError.Contains(
                     "navigation-smoke-failure",
                     StringComparison.Ordinal)
@@ -2275,6 +2336,7 @@ try
                     navigationError,
                     "操作を完了できませんでした。もう一度お試しください。",
                     StringComparison.Ordinal)
+                && navigationError is not null
                 && !navigationError.Contains(
                     "navigation-smoke-failure",
                     StringComparison.Ordinal)
@@ -2287,11 +2349,7 @@ try
                 "Library row keyboard/error behavior drifted or leaked technical detail for openable/offline/disabled states.");
 
             foreach (var commandPath in
-                     new[]
-                     {
-                         "enable",
-                         "remove"
-                     })
+                     AppSmokeExpected.FailureCommandPaths)
             {
                 var command =
                     new MenuItem
@@ -2314,6 +2372,7 @@ try
                         commandError,
                         "操作を完了できませんでした。もう一度お試しください。",
                         StringComparison.Ordinal)
+                    && commandError is not null
                     && !commandError.Contains(
                         $"{commandPath}-navigation-smoke-failure",
                         StringComparison.Ordinal),
@@ -2359,7 +2418,7 @@ try
                 static TextBlock[] DiagnosticLabels(Border row) =>
                     row.GetVisualDescendants().OfType<TextBlock>().ToArray();
 
-                foreach (var id in new[] { 1001L, 1003L })
+                foreach (var id in AppSmokeExpected.JournalDeniedLibraryIds)
                 {
                     var row = DiagnosticRow(id);
                     var labels = DiagnosticLabels(row);
@@ -2386,7 +2445,7 @@ try
                     "An unexpected or absent journal diagnostic was changed.");
 
                 // Preserve the old help/tooltip and state for all non-matches.
-                foreach (var id in new[] { 1002L, 1004L })
+                foreach (var id in AppSmokeExpected.OtherJournalLibraryIds)
                 {
                     var row = DiagnosticRow(id);
                     var primary = ((Grid)row.Child!).Children.OfType<Control>().First();
@@ -2771,23 +2830,21 @@ try
             // including its visible checkmark and spoken "表示中" label.
             var originalFolderScale =
                 LumineVisualMetrics.TextScaleFactor;
+            var folderScaleApp = Application.Current
+                ?? throw new InvalidOperationException("Folder accessibility smoke has no Avalonia application.");
             try
             {
-                foreach (var selectedFolderScale in new[] { 1.0, 2.25 })
+                foreach (var selectedFolderScale in AppSmokeExpected.AccessibilityScales)
                 {
                     LumineVisualMetrics.ConfigureTextScaleFactor(
                         selectedFolderScale);
                     App.RefreshScaledProductResources(
-                        Application.Current
-                        ?? throw new InvalidOperationException(
-                            "Folder accessibility smoke has no Avalonia application."));
+                        folderScaleApp);
                     var selectedFolderView =
                         ProductNavigationViews.CreateFolders(
                             hierarchyFolders,
                             "root/a",
-                            new HashSet<string>(
-                                new[] { "root" },
-                                StringComparer.OrdinalIgnoreCase),
+                            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "root" },
                             static _ => Task.CompletedTask);
                     var selectedFolderWindow =
                         new Window
@@ -2889,9 +2946,7 @@ try
                 LumineVisualMetrics.ConfigureTextScaleFactor(
                     originalFolderScale);
                 App.RefreshScaledProductResources(
-                    Application.Current
-                    ?? throw new InvalidOperationException(
-                        "Folder accessibility smoke has no Avalonia application."));
+                    folderScaleApp);
             }
 
             navigationFolderMs = navigationScaleWatch.Elapsed.TotalMilliseconds;
@@ -2994,9 +3049,11 @@ try
                 };
             var originalSelectedTagScale =
                 LumineVisualMetrics.TextScaleFactor;
+            var tagScaleApp = Application.Current
+                ?? throw new InvalidOperationException("Selected Tag smoke has no current application.");
             try
             {
-                foreach (var selectedTagScale in new[] { 1.0, 2.25 })
+                foreach (var selectedTagScale in AppSmokeExpected.AccessibilityScales)
                 {
                     var selectionScaleStartMs =
                         navigationScaleWatch.Elapsed.TotalMilliseconds;
@@ -3004,9 +3061,7 @@ try
                         selectedTagScale);
                     var scaleRefreshStart = Stopwatch.GetTimestamp();
                     App.RefreshScaledProductResources(
-                        Application.Current
-                        ?? throw new InvalidOperationException(
-                            "Selected Tag smoke has no current application."));
+                        tagScaleApp);
                     tagScaleRefreshMs += Stopwatch.GetElapsedTime(
                         scaleRefreshStart).TotalMilliseconds;
                     var selectedTagView =
@@ -3248,9 +3303,7 @@ try
                     originalSelectedTagScale);
                 var scaleRestoreStart = Stopwatch.GetTimestamp();
                 App.RefreshScaledProductResources(
-                    Application.Current
-                    ?? throw new InvalidOperationException(
-                        "Selected Tag smoke has no current application."));
+                    tagScaleApp);
                 tagScaleRefreshMs += Stopwatch.GetElapsedTime(
                     scaleRestoreStart).TotalMilliseconds;
             }
@@ -3506,12 +3559,7 @@ try
                 pixivMetadataEditor
                     .AgeRestrictionOptionsForSmoke
                     .SequenceEqual(
-                        new[]
-                        {
-                            "全年齢",
-                            "R-18",
-                            "R-18G"
-                        },
+                        AppSmokeExpected.AgeRestrictionLabels,
                         StringComparer.Ordinal)
                 && string.Equals(
                     pixivMetadataEditor
@@ -3781,12 +3829,7 @@ try
                 "Reusable tag color editor did not initialize with a valid shared preset.");
 
             foreach (var customColor in
-                     new[]
-                     {
-                         "#abc",
-                         "#123456",
-                         "#12345678"
-                     })
+                     AppSmokeExpected.CustomColorInputs)
             {
                 colorEditorSmoke.SetCustomTextForSmoke(
                     customColor);
@@ -3876,14 +3919,14 @@ try
 
             var previousNavigationTextScale =
                 LumineVisualMetrics.TextScaleFactor;
+            var navigationScaleApp = Application.Current
+                ?? throw new InvalidOperationException("Tag smoke has no current Avalonia application.");
             try
             {
                 LumineVisualMetrics.ConfigureTextScaleFactor(
                     2.25);
                 App.RefreshScaledProductResources(
-                    Application.Current
-                    ?? throw new InvalidOperationException(
-                        "Tag smoke has no current Avalonia application."));
+                    navigationScaleApp);
 
                 string? createdTagColor = null;
                 long? editedTagId = null;
@@ -4098,12 +4141,7 @@ try
                 }
 
                 foreach (var navigationWidth in
-                         new[]
-                         {
-                             250d,
-                             280d,
-                             300d
-                         })
+                         AppSmokeExpected.NarrowNavigationWidths)
                 {
                     compactCreateFlyout.Hide();
                     compactTagsView.Width =
@@ -4495,12 +4533,7 @@ try
                                         stack.Children.Contains(removeButton)));
 
                 foreach (var navigationWidth in
-                         new[]
-                         {
-                             250d,
-                             280d,
-                             300d
-                         })
+                         AppSmokeExpected.NarrowNavigationWidths)
                 {
                     compactTagsView.Width =
                         navigationWidth;
@@ -4805,9 +4838,7 @@ try
                 LumineVisualMetrics.ConfigureTextScaleFactor(
                     previousNavigationTextScale);
                 App.RefreshScaledProductResources(
-                    Application.Current
-                    ?? throw new InvalidOperationException(
-                        "Tag smoke has no current Avalonia application."));
+                    navigationScaleApp);
             }
 
             var original = await provider.LoadOriginalAsync(
@@ -5343,15 +5374,7 @@ try
                     .ToHashSet(
                         StringComparer.Ordinal);
             Require(
-                new[]
-                {
-                    "評価",
-                    "お気に入り",
-                    "状態",
-                    "タグ",
-                    "カラー",
-                    "ノート"
-                }.All(
+                AppSmokeExpected.InspectorFieldLabels.All(
                     inspectorFieldNames.Contains),
                 "Inspector visual field labels are not exposed as accessible editor names.");
 
@@ -5503,11 +5526,7 @@ try
                     .ToArray();
             // The visible outer ring must have an equivalent active name.
             // Keep the eight original swatch geometry/spacing assertions.
-            var colorNames = new[]
-            {
-                "未設定", "Red", "Orange", "Yellow",
-                "Green", "Blue", "Purple", "Gray"
-            };
+            var colorNames = AppSmokeExpected.InspectorColorLabels;
             bool ColorSwatchesMatch(int selectedIndex) =>
                 directColorButtons.Length == colorNames.Length
                 && directColorButtons
@@ -5614,13 +5633,7 @@ try
                 $"Inspector color row lost fixed chip geometry, a common centerline, or even spacing. count={directColorButtons.Length}, rowHeight={colorRow.Bounds.Height:F2}, centers={string.Join(" | ", colorCenters.Select(static center => $"({center.X:F2},{center.Y:F2})"))}, gaps={string.Join(",", colorCenterGaps.Select(static gap => gap.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)))}");
 
             foreach (var simpleRowLabel in
-                     new[]
-                     {
-                         "評価",
-                         "お気に入り",
-                         "状態",
-                         "カラー"
-                     })
+                     AppSmokeExpected.InspectorSimpleRowLabels)
             {
                 var simpleRow =
                     InspectorEditorRow(simpleRowLabel);
@@ -5976,7 +5989,7 @@ try
             Require(
                 shell.ContextDetail.HasPreview
                 && shell.ContextDetail.TabHeaders.SequenceEqual(
-                    new[] { "整理", "制作", "公開", "情報" })
+                    AppSmokeExpected.InspectorTabLabels)
                 && shell.ContextDetail.TabStripUsesLumineStatesForSmoke
                 && shell.ContextDetail.TabPagesHaveIndependentScrollStateForSmoke,
                 "Inspector did not expose the selected image preview, four-destination Lumine tab strip, and independent scroll ownership.");
@@ -6578,7 +6591,7 @@ try
                 + $"asset={shell.ContextDetail.AssetId}, "
                 + $"storedAsset={firstContextAsset.Id}, "
                 + $"storedNotes={persistedAfterCatalogChange?.Notes ?? "<null>"}, "
-                + $"storedRating={persistedAfterCatalogChange?.Rating?.ToString() ?? "<null>"}.");
+                + $"storedRating={persistedAfterCatalogChange?.Rating?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "<null>"}.");
 
             // #635: a Tag rename in navigation must not reload an
             // unsaved Inspector draft. Reconcile both its persisted
@@ -6931,7 +6944,7 @@ try
             // Bulk menus must be reachable by keyboard, not merely
             // present in the visual tree. Each popup owns first focus
             // and then returns it to its live invoking command.
-            foreach (var menuName in new[] { "タグ", "整理", "その他" })
+            foreach (var menuName in AppSmokeExpected.BulkMenuLabels)
             {
                 var bulkMenu = bulkCommands.Single(
                     button => button.Content as string == menuName);
@@ -7548,14 +7561,7 @@ try
                     .Where(control =>
                         control is TextBox or ComboBox)
                     .ToArray();
-            var expectedPublicationNames = new[]
-            {
-                "公開先の名前",
-                "公開先のサービス",
-                "アカウントの公開先",
-                "アカウントの表示名",
-                "アカウントの識別子（任意）"
-            };
+            var expectedPublicationNames = AppSmokeExpected.PublicationProfileFields;
             Require(
                 publicationFields.Length == expectedPublicationNames.Length
                 && publicationFields
@@ -8394,14 +8400,7 @@ try
                         var restoreTextScale =
                             LumineVisualMetrics.TextScaleFactor;
                         foreach (var scale in
-                                 new[]
-                                 {
-                                     1.0,
-                                     1.25,
-                                     1.5,
-                                     2.0,
-                                     2.25
-                                 })
+                                 AppSmokeExpected.RenderScaleFactors)
                         {
                             LumineVisualMetrics.ConfigureTextScaleFactor(
                                 scale);
@@ -8466,11 +8465,7 @@ try
                                     new ComboBox
                                     {
                                         ItemsSource =
-                                            new[]
-                                            {
-                                                "更新日時: 新しい順",
-                                                "ファイル名: A → Z"
-                                            },
+                                            AppSmokeExpected.SampleSortLabels,
                                         SelectedIndex = 0
                                     });
                             var check =
@@ -10106,7 +10101,7 @@ try
                         var inputSelection =
                             new CreativeSelectionPreview(
                                 1,
-                                new[] { "fixture.png" });
+                                AppSmokeExpected.SinglePublicationFixture);
                         var publicationRegistration =
                             CreativeArchiveDialogs
                                 .CreatePublicationDialogForSmoke(
@@ -10299,19 +10294,7 @@ try
                                 .Where(label => label.IsEffectivelyVisible)
                                 .Select(label => label.Text ?? string.Empty)
                                 .ToArray();
-                        var expectedPublicationLabels = new[]
-                        {
-                            "1. 公開先とアカウント",
-                            "公開先サービス（必須）",
-                            "投稿アカウント（任意）",
-                            "2. 投稿内容",
-                            "公開日時（必須）",
-                            "投稿タイトル（任意）",
-                            "投稿本文（任意）",
-                            "投稿タグ（任意）",
-                            "3. 投稿画像",
-                            "選択画像（必須・1枚）"
-                        };
+                        var expectedPublicationLabels = AppSmokeExpected.RequiredPublicationFields;
                         var sections =
                             reopenedPublication
                                 .GetVisualDescendants()
@@ -10359,12 +10342,7 @@ try
                                     label.Text ?? string.Empty)
                                 .ToArray();
                         Require(
-                            new[]
-                            {
-                                "関連する作品（任意）",
-                                "投稿ID（任意）",
-                                "投稿URL（任意）"
-                            }.All(expandedLabels.Contains)
+                            AppSmokeExpected.OptionalPublicationFields.All(expandedLabels.Contains)
                             && !expandedLabels.Contains(
                                 "サイト固有情報（任意・JSON）"),
                             "Publication optional fields did not expand correctly or leaked Pixiv-inapplicable JSON.");
@@ -10440,11 +10418,7 @@ try
                                     registrationOwner,
                                     new CreativeSelectionPreview(
                                         2,
-                                        new[]
-                                        {
-                                            "first-fixture.png",
-                                            "second-fixture.png"
-                                        }),
+                                        AppSmokeExpected.TwoPublicationFixtures),
                                     multipleAssets,
                                     Array.Empty<WorkInfo>(),
                                     storedDestinations,
@@ -12470,19 +12444,9 @@ try
                                             "詳細設定",
                                             StringComparison.Ordinal));
                             var budgetNames =
-                                new[]
-                                {
-                                    "ディスク保持上限",
-                                    "高速再表示用メモリ上限",
-                                    "画像先読み用メモリ上限（展開済み）"
-                                };
+                                AppSmokeExpected.CacheBudgetFieldLabels;
                             var budgetSuccessTexts =
-                                new[]
-                                {
-                                    "ディスク保持上限を保存しました。次回起動から有効です。",
-                                    "メモリ上限を保存しました。次回起動から有効です。",
-                                    "画像先読み用メモリ上限を保存しました。次回起動から有効です。"
-                                };
+                                AppSmokeExpected.CacheBudgetConfirmationLabels;
                             bool HasRollbackStatus(string message) =>
                                 rollbackSettingsPage
                                     .GetVisualDescendants()
@@ -12625,7 +12589,7 @@ try
                         {
                             Dispatcher.UIThread.RunJobs();
                             var displayNames =
-                                new[] { "表示", "密度", "並び順" };
+                                AppSmokeExpected.ViewerDefaultFieldLabels;
                             var displayControls =
                                 displayNames.Select(name =>
                                     displaySettingsPage
@@ -12768,15 +12732,7 @@ try
                         try
                         {
                             Dispatcher.UIThread.RunJobs();
-                            var focusedSelectorNames = new[]
-                            {
-                                "表示",
-                                "密度",
-                                "並び順",
-                                "ディスク保持上限",
-                                "高速再表示用メモリ上限",
-                                "画像先読み用メモリ上限（展開済み）"
-                            };
+                            var focusedSelectorNames = AppSmokeExpected.SettingsFocusFieldLabels;
                             foreach (var fieldName in focusedSelectorNames)
                             {
                                 var field =
@@ -13607,7 +13563,7 @@ try
                         var initialDefaults =
                             window.SettingsSnapshot.ViewerDefaults;
                         var defaultSelectors =
-                            new[] { "表示", "密度", "並び順" }
+                            AppSmokeExpected.ViewerDefaultFieldLabels
                                 .Select(name => (
                                     Name: name,
                                     Control: defaultsSettingsPage!
@@ -13760,11 +13716,7 @@ try
                         var settingsBeforeRefresh =
                             window.WorkspacePageForSmoke;
                         var disclosureHeaders =
-                            new[]
-                            {
-                                "詳細設定",
-                                "保存場所と診断の詳細"
-                            };
+                            AppSmokeExpected.SettingsDisclosureLabels;
                         var openDisclosures =
                             settingsBeforeRefresh.GetVisualDescendants()
                                 .OfType<Expander>()
@@ -14631,7 +14583,7 @@ try
                                 window.CurrentShell.GridViewerBounds.Width;
 
                             foreach (var navigationVisible in
-                                     new[] { true, false })
+                                     AppSmokeExpected.NavigationVisibilityStates)
                             {
                                 window.SetNavigationPaneVisibleForSmoke(
                                     navigationVisible);
@@ -14828,7 +14780,7 @@ try
                                             window.BrowseControlsForSmoke
                                                 .FilterButtonTextForSmoke
                                                 .Contains(
-                                                    "1",
+                                                    '1',
                                                     StringComparison.Ordinal)
                                             && window.CurrentRuntime.AssetCount
                                                 == 1
@@ -15116,7 +15068,7 @@ try
                                     && window.CurrentShell.ContextDetail.HasPreview
                                     && window.CurrentShell.ContextDetail
                                         .TabHeaders.SequenceEqual(
-                                            new[] { "整理", "制作", "公開", "情報" })
+                                            AppSmokeExpected.InspectorTabLabels)
                                     && window.CurrentShell.ContextDetail
                                         .TabStripUsesLumineStatesForSmoke
                                     && window.CurrentShell.ContextDetail
@@ -15304,7 +15256,7 @@ try
                                                     .OfType<DropDownButton>()
                                                     .ToArray();
                                             foreach (var menuName in
-                                                     new[] { "整理", "その他" })
+                                                     AppSmokeExpected.InspectorBulkMenuLabels)
                                             {
                                                 var anchor = menus.First(
                                                     button =>
@@ -15717,14 +15669,8 @@ try
 
                     var renderScalings =
                         iteration == 2
-                            ? new[] { 1.0 }
-                            : new[]
-                            {
-                                1.25,
-                                1.5,
-                                2.0,
-                                2.25
-                            };
+                            ? AppSmokeExpected.InitialRenderScale
+                            : AppSmokeExpected.AdditionalRenderScales;
 
                     foreach (var scaling in
                              renderScalings)
@@ -16431,6 +16377,7 @@ try
                     TaskCompletionSource<bool>? releaseRescan = null;
                     TaskCompletionSource<bool>? releaseSupersededOpen = null;
                     Task? pendingSupersededOpen = null;
+                    Task? pendingDisposal = null;
                     Task? directNavigationTask = null;
                     Task? pendingCatalog = null;
                     Task? pendingRescan = null;
@@ -16583,7 +16530,10 @@ try
                             window.RescanAfterReconcileForSmokeAsync = null;
                         }
 
-                        window.Close();
+                        if (iteration == 1)
+                            pendingDisposal = window.DisposeAsync().AsTask();
+                        else
+                            window.Close();
                         if (releasePublication is not null)
                         {
                             for (var drainAttempt = 0; drainAttempt < 10;
@@ -16732,6 +16682,12 @@ try
                     }
                     catch (OperationCanceledException)
                     {
+                    }
+
+                    if (pendingDisposal is not null)
+                    {
+                        await pendingDisposal.WaitAsync(TimeSpan.FromSeconds(10));
+                        await window.DisposeAsync();
                     }
 
                     Require(
@@ -17014,7 +16970,13 @@ try
     Console.WriteLine(
         "App Detail adapter smoke: persistent preview / production full-resolution framebuffer copy / budget guard OK");
 }
-finally
+catch (Exception exception)
+{
+    smokeFailure = exception;
+}
+
+Exception? teardownFailure = null;
+try
 {
     LibraryDatabase.ClearPools();
 
@@ -17107,6 +17069,90 @@ finally
                 cleanupFailure);
         }
     }
+}
+catch (Exception exception)
+{
+    teardownFailure = exception;
+}
+
+if (smokeFailure is not null && teardownFailure is not null)
+    throw new AggregateException("App smoke and teardown both failed.", smokeFailure, teardownFailure);
+if (smokeFailure is not null)
+    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(smokeFailure).Throw();
+if (teardownFailure is not null)
+    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(teardownFailure).Throw();
+
+internal static class AppSmokeExpected
+{
+    internal static readonly string[] RestoredScanExtensions =
+        [".jpg", ".png", ".jfif"];
+    internal static readonly string[] FailureCommandPaths =
+        ["enable", "remove"];
+    internal static readonly long[] JournalDeniedLibraryIds =
+        [1001L, 1003L];
+    internal static readonly long[] OtherJournalLibraryIds =
+        [1002L, 1004L];
+    internal static readonly double[] AccessibilityScales =
+        [1.0, 2.25];
+    internal static readonly string[] AgeRestrictionLabels =
+        ["全年齢", "R-18", "R-18G"];
+    internal static readonly string[] CustomColorInputs =
+        ["#abc", "#123456", "#12345678"];
+    internal static readonly double[] NarrowNavigationWidths =
+        [250d, 280d, 300d];
+    internal static readonly string[] InspectorFieldLabels =
+        ["評価", "お気に入り", "状態", "タグ", "カラー", "ノート"];
+    internal static readonly string[] InspectorColorLabels =
+        ["未設定", "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Gray"];
+    internal static readonly string[] InspectorSimpleRowLabels =
+        ["評価", "お気に入り", "状態", "カラー"];
+    internal static readonly string[] InspectorTabLabels =
+        ["整理", "制作", "公開", "情報"];
+    internal static readonly string[] BulkMenuLabels =
+        ["タグ", "整理", "その他"];
+    internal static readonly string[] PublicationProfileFields =
+        ["公開先の名前", "公開先のサービス", "アカウントの公開先", "アカウントの表示名", "アカウントの識別子（任意）"];
+    internal static readonly double[] RenderScaleFactors =
+        [1.0, 1.25, 1.5, 2.0, 2.25];
+    internal static readonly string[] SampleSortLabels =
+        ["更新日時: 新しい順", "ファイル名: A → Z"];
+    internal static readonly string[] SinglePublicationFixture =
+        ["fixture.png"];
+    internal static readonly string[] RequiredPublicationFields =
+    [
+        "1. 公開先とアカウント",
+        "公開先サービス（必須）",
+        "投稿アカウント（任意）",
+        "2. 投稿内容",
+        "公開日時（必須）",
+        "投稿タイトル（任意）",
+        "投稿本文（任意）",
+        "投稿タグ（任意）",
+        "3. 投稿画像",
+        "選択画像（必須・1枚）"
+    ];
+    internal static readonly string[] OptionalPublicationFields =
+        ["関連する作品（任意）", "投稿ID（任意）", "投稿URL（任意）"];
+    internal static readonly string[] TwoPublicationFixtures =
+        ["first-fixture.png", "second-fixture.png"];
+    internal static readonly string[] CacheBudgetFieldLabels =
+        ["ディスク保持上限", "高速再表示用メモリ上限", "画像先読み用メモリ上限（展開済み）"];
+    internal static readonly string[] CacheBudgetConfirmationLabels =
+        ["ディスク保持上限を保存しました。次回起動から有効です。", "メモリ上限を保存しました。次回起動から有効です。", "画像先読み用メモリ上限を保存しました。次回起動から有効です。"];
+    internal static readonly string[] ViewerDefaultFieldLabels =
+        ["表示", "密度", "並び順"];
+    internal static readonly string[] SettingsFocusFieldLabels =
+        ["表示", "密度", "並び順", "ディスク保持上限", "高速再表示用メモリ上限", "画像先読み用メモリ上限（展開済み）"];
+    internal static readonly string[] SettingsDisclosureLabels =
+        ["詳細設定", "保存場所と診断の詳細"];
+    internal static readonly bool[] NavigationVisibilityStates =
+        [true, false];
+    internal static readonly string[] InspectorBulkMenuLabels =
+        ["整理", "その他"];
+    internal static readonly double[] InitialRenderScale =
+        [1.0];
+    internal static readonly double[] AdditionalRenderScales =
+        [1.25, 1.5, 2.0, 2.25];
 }
 
 internal sealed class AppAdapterSmokeApplication : Application

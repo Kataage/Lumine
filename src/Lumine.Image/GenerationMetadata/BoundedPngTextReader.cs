@@ -18,11 +18,11 @@ internal static class BoundedPngTextReader
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly byte[] Signature = [137, 80, 78, 71, 13, 10, 26, 10];
 
-    internal static PngTextResult Read(Stream source, CancellationToken token = default) => ReadCore(source,token,false);
+    internal static PngTextResult Read(Stream source, CancellationToken token = default) => ReadCore(source,token: token,singleByteReference: false);
 
-    internal static PngTextResult ReadSingleByteReference(Stream source, CancellationToken token = default) => ReadCore(source,token,true);
+    internal static PngTextResult ReadSingleByteReference(Stream source, CancellationToken token = default) => ReadCore(source,token: token,singleByteReference: true);
 
-    private static PngTextResult ReadCore(Stream source, CancellationToken token, bool singleByteReference)
+    private static PngTextResult ReadCore(Stream source, bool singleByteReference, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(source);
         if (!source.CanRead || !source.CanSeek || source.Position != 0)
@@ -81,7 +81,7 @@ internal static class BoundedPngTextReader
                 throw new InvalidDataException("Metadata/header CRC mismatch.");
             if (kind == "IHDR") continue;
             PngTextEntry entry;
-            try { entry = Decode(kind, offset, seenIdat, payload, token, singleByteReference); }
+            try { entry = Decode(kind, offset, seenIdat, payload, token: token, singleByteReference: singleByteReference); }
             catch (DecoderFallbackException e) { throw new InvalidDataException("Invalid UTF-8 metadata.", e); }
             var size = StrictUtf8.GetByteCount(entry.Text) + StrictUtf8.GetByteCount(entry.Keyword)
                 + StrictUtf8.GetByteCount(entry.Language) + StrictUtf8.GetByteCount(entry.TranslatedKeyword);
@@ -93,7 +93,7 @@ internal static class BoundedPngTextReader
         throw new InvalidDataException("Chunk count limit exceeded or IEND missing.");
     }
 
-    private static PngTextEntry Decode(string kind, long offset, bool afterIdat, byte[] payload, CancellationToken token, bool singleByteReference)
+    private static PngTextEntry Decode(string kind, long offset, bool afterIdat, byte[] payload, bool singleByteReference, CancellationToken token)
     {
         var keyEnd = Array.IndexOf(payload, (byte)0);
         if (keyEnd is < 1 or > 79)
@@ -117,7 +117,7 @@ internal static class BoundedPngTextReader
         {
             if (start >= payload.Length || payload[start++] != 0)
                 throw new InvalidDataException("Unsupported zTXt compression method.");
-            textBytes = Inflate(payload.AsSpan(start), token, singleByteReference);
+            textBytes = Inflate(payload.AsSpan(start), token: token, singleByteReference: singleByteReference);
         }
         else
         {
@@ -138,7 +138,7 @@ internal static class BoundedPngTextReader
             if (translatedEnd < 0) throw new InvalidDataException("Missing translated keyword separator.");
             translated = StrictUtf8.GetString(payload, start, translatedEnd - start);
             start = translatedEnd + 1;
-            textBytes = flag == 1 ? Inflate(payload.AsSpan(start), token, singleByteReference) : payload[start..];
+            textBytes = flag == 1 ? Inflate(payload.AsSpan(start), token: token, singleByteReference: singleByteReference) : payload[start..];
         }
         if (textBytes.Length > MaxDecodedText || Array.IndexOf(textBytes, (byte)0) >= 0)
             throw new InvalidDataException("Invalid or oversized text.");
@@ -146,7 +146,7 @@ internal static class BoundedPngTextReader
         return new(keyword, text, kind, offset, afterIdat, language, translated);
     }
 
-    private static byte[] Inflate(ReadOnlySpan<byte> encoded, CancellationToken token, bool singleByteReference)
+    private static byte[] Inflate(ReadOnlySpan<byte> encoded, bool singleByteReference, CancellationToken token)
     {
         if (encoded.Length < 6 || (encoded[0] & 15) != 8 || (encoded[0] >> 4) > 7 ||
             ((encoded[0] << 8) | encoded[1]) % 31 != 0 || (encoded[1] & 32) != 0)

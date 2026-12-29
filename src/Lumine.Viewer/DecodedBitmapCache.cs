@@ -142,10 +142,10 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
                 key,
                 token => DecodeBitmapFromBytes(
                     encoded,
-                    token,
-                    thumbnail.Width,
-                    thumbnail.Height,
-                    _maxThumbnailDimension),
+                    cancellationToken: token,
+                    width: thumbnail.Width,
+                    height: thumbnail.Height,
+                    maxThumbnailDimension: _maxThumbnailDimension),
                 cancellationToken);
         }
 
@@ -156,10 +156,10 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
                 ThumbnailFileKey(thumbnail.CachePath),
                 token => DecodeThumbnailBitmapFromFile(
                     thumbnail.CachePath,
-                    token,
-                    thumbnail.Width,
-                    thumbnail.Height,
-                    _maxThumbnailDimension),
+                    cancellationToken: token,
+                    width: thumbnail.Width,
+                    height: thumbnail.Height,
+                    maxThumbnailDimension: _maxThumbnailDimension),
                 cancellationToken);
         }
 
@@ -581,10 +581,10 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
 
     private static Bitmap DecodeBitmapFromBytes(
         byte[] encoded,
-        CancellationToken cancellationToken,
         int width,
         int height,
-        int maxThumbnailDimension)
+        int maxThumbnailDimension,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -592,30 +592,30 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
             encoded,
             writable: false);
         return DecodeThumbnailStream(
-            stream, cancellationToken, width, height, maxThumbnailDimension);
+            stream, cancellationToken: cancellationToken, width: width, height: height, maxThumbnailDimension: maxThumbnailDimension);
     }
 
     private static Bitmap DecodeThumbnailBitmapFromFile(
         string path,
-        CancellationToken cancellationToken,
         int width,
         int height,
-        int maxThumbnailDimension)
+        int maxThumbnailDimension,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var stream = new FileStream(
             path, FileMode.Open, FileAccess.Read, FileShare.Read,
             bufferSize: 64 * 1024, FileOptions.SequentialScan);
         return DecodeThumbnailStream(
-            stream, cancellationToken, width, height, maxThumbnailDimension);
+            stream, cancellationToken: cancellationToken, width: width, height: height, maxThumbnailDimension: maxThumbnailDimension);
     }
 
     private static Bitmap DecodeThumbnailStream(
         Stream stream,
-        CancellationToken cancellationToken,
         int width,
         int height,
-        int maxThumbnailDimension)
+        int maxThumbnailDimension,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 

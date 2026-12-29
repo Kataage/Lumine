@@ -30,7 +30,7 @@ internal static class SimilarityBackgroundPersistenceSmoke
         async Task<long> Count()
         {
             await using var c=await db.OpenConnectionAsync(CancellationToken.None);await using var cmd=c.CreateCommand();
-            cmd.CommandText="SELECT count(*) FROM asset_similarity_background_signature";return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+            cmd.CommandText="SELECT count(*) FROM asset_similarity_background_signature";return Convert.ToInt64(await cmd.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture);
         }
         var a=await Stamp(lib.Id,"1.png");var b=await Stamp(lib.Id,"2.png");var c=await Stamp(lib.Id,"3.png");
         var d=await Stamp(lib.Id,"4.png");var e=await Stamp(lib.Id,"5.png");var x=await Stamp(foreign.Id,"1.png");
@@ -83,7 +83,7 @@ internal static class SimilarityBackgroundPersistenceSmoke
         await Sql("DROP TRIGGER background_test_fail;");
         using(var cts=new CancellationTokenSource())
         {
-            cts.Cancel();try{_ =await repo.StoreSimilaritySignatureAsync(a,SimilaritySignatureStatus.Ready,zero,cts.Token,background:transparent);
+            cts.Cancel();try{_ =await repo.StoreSimilaritySignatureAsync(a,SimilaritySignatureStatus.Ready,zero,token: cts.Token,background:transparent);
                 throw new InvalidOperationException("cancel ignored");}
             catch(OperationCanceledException)when(cts.IsCancellationRequested){}
         }

@@ -154,15 +154,15 @@ internal sealed class ThumbnailGenerator
                 profile,
                 cacheKey,
                 snapshot: null,
-                cancellationToken,
-                phaseProbe);
+                cancellationToken: cancellationToken,
+                phaseProbe: phaseProbe);
         }
 
         using var snapshot = OpenSnapshot(
             source,
             expectedSourceIdentity: null,
-            cancellationToken,
-            phaseProbe);
+            cancellationToken: cancellationToken,
+            phaseProbe: phaseProbe);
         RememberMetadata(source, snapshot.Metadata);
         var prepared = source.WithMetadata(snapshot.Metadata);
         var preparedKey = ThumbnailCache.GetCacheKey(prepared, profile);
@@ -185,8 +185,8 @@ internal sealed class ThumbnailGenerator
             profile,
             preparedKey,
             snapshot,
-            cancellationToken,
-            phaseProbe);
+            cancellationToken: cancellationToken,
+            phaseProbe: phaseProbe);
     }
 
     private ThumbnailResult GetOrCreateForPreparedSource(
@@ -195,8 +195,8 @@ internal sealed class ThumbnailGenerator
         ThumbnailProfile profile,
         string cacheKey,
         ImageSourceSnapshot? snapshot,
-        CancellationToken cancellationToken,
-        ThumbnailGenerationPhaseProbe? phaseProbe)
+        ThumbnailGenerationPhaseProbe? phaseProbe,
+        CancellationToken cancellationToken)
     {
         phaseProbe?.SetPhase(ThumbnailWorkPhase.KeyGate);
         var keyGate = AcquireKeyGate(cacheKey);
@@ -230,15 +230,15 @@ internal sealed class ThumbnailGenerator
                         profile,
                         cacheKey,
                         snapshot,
-                        cancellationToken,
-                        phaseProbe);
+                        cancellationToken: cancellationToken,
+                        phaseProbe: phaseProbe);
                 }
 
                 using var validated = OpenSnapshot(
                     source,
                     metadata.SourceIdentity,
-                    cancellationToken,
-                    phaseProbe);
+                    cancellationToken: cancellationToken,
+                    phaseProbe: phaseProbe);
                 EnsureSameMetadata(
                     source.SourcePath,
                     metadata,
@@ -250,8 +250,8 @@ internal sealed class ThumbnailGenerator
                     profile,
                     cacheKey,
                     validated,
-                    cancellationToken,
-                    phaseProbe);
+                    cancellationToken: cancellationToken,
+                    phaseProbe: phaseProbe);
             }
             finally
             {
@@ -267,8 +267,8 @@ internal sealed class ThumbnailGenerator
     private ImageSourceSnapshot OpenSnapshot(
         ThumbnailSource source,
         string? expectedSourceIdentity,
-        CancellationToken cancellationToken,
-        ThumbnailGenerationPhaseProbe? phaseProbe)
+        ThumbnailGenerationPhaseProbe? phaseProbe,
+        CancellationToken cancellationToken)
     {
         phaseProbe?.SetPhase(ThumbnailWorkPhase.SourceMetadata);
         Interlocked.Increment(ref _metadataProbes);
@@ -324,8 +324,8 @@ internal sealed class ThumbnailGenerator
         ThumbnailProfile profile,
         string cacheKey,
         ImageSourceSnapshot snapshot,
-        CancellationToken cancellationToken,
-        ThumbnailGenerationPhaseProbe? phaseProbe)
+        ThumbnailGenerationPhaseProbe? phaseProbe,
+        CancellationToken cancellationToken)
     {
         var temporaryPath =
             _storageMode == ThumbnailStorageMode.PersistentDisk

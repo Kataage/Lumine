@@ -47,8 +47,8 @@ internal static class ExactByteComparison
             throw new ArgumentOutOfRangeException(nameof(limit), "Explicit byte budget exceeded.");
     }
 
-    private static Digest Hash(Stamp expected, long budget, CancellationToken token = default,
-        Action<long>? afterChunk = null)
+    private static Digest Hash(Stamp expected, long budget, Action<long>? afterChunk = null,
+        CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         CheckBudget(expected.Size, budget);
@@ -80,8 +80,8 @@ internal static class ExactByteComparison
     // simultaneously through the final byte check. Count total bytes across
     // both inputs in the explicit compare budget. A changed/unavailable file
     // is an error (unknown), not a negative match.
-    private static bool EqualBytes(Stamp a, Stamp b, long budget, CancellationToken token = default,
-        Action<long>? afterChunk = null)
+    private static bool EqualBytes(Stamp a, Stamp b, long budget, Action<long>? afterChunk = null,
+        CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         CheckBudget(checked(a.Size + b.Size), budget);
@@ -164,7 +164,7 @@ internal static class ExactByteComparison
             long observed = 0;
             try
             {
-                _ = Hash(sa, FixtureBudget, stop.Token, n => { observed = n; stop.Cancel(); });
+                _ = Hash(sa, FixtureBudget, token: stop.Token, afterChunk: n => { observed = n; stop.Cancel(); });
                 throw new InvalidOperationException("hash cancellation ignored");
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
@@ -175,7 +175,7 @@ internal static class ExactByteComparison
             long observed = 0;
             try
             {
-                _ = EqualBytes(sa, sb, FixtureBudget, stop.Token, n => { observed = n; stop.Cancel(); });
+                _ = EqualBytes(sa, sb, FixtureBudget, token: stop.Token, afterChunk: n => { observed = n; stop.Cancel(); });
                 throw new InvalidOperationException("comparison cancellation ignored");
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)

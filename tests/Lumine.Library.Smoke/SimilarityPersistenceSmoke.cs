@@ -51,7 +51,7 @@ internal static class SimilarityPersistenceSmoke
         var found=snapshot.Search(a.AssetId,new(0,0,0,64));
         Require(found.MatchCount==1&&found.Candidates.Single().AssetId==b.AssetId,"scope and self exclusion");
         var all=snapshot.Search(a.AssetId,new(64,63,255,64));
-        Require(all.MatchCount==2&&all.Candidates.Last().Distances==new SimilarityDistances(64,63,255),"48-byte codec roundtrip");
+        Require(all.MatchCount==2&&all.Candidates[^1].Distances==new SimilarityDistances(64,63,255),"48-byte codec roundtrip");
         var evidence=snapshot.GetEvidence();
         Require(evidence==(await repo.LoadSimilaritySnapshotAsync(library.Id)).GetEvidence()&&
             snapshot.ContainsReadyRevision(a.AssetId,a.Revision)&&!snapshot.ContainsReadyRevision(a.AssetId,a.Revision+1),

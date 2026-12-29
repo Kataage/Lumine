@@ -82,7 +82,7 @@ internal static class SimilarityRegistrationUiSmoke
         }
         finally
         {
-            review.RequestClose();await shown;await review.CloseAndDrainAsync();owner.Close();
+            await review.DisposeAsync();await shown;await review.DisposeAsync();owner.Close();
         }
     }
 }

@@ -18,10 +18,7 @@ internal readonly record struct RenderedFrameTileAudit(
         int expectedColumns,
         double sampleFraction = 0.8875)
     {
-        if (expectedColumns <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(expectedColumns));
-        }
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(expectedColumns);
 
         if (!double.IsFinite(sampleFraction)
             || sampleFraction <= 0

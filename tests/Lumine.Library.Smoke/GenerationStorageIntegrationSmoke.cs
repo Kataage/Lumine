@@ -53,9 +53,9 @@ internal static class GenerationStorageIntegrationSmoke
             command.CommandText="DROP TABLE asset_similarity_background_signature; DROP TABLE asset_similarity_signature; DROP TABLE saved_search_catalog_identity; DROP TABLE saved_search_override; DROP TABLE saved_search; DROP TABLE generation_search_value; DROP TABLE generation_search_stage; DROP TABLE generation_search_term; DROP TABLE generation_search_document; ALTER TABLE asset_generation_metadata DROP COLUMN storage_encoding; DELETE FROM schema_migrations WHERE version>=12;";
             await command.ExecuteNonQueryAsync();
             command.CommandText="SELECT max(version) FROM schema_migrations;";
-            Require(Convert.ToInt64(await command.ExecuteScalarAsync())==11,"exact v11 migration history");
+            Require(Convert.ToInt64(await command.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture)==11,"exact v11 migration history");
             command.CommandText="SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='asset_similarity_signature';";
-            Require(Convert.ToInt64(await command.ExecuteScalarAsync())==0,"v11 contains no v16 derived table");
+            Require(Convert.ToInt64(await command.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture)==0,"v11 contains no v16 derived table");
         }
         LibraryDatabase.ClearPools();
         db=new LibraryDatabase(dbPath);

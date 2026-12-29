@@ -83,9 +83,15 @@ public sealed class TagDictionaryStore
     // writes to the app-owned directory are supported.
     private FileStream Acquire() => new(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     private string Db(string id) => Path.Combine(_root, "snapshot-" + id + ".db");
-    private static bool ValidId(string id) => id.Length == 32 &&
-        Guid.TryParseExact(id, "N", out _) && id == id.ToLowerInvariant();
-    private (string? Current, string? Previous) ReadPointer(string pointer)
+    // A canonical N-format GUID contains exactly 32 lowercase ASCII hex digits.
+    private static bool ValidId(string id)
+    {
+        if (id.Length != 32) return false;
+        foreach (char c in id)
+            if (c is not (>= '0' and <= '9' or >= 'a' and <= 'f')) return false;
+        return true;
+    }
+    private static (string? Current, string? Previous) ReadPointer(string pointer)
     {
         if (!File.Exists(pointer)) return (null, null);
         using var stream = new FileStream(pointer, FileMode.Open, FileAccess.Read, FileShare.Read);

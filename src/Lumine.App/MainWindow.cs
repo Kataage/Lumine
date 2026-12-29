@@ -16,7 +16,7 @@ using Lumine.Library;
 
 namespace Lumine.App;
 
-public sealed class MainWindow : Window
+public sealed class MainWindow : Window, IAsyncDisposable
 {
     private readonly AppDataPaths _defaultDataPaths;
     private readonly CoreResourcePolicy _resourcePolicy;
@@ -87,6 +87,7 @@ public sealed class MainWindow : Window
     private CoreViewerShell? _shell;
     private bool _closeStarted;
     private bool _closeCompleted;
+    private TaskCompletionSource<Exception?>? _closeCompletion;
     private string _productShellState = "Welcome";
     private Button? _productStateFocusOwner;
     private string _navigationDestination = "ライブラリ";
@@ -601,9 +602,6 @@ public sealed class MainWindow : Window
 
     internal bool LoadingCancellationRequestedForSmoke =>
         _openCancellation?.IsCancellationRequested == true;
-
-    internal Task RetryFailedLibraryForSmokeAsync() =>
-        RetryFailedLibraryAsync();
 
     internal Task ApplyBrowseFilterForSmokeAsync(
         BrowseFilterState state) =>
@@ -4169,7 +4167,7 @@ public sealed class MainWindow : Window
                         _savedSearchOverrideUndoName = null;
                     }
                     await FinishSavedSearchOverrideAsync(repository, controls, libraryId, undo.SavedSearchId,
-                        undone, Current, token, undoing: true);
+                        undone, Current, token: token, undoing: true);
                 }
                 return;
             }
@@ -4424,7 +4422,7 @@ public sealed class MainWindow : Window
                 _savedSearchOverrideUndoName = choice.Target.Name;
             }
             await FinishSavedSearchOverrideAsync(repository, controls, libraryId, choice.Target.Id,
-                written, Current, token, undoing: false);
+                written, Current, token: token, undoing: false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -4446,7 +4444,7 @@ public sealed class MainWindow : Window
     }
 
     private async Task FinishSavedSearchOverrideAsync(LibraryRepository repository, BrowseWorkspaceControls controls,
-        long libraryId, long id, SavedSearchOverrideResult result, Func<bool> current, CancellationToken token, bool undoing)
+        long libraryId, long id, SavedSearchOverrideResult result, Func<bool> current, bool undoing, CancellationToken token)
     {
         if (!current()) return;
         if (result.Status == SavedSearchWriteStatus.Applied)
@@ -4572,28 +4570,28 @@ public sealed class MainWindow : Window
         var builder = new StringBuilder();
 
         builder.AppendLine("Lumine v2 runtime diagnostics");
-        builder.AppendLine(
+        builder.AppendLine(CultureInfo.CurrentCulture,
             $"Data root: {_defaultDataPaths.RootPath}");
-        builder.AppendLine(
+        builder.AppendLine(CultureInfo.CurrentCulture,
             $"Database: {_defaultDataPaths.DatabasePath}");
-        builder.AppendLine(
+        builder.AppendLine(CultureInfo.CurrentCulture,
             $"Thumbnail cache: {_defaultDataPaths.ThumbnailCachePath}");
-        builder.AppendLine(
+        builder.AppendLine(CultureInfo.CurrentCulture,
             $"Settings: {_defaultDataPaths.SettingsPath}");
-        builder.AppendLine(
+        builder.AppendLine(CultureInfo.CurrentCulture,
             $"Runtime log: {_defaultDataPaths.RuntimeLogPath}");
-        builder.AppendLine(
+        builder.AppendLine(CultureInfo.CurrentCulture,
             $"Configured thumbnail storage: {_thumbnailStorageMode}");
 
         if (_host is not null)
         {
-            builder.AppendLine(
+            builder.AppendLine(CultureInfo.CurrentCulture,
                 $"Previous shutdown: {(_host.PreviousShutdownWasUnclean ? "unclean (recovery path)" : "clean / first launch")}");
 
             if (!string.IsNullOrWhiteSpace(
                     _host.SettingsWarning))
             {
-                builder.AppendLine(
+                builder.AppendLine(CultureInfo.CurrentCulture,
                     $"Settings warning: {_host.SettingsWarning}");
             }
         }
@@ -4608,7 +4606,7 @@ public sealed class MainWindow : Window
                          static pair => pair.Key,
                          StringComparer.Ordinal))
         {
-            builder.AppendLine(
+            builder.AppendLine(CultureInfo.CurrentCulture,
                 $"  {pair.Key} = {pair.Value}");
         }
 
@@ -4622,17 +4620,17 @@ public sealed class MainWindow : Window
         }
 
         builder.AppendLine();
-        builder.AppendLine(
+        builder.AppendLine(CultureInfo.CurrentCulture,
             $"Active library: {runtime.LibraryRoot}");
-        builder.AppendLine(
+        builder.AppendLine(CultureInfo.CurrentCulture,
             $"Assets: {runtime.AssetCount.ToString("N0", CultureInfo.InvariantCulture)}");
 
         if (runtime.SnapshotGenerationIngestion() is { } generation)
         {
-            builder.AppendLine(
+            builder.AppendLine(CultureInfo.CurrentCulture,
                 $"Generation ingestion: running={generation.Running}, waiting_for_owner={generation.WaitingForOwner}, stored={generation.Stored}, deferred={generation.Deferred}, sweeps={generation.CompletedSweeps}, paused={generation.PausedSlices}, busy={generation.BusySlices}, failures={generation.SliceFailures}");
             if (generation.TerminalFault is { } fault)
-                builder.AppendLine($"Generation ingestion terminal fault: {fault}");
+                builder.AppendLine(CultureInfo.CurrentCulture,$"Generation ingestion terminal fault: {fault}");
         }
         else
         {
@@ -4643,34 +4641,34 @@ public sealed class MainWindow : Window
             await runtime.ThumbnailCache.GetStatsAsync(
                 cancellationToken).ConfigureAwait(true);
 
-        builder.AppendLine(
+        builder.AppendLine(CultureInfo.CurrentCulture,
             $"Thumbnail cache files: {cacheStats.FileCount.ToString("N0", CultureInfo.InvariantCulture)}");
-        builder.AppendLine(
+        builder.AppendLine(CultureInfo.CurrentCulture,
             $"Thumbnail cache bytes: {FormatBytes(cacheStats.TotalBytes)}");
-        builder.AppendLine(
+        builder.AppendLine(CultureInfo.CurrentCulture,
             $"Interrupted thumbnail writes: {cacheStats.InterruptedWriteCount.ToString("N0", CultureInfo.InvariantCulture)}");
 
         var memoryCache =
             runtime.ThumbnailMemoryCacheStats;
-        builder.AppendLine(
+        builder.AppendLine(CultureInfo.CurrentCulture,
             $"Thumbnail storage mode: {runtime.ThumbnailStorageMode}");
-        builder.AppendLine(
+        builder.AppendLine(CultureInfo.CurrentCulture,
             $"Encoded thumbnail memory cache: {memoryCache.EntryCount.ToString("N0", CultureInfo.InvariantCulture)} entries / {FormatBytes(memoryCache.EncodedBytes)} of {FormatBytes(memoryCache.ByteLimit)}; hits={memoryCache.HitCount.ToString("N0", CultureInfo.InvariantCulture)}");
 
         var maintenance =
             runtime.ThumbnailCacheMaintenanceDiagnostics;
 
-        builder.AppendLine(
+        builder.AppendLine(CultureInfo.CurrentCulture,
             $"Cache maintenance: completed={maintenance.RunsCompleted.ToString("N0", CultureInfo.InvariantCulture)}, cancelled={maintenance.RunsCancelled.ToString("N0", CultureInfo.InvariantCulture)}, failed={maintenance.RunsFailed.ToString("N0", CultureInfo.InvariantCulture)}");
-        builder.AppendLine(
+        builder.AppendLine(CultureInfo.CurrentCulture,
             $"Cache maintenance deleted: {maintenance.FilesDeleted.ToString("N0", CultureInfo.InvariantCulture)} files / {FormatBytes(maintenance.BytesDeleted)}");
-        builder.AppendLine(
+        builder.AppendLine(CultureInfo.CurrentCulture,
             $"Cache maintenance foreground preemptions: {maintenance.ForegroundPreemptions.ToString("N0", CultureInfo.InvariantCulture)}");
 
         if (!string.IsNullOrWhiteSpace(
                 maintenance.LastError))
         {
-            builder.AppendLine(
+            builder.AppendLine(CultureInfo.CurrentCulture,
                 $"Cache maintenance last error: {maintenance.LastError}");
         }
 
@@ -4784,10 +4782,10 @@ public sealed class MainWindow : Window
                 dataPaths ?? _defaultDataPaths,
                 _resourcePolicy,
                 progress,
-                operationToken,
-                _thumbnailStorageMode,
-                BuildBrowseQuery(),
-                _fileTypePolicy);
+                cancellationToken: operationToken,
+                thumbnailStorageMode: _thumbnailStorageMode,
+                initialQuery: BuildBrowseQuery(),
+                fileTypePolicy: _fileTypePolicy);
 
             if (OpenAfterRuntimeCreatedForSmokeAsync is { } beforeCommit)
             {
@@ -5350,12 +5348,46 @@ public sealed class MainWindow : Window
 
         e.Cancel = true;
 
-        if (_closeStarted)
-        {
-            return;
-        }
+        await BeginCloseAsync();
+    }
 
+    public async ValueTask DisposeAsync()
+    {
+        var close = Dispatcher.UIThread.CheckAccess()
+            ? BeginCloseAsync()
+            : await Dispatcher.UIThread.InvokeAsync<Task<Exception?>>(BeginCloseAsync);
+        var failure = await close;
+        if (failure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
+    // Both explicit disposal and the native close event share a single
+    // ownership-drain completion; publish it before invoking any callbacks.
+    private Task<Exception?> BeginCloseAsync()
+    {
+        if (_closeCompletion is not null)
+            return _closeCompletion.Task;
+        var completion = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _closeCompletion = completion;
         _closeStarted = true;
+        _ = CloseCoreAsync(completion);
+        return completion.Task;
+    }
+
+    private async Task CloseCoreAsync(TaskCompletionSource<Exception?> completion)
+    {
+        try
+        {
+            completion.TrySetResult(await DrainAndCloseAsync());
+        }
+        catch (Exception exception)
+        {
+            completion.TrySetException(exception);
+        }
+    }
+
+    private async Task<Exception?> DrainAndCloseAsync()
+    {
         CancelSavedSearchManager();
         _openFolder.IsEnabled = false;
         _diagnostics.IsEnabled = false;
@@ -5493,6 +5525,8 @@ public sealed class MainWindow : Window
             _closeCompleted = true;
             Close();
         }
+
+        return shutdownFailure;
     }
 
     private static string FormatBytes(

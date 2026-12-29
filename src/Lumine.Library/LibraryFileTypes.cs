@@ -20,9 +20,7 @@ public static class LibraryFileTypes
 
         var candidate =
             value.Trim().ToLowerInvariant();
-        if (!candidate.StartsWith(
-                ".",
-                StringComparison.Ordinal))
+        if (!candidate.StartsWith('.'))
         {
             candidate =
                 "." + candidate;
@@ -81,9 +79,6 @@ public sealed class LibraryFileTypePolicy
                 ref _extensions)
             .Contains(
                 Path.GetExtension(path));
-
-    public string GetFormat(string path) =>
-        LibraryFileTypes.GetFormat(path);
 
     public void Update(
         IEnumerable<string> extensions)

@@ -53,7 +53,7 @@ internal static class GenerationMetadataPersistenceSmoke
         Require(await repo.RefreshGenerationMetadataAsync(refreshed, observed.CacheRevision), "refresh commits");
         Require(!await repo.RefreshGenerationMetadataAsync(doc, observed.CacheRevision), "late refresh rejected");
         var winner = await repo.GetGenerationMetadataEntryAsync(stamp) ?? throw new InvalidOperationException();
-        Require(winner.CacheRevision == 2 && winner.Document.Issues.SequenceEqual(new[]{"refresh winner"}), "winner preserved");
+        Require(winner.CacheRevision == 2 && winner.Document.Issues is ["refresh winner"], "winner preserved");
         // SQLite abort during update must leave the entire previous document and token intact.
         await using (var connection = await db.OpenConnectionAsync(CancellationToken.None))
         {
@@ -77,7 +77,7 @@ internal static class GenerationMetadataPersistenceSmoke
             await command.ExecuteNonQueryAsync();
         }
         var retained = await repo.GetGenerationMetadataEntryAsync(stamp);
-        Require(retained?.CacheRevision == 2 && retained.Document.Issues.SequenceEqual(new[]{"refresh winner"}), "rollback retains prior row");
+        Require(retained?.CacheRevision == 2 && retained.Document.Issues is ["refresh winner"], "rollback retains prior row");
         using (var cts = new CancellationTokenSource())
         {
             cts.Cancel();
@@ -140,7 +140,7 @@ internal static class GenerationMetadataPersistenceSmoke
         {
             await using var command = connection.CreateCommand();
             command.CommandText = "SELECT COUNT(*) FROM asset_generation_metadata";
-            Require(Convert.ToInt64(await command.ExecuteScalarAsync()) == 0, "delete cascade");
+            Require(Convert.ToInt64(await command.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture) == 0, "delete cascade");
         }
         // Exercise actual upgrade from v10 while preserving a real prior library record.
         await using (var connection = await reopened.OpenConnectionAsync(CancellationToken.None))
@@ -155,7 +155,7 @@ internal static class GenerationMetadataPersistenceSmoke
         {
             await using var command = connection.CreateCommand();
             command.CommandText = "SELECT COUNT(*) FROM asset_generation_metadata";
-            Require(Convert.ToInt64(await command.ExecuteScalarAsync()) == 0, "v10 migration adds empty cache");
+            Require(Convert.ToInt64(await command.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture) == 0, "v10 migration adds empty cache");
         }
         await GenerationStorageIntegrationSmoke.RunAsync(tempRoot);
         Console.WriteLine("[metadata-821-persistence] guarded storage, refresh CAS, concurrent winner, rollback, negative cache, revision, restart and migration passed");

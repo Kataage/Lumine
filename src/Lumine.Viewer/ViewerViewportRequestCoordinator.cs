@@ -7,8 +7,8 @@ namespace Lumine.Viewer;
 internal readonly record struct ViewerViewportRequestLease(
     long Revision,
     ViewerViewportRequestPlan Plan,
-    CancellationToken Token,
-    bool Changed);
+    bool Changed,
+    CancellationToken Token);
 
 internal sealed class ViewerViewportRequestCoordinator : IDisposable
 {
@@ -30,7 +30,7 @@ internal sealed class ViewerViewportRequestCoordinator : IDisposable
             return new ViewerViewportRequestLease(
                 _revision,
                 next,
-                _currentCancellation?.Token
+                Token: _currentCancellation?.Token
                     ?? new CancellationToken(canceled: true),
                 Changed: false);
         }
@@ -53,7 +53,7 @@ internal sealed class ViewerViewportRequestCoordinator : IDisposable
         return new ViewerViewportRequestLease(
             _revision,
             next,
-            _currentCancellation?.Token
+            Token: _currentCancellation?.Token
                 ?? new CancellationToken(canceled: true),
             Changed: true);
     }

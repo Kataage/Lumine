@@ -115,14 +115,14 @@ internal static partial class GenerationSearchContractSmoke
             }
         }
         var s=await Add(library.Id,"old.png",128,modified);
-        Require(await repo.StoreDiscoveredGenerationMetadataAsync(Doc(s,"old"),"old.png",token),"initial independent store");
+        Require(await repo.StoreDiscoveredGenerationMetadataAsync(Doc(s,"old"),"old.png",cancellationToken: token),"initial independent store");
         var first=await Read(s,"old.png");
         Hits(library.Id,"old"); // current cache without projection is pending, not a match
         Require(Publish(first,token)==PublishOutcome.Published,"first projection");
         Require(Publish(first,token)==PublishOutcome.Unchanged,"no-op publication");
         Hits(library.Id,"old",s.AssetId);
         var f=await Add(foreign.Id,"foreign.png",128,modified);
-        Require(await repo.StoreDiscoveredGenerationMetadataAsync(Doc(f,"old"),"foreign.png",token),"foreign store");
+        Require(await repo.StoreDiscoveredGenerationMetadataAsync(Doc(f,"old"),"foreign.png",cancellationToken: token),"foreign store");
         Require(Publish(await Read(f,"foreign.png"),token)==PublishOutcome.Published,"foreign projection");
         Hits(library.Id,"old",s.AssetId);Hits(foreign.Id,"old",f.AssetId);
         Require(await repo.RefreshDiscoveredGenerationMetadataAsync(Doc(s,"new"),"old.png",first.CacheRevision,token),"same-source refresh");
@@ -169,13 +169,13 @@ internal static partial class GenerationSearchContractSmoke
         Require(await repo.SetLibraryEnabledAsync(library.Id,false,token),"disable");Hits(library.Id,"new");
         Require(await repo.SetLibraryEnabledAsync(library.Id,true,token),"enable");Hits(library.Id,"new",s.AssetId);
         Require(await repo.UpdateTechnicalMetadataAsync(library.Id,s.AssetId,s.Revision,s.Size,s.ModifiedUtcTicks,
-            new AssetTechnicalMetadata(8,8,8,8,false,"png",conflict),token),"identity conflict");
+            new AssetTechnicalMetadata(8,8,8,8,false,"png",conflict),cancellationToken: token),"identity conflict");
         Hits(library.Id,"new");
         Require(Publish(second,token)==PublishOutcome.Rejected,"conflicting identity");
         var newer=await Add(library.Id,"renamed.png",129,modified.AddSeconds(1));
         Require(newer.AssetId==s.AssetId&&newer.Revision>s.Revision,"source revision");
         Hits(library.Id,"new");
-        Require(await repo.StoreDiscoveredGenerationMetadataAsync(Doc(newer,"latest"),"renamed.png",token),"new source store");
+        Require(await repo.StoreDiscoveredGenerationMetadataAsync(Doc(newer,"latest"),"renamed.png",cancellationToken: token),"new source store");
         var third=await Read(newer,"renamed.png");
         Require(Publish(third,token)==PublishOutcome.Published,"new revision projection");
         Hits(library.Id,"latest",s.AssetId);Hits(library.Id,"new");

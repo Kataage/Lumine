@@ -218,7 +218,7 @@ internal static class GenerationSearchQuerySmoke
             }
             // Registration is removed before reusing or returning the handle.
             using var check=c.CreateCommand();check.CommandText="SELECT 1;";
-            Require(Convert.ToInt64(check.ExecuteScalar())==1,"same connection usable after interrupt");
+            Require(Convert.ToInt64(check.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture)==1,"same connection usable after interrupt");
         }
         // Separate native leases in the same WAL catalog: cancelling a
         // search must not interrupt another reader or roll back a writer.
@@ -256,7 +256,7 @@ internal static class GenerationSearchQuerySmoke
             }
             using var check=writer.CreateCommand();
             check.CommandText="SELECT count(*) FROM generation_search_term WHERE value='cancel-isolation-831';";
-            Require(Convert.ToInt64(check.ExecuteScalar())==1,"unrelated write committed");
+            Require(Convert.ToInt64(check.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture)==1,"unrelated write committed");
             check.CommandText="DELETE FROM generation_search_term WHERE value='cancel-isolation-831';";
             Require(check.ExecuteNonQuery()==1,"fixture cleanup");
         }
@@ -268,7 +268,7 @@ internal static class GenerationSearchQuerySmoke
             using(GenerationSearchReadInterrupt.Register(c,new AssetQuery{Generation=Q(jp)},cancel.Token))
             {
                 using var first=c.CreateCommand();first.CommandText="SELECT 1;";
-                Require(Convert.ToInt64(first.ExecuteScalar())==1,"first request complete");
+                Require(Convert.ToInt64(first.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture)==1,"first request complete");
             }
             using var next=c.CreateCommand();
             next.CommandText="SELECT 0 UNION ALL SELECT id FROM assets;";

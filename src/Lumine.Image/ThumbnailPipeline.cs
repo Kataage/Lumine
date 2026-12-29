@@ -221,9 +221,9 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
                 profile,
                 priority,
                 completion,
-                cancellationToken,
-                admissionMilliseconds,
-                Stopwatch.GetTimestamp());
+                CancellationToken: cancellationToken,
+                QueueAdmissionMilliseconds: admissionMilliseconds,
+                QueuedAtTimestamp: Stopwatch.GetTimestamp());
 
         CancellationTokenSource? loanToPreempt = null;
         lock (_queueGate)
@@ -705,7 +705,7 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
         ThumbnailProfile Profile,
         ThumbnailPriority Priority,
         TaskCompletionSource<ThumbnailResult> Completion,
-        CancellationToken CancellationToken,
         double QueueAdmissionMilliseconds,
-        long QueuedAtTimestamp);
+        long QueuedAtTimestamp,
+        CancellationToken CancellationToken);
 }

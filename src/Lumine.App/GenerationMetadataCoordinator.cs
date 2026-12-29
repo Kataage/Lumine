@@ -34,8 +34,8 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
         LoadAsync(libraryId, relativePath, true, token);
 
     internal Task<GenerationMetadataLoadResult> LoadDiscoveredAsync(
-        GenerationMetadataDiscoveryItem item, CancellationToken token = default,
-        Func<bool>? canContinue = null, Action<GenerationIngestionPhase, double>? observePhase = null)
+        GenerationMetadataDiscoveryItem item, Func<bool>? canContinue = null,
+        Action<GenerationIngestionPhase, double>? observePhase = null, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(item);
         ArgumentNullException.ThrowIfNull(item.Source);
@@ -59,16 +59,16 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
         try
         {
             // Microsoft.Data.Sqlite async operations may execute synchronously. Keep work off UI.
-            return await Task.Run(() => LoadCoreAsync(libraryId, relativePath, refresh, token, discovered, canContinue, observePhase), token)
+            return await Task.Run(() => LoadCoreAsync(libraryId, relativePath, refresh, token: token, discovered: discovered, canContinue: canContinue, observePhase: observePhase), token)
                 .ConfigureAwait(false);
         }
         finally { Volatile.Write(ref _running, 0); }
     }
 
     private async Task<GenerationMetadataLoadResult> LoadCoreAsync(
-        long libraryId, string relativePath, bool refresh, CancellationToken token,
-        GenerationMetadataDiscoveryItem? discovered, Func<bool>? canContinue,
-        Action<GenerationIngestionPhase, double>? observePhase)
+        long libraryId, string relativePath, bool refresh, GenerationMetadataDiscoveryItem? discovered,
+        Func<bool>? canContinue, Action<GenerationIngestionPhase, double>? observePhase,
+        CancellationToken token)
     {
         long phaseStart = observePhase is null ? 0 : Stopwatch.GetTimestamp();
         void Mark(GenerationIngestionPhase phase)
@@ -216,11 +216,11 @@ internal sealed class GenerationMetadataCoordinator(LibraryRepository repository
             if (!Continue()) return new(GenerationMetadataLoadStatus.ForegroundPaused, null, parsed.MetadataBytesRead);
             // The read-only handle remains open until the guarded SQLite transaction completes.
             bool stored = discovered is not null
-                ? await repository.StoreDiscoveredGenerationMetadataAsync(document, discovered.RelativePath, token, observePersistence).ConfigureAwait(false)
+                ? await repository.StoreDiscoveredGenerationMetadataAsync(document, discovered.RelativePath, cancellationToken: token, observeTiming: observePersistence).ConfigureAwait(false)
                 : independent
                     ? refresh && observed is not null
                         ? await repository.RefreshDiscoveredGenerationMetadataAsync(document, relative, observed.CacheRevision, token).ConfigureAwait(false)
-                        : await repository.StoreDiscoveredGenerationMetadataAsync(document, relative, token).ConfigureAwait(false)
+                        : await repository.StoreDiscoveredGenerationMetadataAsync(document, relative, cancellationToken: token).ConfigureAwait(false)
                     : refresh && observed is not null
                         ? await repository.RefreshGenerationMetadataAsync(document, observed.CacheRevision, token).ConfigureAwait(false)
                         : await repository.StoreGenerationMetadataAsync(document, token).ConfigureAwait(false);

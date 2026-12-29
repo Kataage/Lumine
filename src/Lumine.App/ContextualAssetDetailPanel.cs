@@ -16,6 +16,9 @@ namespace Lumine.App;
 
 internal sealed class ContextualAssetDetailPanel : UserControl
 {
+    private static readonly IReadOnlyList<string> RatingLabels =
+        Array.AsReadOnly(new[] { "未設定", "★1", "★2", "★3", "★4", "★5" });
+
     private static readonly string?[] StatusValues =
     [
         null,
@@ -263,15 +266,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
                 new ComboBox
                 {
                     ItemsSource =
-                        new[]
-                        {
-                            "未設定",
-                            "★1",
-                            "★2",
-                            "★3",
-                            "★4",
-                            "★5"
-                        },
+                        RatingLabels,
                     MinWidth = 118
                 });
         _favoriteEditor =
@@ -1323,7 +1318,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         MarkDirty();
     }
 
-    private static IReadOnlyList<string> ReconcileTagNames(
+    private static string[] ReconcileTagNames(
         IReadOnlyList<string> tags,
         string previousName,
         string? replacementName) =>
@@ -2619,7 +2614,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         }
     }
 
-    private static Control CreatePublicationCard(
+    private static Border CreatePublicationCard(
         PublicationInfo publication)
     {
         // A publication's date/destination/title are the identifying
@@ -2809,7 +2804,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
                 TextWrapping.Wrap
         };
 
-    private static Control CreatePublicationMessageCard(
+    private static Border CreatePublicationMessageCard(
         string message,
         bool warning) =>
         new Border
@@ -2897,7 +2892,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         }
     }
 
-    private Control CreateRatingPicker()
+    private StackPanel CreateRatingPicker()
     {
         var panel =
             new StackPanel
@@ -2992,7 +2987,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         return panel;
     }
 
-    private Control CreateColorPicker()
+    private Grid CreateColorPicker()
     {
         var panel =
             new Grid
@@ -3412,7 +3407,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         }
     }
 
-    private static IReadOnlyList<string>
+    private static string[]
         ParseTags(
             string? text) =>
         string.IsNullOrWhiteSpace(text)
@@ -3431,11 +3426,11 @@ internal sealed class ContextualAssetDetailPanel : UserControl
                 .ToArray();
 
     private static int IndexOfValue(
-        IReadOnlyList<string?> values,
+        string?[] values,
         string? value)
     {
         for (var index = 0;
-             index < values.Count;
+             index < values.Length;
              index++)
         {
             if (string.Equals(
@@ -3451,10 +3446,10 @@ internal sealed class ContextualAssetDetailPanel : UserControl
     }
 
     private static string? ValueAt(
-        IReadOnlyList<string?> values,
+        string?[] values,
         int index) =>
         index >= 0
-        && index < values.Count
+        && index < values.Length
             ? values[index]
             : null;
 

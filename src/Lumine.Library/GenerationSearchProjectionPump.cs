@@ -57,7 +57,7 @@ public sealed class GenerationSearchProjectionPump(LibraryRepository repository,
             GenerationSearchPublishOutcome outcome;
             try
             {
-                outcome=await repository.PublishGenerationSearchAsync(item.Source,item.RelativePath,token,canRun).ConfigureAwait(false);
+                outcome=await repository.PublishGenerationSearchAsync(item.Source,item.RelativePath,cancellationToken: token,canRun: canRun).ConfigureAwait(false);
             }
             catch(InvalidDataException)
             {

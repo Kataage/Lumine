@@ -2283,54 +2283,6 @@ internal sealed class BrowseWorkspaceControls : UserControl
             ? null
             : value.Trim();
 
-    private sealed record BrowseSortChoice(
-        string Label,
-        AssetSortOrder SortOrder)
-    {
-        public static IReadOnlyList<BrowseSortChoice> All { get; } =
-        [
-            new(
-                "更新日 新しい順",
-                AssetSortOrder.ModifiedNewest),
-            new(
-                "更新日 古い順",
-                AssetSortOrder.ModifiedOldest),
-            new(
-                "作成日 新しい順",
-                AssetSortOrder.CreatedNewest),
-            new(
-                "作成日 古い順",
-                AssetSortOrder.CreatedOldest),
-            new(
-                "ファイル名 A→Z",
-                AssetSortOrder.FileNameAscending),
-            new(
-                "ファイル名 Z→A",
-                AssetSortOrder.FileNameDescending),
-            new(
-                "サイズ 大きい順",
-                AssetSortOrder.FileSizeLargest),
-            new(
-                "サイズ 小さい順",
-                AssetSortOrder.FileSizeSmallest),
-            new(
-                "評価 高い順",
-                AssetSortOrder.RatingHighest),
-            new(
-                "評価 低い順",
-                AssetSortOrder.RatingLowest),
-            new(
-                "状態 A→Z",
-                AssetSortOrder.StatusAscending),
-            new(
-                "状態 Z→A",
-                AssetSortOrder.StatusDescending)
-        ];
-
-        public override string ToString() =>
-            Label;
-    }
-
     private sealed record RatingChoice(
         string Label,
         int? Minimum)

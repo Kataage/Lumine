@@ -114,8 +114,8 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
     // Manual reconciliation shares the same mutation gate as watcher
     // batches so an explicit re-scan cannot race incremental DB updates.
     public async Task<LibraryReconcileResult> ReconcileNowAsync(
-        CancellationToken cancellationToken = default,
-        IProgress<LibraryScanProgress>? progress = null)
+        IProgress<LibraryScanProgress>? progress = null,
+        CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(
@@ -127,9 +127,9 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
         try
         {
             return await ReconcileCoreAsync(
-                cancellationToken,
+                cancellationToken: cancellationToken,
                 manualRequest: true,
-                progress)
+                progress: progress)
                 .ConfigureAwait(false);
         }
         finally
@@ -755,7 +755,7 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
         Interlocked.Increment(ref _upserts);
     }
 
-    private AssetUpsert CreateUpsert(
+    private static AssetUpsert CreateUpsert(
         string relativePath,
         string fullPath,
         bool forceSourceRevision = false)
@@ -765,7 +765,7 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
             relativePath,
             info.Length,
             new DateTimeOffset(info.LastWriteTimeUtc),
-            Format: _fileTypes.GetFormat(relativePath),
+            Format: LibraryFileTypes.GetFormat(relativePath),
             ForceSourceRevision: forceSourceRevision);
     }
 
@@ -777,7 +777,7 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
         try
         {
             _ = await ReconcileCoreAsync(
-                cancellationToken,
+                cancellationToken: cancellationToken,
                 manualRequest: false,
                 progress: null)
                 .ConfigureAwait(false);
@@ -789,9 +789,9 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
     }
 
     private async Task<LibraryReconcileResult> ReconcileCoreAsync(
-        CancellationToken cancellationToken,
         bool manualRequest,
-        IProgress<LibraryScanProgress>? progress)
+        IProgress<LibraryScanProgress>? progress,
+        CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _reconciliations);
 

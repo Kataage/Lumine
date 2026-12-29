@@ -75,7 +75,7 @@ internal static partial class GenerationSearchContractSmoke
                 if(foreground.Count<100000){foreground.Add(Stopwatch.GetElapsedTime(tick).TotalMilliseconds);if(during)overlapping++;}
                 try{await Task.Delay(20,stop.Token);}catch(OperationCanceledException) when(stop.IsCancellationRequested){break;}
             }
-        });
+        }, CancellationToken.None);
         int published=0,attempted=0;
         resources=new Resources(process,dbPath);watch.Restart();
         try
@@ -193,7 +193,7 @@ internal static partial class GenerationSearchContractSmoke
                 if(updatePages.Count<100000){updatePages.Add(Stopwatch.GetElapsedTime(tick).TotalMilliseconds);if(during)updateOverlap++;}
                 try{await Task.Delay(5,updateStop.Token);}catch(OperationCanceledException) when(updateStop.IsCancellationRequested){break;}
             }
-        });
+        }, CancellationToken.None);
         resources=new Resources(process,dbPath);watch.Restart();
         try
         {
@@ -215,10 +215,10 @@ internal static partial class GenerationSearchContractSmoke
                 {
                     Require(await repo.RefreshDiscoveredGenerationMetadataAsync(edited,item.Path,entry!.CacheRevision,token),"refresh edit");
                     long tick=Stopwatch.GetTimestamp();
-                    Require(await repo.PublishGenerationSearchAsync(d.Source,item.Path,token)==GenerationSearchPublishOutcome.Published,"publish edit");
+                    Require(await repo.PublishGenerationSearchAsync(d.Source,item.Path,cancellationToken: token)==GenerationSearchPublishOutcome.Published,"publish edit");
                     replacements.Add(Stopwatch.GetElapsedTime(tick).TotalMilliseconds);
                     tick=Stopwatch.GetTimestamp();
-                    Require(await repo.PublishGenerationSearchAsync(d.Source,item.Path,token)==GenerationSearchPublishOutcome.Unchanged,"repeat edit");
+                    Require(await repo.PublishGenerationSearchAsync(d.Source,item.Path,cancellationToken: token)==GenerationSearchPublishOutcome.Unchanged,"repeat edit");
                     noops.Add(Stopwatch.GetElapsedTime(tick).TotalMilliseconds);
                 }
                 finally{Volatile.Write(ref updating,0);}
@@ -235,7 +235,7 @@ internal static partial class GenerationSearchContractSmoke
                 {
                     Require(await repo.RefreshDiscoveredGenerationMetadataAsync(d,item.Path,entry!.CacheRevision,token),"refresh restore");
                     long tick=Stopwatch.GetTimestamp();
-                    Require(await repo.PublishGenerationSearchAsync(d.Source,item.Path,token)==GenerationSearchPublishOutcome.Published,"publish restore");
+                    Require(await repo.PublishGenerationSearchAsync(d.Source,item.Path,cancellationToken: token)==GenerationSearchPublishOutcome.Published,"publish restore");
                     replacements.Add(Stopwatch.GetElapsedTime(tick).TotalMilliseconds);
                 }
                 finally{Volatile.Write(ref updating,0);}

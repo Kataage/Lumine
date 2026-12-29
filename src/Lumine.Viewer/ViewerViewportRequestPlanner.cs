@@ -43,15 +43,8 @@ internal static class ViewerViewportRequestPlanner
         int scrollDirection,
         int maxImminentAssets)
     {
-        if (assetCount < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(assetCount));
-        }
-
-        if (columns <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(columns));
-        }
+        ArgumentOutOfRangeException.ThrowIfNegative(assetCount);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(columns);
 
         if (scrollDirection is not (-1 or 1))
         {

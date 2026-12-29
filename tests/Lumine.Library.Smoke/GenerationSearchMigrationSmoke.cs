@@ -79,7 +79,7 @@ internal static class GenerationSearchMigrationSmoke
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_document")=="0","no startup backfill");
         Require(await ScalarAsync(db,"SELECT count(*) FROM generation_search_term")=="0","no startup dictionary");
         var metadata=await repo.GetUserMetadataAsync(library.Id,asset.Id);
-        Require(metadata is {Rating:4,Favorite:true,Notes:"keep"}&&metadata.Tags.SequenceEqual(new[]{"共通"}),"user metadata retained");
+        Require(metadata is {Rating:4,Favorite:true,Notes:"keep"}&&metadata.Tags is ["共通"],"user metadata retained");
         var cached=await repo.GetDiscoveredGenerationMetadataEntryAsync(stamp,relative);
         Require(cached?.Document.Stages.Single().SeedDecimal=="18446744073709551615","cached typed values retained");
         long horizon=await repo.GetGenerationMetadataDiscoveryHorizonAsync();

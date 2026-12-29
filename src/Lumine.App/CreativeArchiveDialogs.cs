@@ -127,7 +127,7 @@ internal sealed class CreativePublicationPixivMetadataEditor
 
     internal IReadOnlyList<string>
         AgeRestrictionOptionsForSmoke =>
-        AgeRestrictionLabels;
+        _ageRestriction.ItemsSource?.OfType<string>().ToArray() ?? [];
 
     internal string SelectedAgeRestrictionForSmoke =>
         _ageRestriction.SelectedItem as string
@@ -314,9 +314,6 @@ internal sealed class CreativePublicationOrderEditor
     internal bool MoveSelectedUpForSmoke() =>
         MoveSelected(-1);
 
-    internal bool MoveSelectedDownForSmoke() =>
-        MoveSelected(1);
-
     internal bool MoveUpEnabledForSmoke =>
         _moveUp.IsEnabled;
 
@@ -436,9 +433,8 @@ internal static class CreativeArchiveDialogs
             new ComboBox
             {
                 ItemsSource =
-                    new[] { "Workに紐付けない" }
-                        .Concat(works.Select(
-                            static item => item.Title))
+                    works.Select(static item => item.Title)
+                        .Prepend("Workに紐付けない")
                         .ToArray(),
                 SelectedIndex = 0
             };
@@ -590,7 +586,7 @@ internal static class CreativeArchiveDialogs
             string title,
             string fieldLabel,
             CreativeSelectionPreview selection,
-            IReadOnlyList<(long Id, string Label)> targets)
+            (long Id, string Label)[] targets)
     {
         ArgumentNullException.ThrowIfNull(owner);
         ArgumentNullException.ThrowIfNull(selection);
@@ -605,7 +601,7 @@ internal static class CreativeArchiveDialogs
                                 item.Label)
                         .ToArray(),
                 SelectedIndex =
-                    targets.Count > 0
+                    targets.Length > 0
                         ? 0
                         : -1
             };
@@ -635,7 +631,7 @@ internal static class CreativeArchiveDialogs
                 {
                     if (target.SelectedIndex < 0
                         || target.SelectedIndex
-                            >= targets.Count)
+                            >= targets.Length)
                     {
                         status.Text =
                             "追加先を選択してください。";
@@ -812,9 +808,8 @@ internal static class CreativeArchiveDialogs
             new ComboBox
             {
                 ItemsSource =
-                    new[] { "関連作品なし" }
-                        .Concat(works.Select(
-                            static item => item.Title))
+                    works.Select(static item => item.Title)
+                        .Prepend("関連作品なし")
                         .ToArray(),
                 SelectedIndex = 0
             };
@@ -937,14 +932,12 @@ internal static class CreativeArchiveDialogs
                         .ToArray();
 
             account.ItemsSource =
-                new[] { "アカウントなし" }
-                    .Concat(
-                        selectedAccounts.Select(
-                            static item =>
-                                string.IsNullOrWhiteSpace(
-                                    item.AccountIdentifier)
-                                    ? item.DisplayName
-                                    : $"{item.DisplayName} · {item.AccountIdentifier}"))
+                selectedAccounts.Select(
+                        static item =>
+                            string.IsNullOrWhiteSpace(item.AccountIdentifier)
+                                ? item.DisplayName
+                                : $"{item.DisplayName} · {item.AccountIdentifier}")
+                    .Prepend("アカウントなし")
                     .Append(
                         "新しいアカウントを登録")
                     .ToArray();

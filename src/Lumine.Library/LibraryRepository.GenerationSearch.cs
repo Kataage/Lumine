@@ -34,8 +34,8 @@ public sealed partial class LibraryRepository
     // projection values or open image files. Decode outside the write
     // transaction, then recheck the exact observed envelope.
     public async Task<GenerationSearchPublishOutcome> PublishGenerationSearchAsync(
-        SourceStamp source,string expectedRelativePath,CancellationToken cancellationToken=default,
-        Func<bool>? canRun=null)
+        SourceStamp source,string expectedRelativePath,Func<bool>? canRun=null,
+        CancellationToken cancellationToken=default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedRelativePath);
         cancellationToken.ThrowIfCancellationRequested();
@@ -47,11 +47,11 @@ public sealed partial class LibraryRepository
         var entry=await GetDiscoveredGenerationMetadataEntryAsync(source,expectedRelativePath,cancellationToken)
             .ConfigureAwait(false);
         if(entry is null)return GenerationSearchPublishOutcome.Rejected;
-        return await PublishGenerationSearchEntryAsync(entry,expectedRelativePath,cancellationToken,canRun).ConfigureAwait(false);
+        return await PublishGenerationSearchEntryAsync(entry,expectedRelativePath,token: cancellationToken,canRun: canRun).ConfigureAwait(false);
     }
 
     private async Task<GenerationSearchPublishOutcome> PublishGenerationSearchEntryAsync(
-        GenerationMetadataCacheEntry entry,string expectedRelativePath,CancellationToken token,Func<bool>? canRun)
+        GenerationMetadataCacheEntry entry,string expectedRelativePath,Func<bool>? canRun,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var d=entry.Document;var s=d.Source;

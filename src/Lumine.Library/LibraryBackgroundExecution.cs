@@ -234,7 +234,7 @@ public sealed class LibraryService
                 expectedFileSize,
                 expectedModifiedAtUtcTicks,
                 metadata,
-                token),
+                cancellationToken: token),
             cancellationToken);
 
     /// <summary>
@@ -762,14 +762,14 @@ public sealed class LibraryService
 
     public Task<WindowsLibrarySyncSession> StartWindowsSyncAsync(
         long libraryId,
-        CancellationToken cancellationToken = default,
         IProgress<LibraryScanProgress>? progress = null,
-        Action<string>? reportBootstrapStage = null) =>
+        Action<string>? reportBootstrapStage = null,
+        CancellationToken cancellationToken = default) =>
         LibraryBackgroundExecution.RunAsync(
             token => _syncService.StartAsync(
                 libraryId,
-                token,
-                progress,
-                reportBootstrapStage),
+                cancellationToken: token,
+                progress: progress,
+                reportBootstrapStage: reportBootstrapStage),
             cancellationToken);
 }
