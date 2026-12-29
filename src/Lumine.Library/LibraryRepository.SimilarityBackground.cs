@@ -73,7 +73,11 @@ public sealed class SimilarityBackgroundSnapshot
         return new(CatalogIdentity,LibraryId,SimilarityDescriptorContract.Version,SimilarityBackgroundDescriptorContract.Version,
             PrimaryReady,Analyzed,Transparent,Convert.ToHexString(digest.GetHashAndReset()));
     }
-    public SimilarityCandidateResult Search(long assetId,long revision,SimilarityQueryPolicy policy,CancellationToken token=default)
+    public SimilarityCandidateResult Search(long assetId,long revision,SimilarityQueryPolicy policy,CancellationToken token=default)=>
+        Search(assetId,revision,policy,null,token);
+
+    public SimilarityCandidateResult Search(long assetId,long revision,SimilarityQueryPolicy policy,
+        SimilarityCandidate? after,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(assetId);
@@ -105,7 +109,7 @@ public sealed class SimilarityBackgroundSnapshot
                 (policy.P255Radius is int rq&&d.P255<=rq))continue;
             opposite[loaded++]=new(row.AssetId,row.Revision,transparent?row.Primary:row.Alternate!.Value);
         }
-        return SimilarityCandidateSearch.Search(opposite.AsSpan(0,loaded),assetId,q.Alternate??q.Primary,policy,token);
+        return SimilarityCandidateSearch.Search(opposite.AsSpan(0,loaded),assetId,q.Alternate??q.Primary,policy,after,token);
     }
 }
 

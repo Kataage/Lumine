@@ -118,7 +118,11 @@ public sealed class SimilarityCatalogSnapshot
     // Original descriptor and displayed revision must match this snapshot.
     public SimilarityGeometrySearchResult SearchGeometry(long assetId,long revision,
         IReadOnlyList<SimilarityFingerprint> variants,SimilarityGeometryQueryPolicy policy,
-        CancellationToken token=default)
+        CancellationToken token=default)=>SearchGeometry(assetId,revision,variants,policy,null,token);
+
+    public SimilarityGeometrySearchResult SearchGeometry(long assetId,long revision,
+        IReadOnlyList<SimilarityFingerprint> variants,SimilarityGeometryQueryPolicy policy,
+        SimilarityGeometryCandidate? after,CancellationToken token=default)
     {
         ArgumentNullException.ThrowIfNull(variants);
         token.ThrowIfCancellationRequested();
@@ -134,7 +138,7 @@ public sealed class SimilarityCatalogSnapshot
             {
                 if(row.SourceRevision!=revision||row.Fingerprint!=keys[0])
                     throw new InvalidOperationException("Query source differs from snapshot.");
-                return SimilarityGeometrySearch.Search(_rows,assetId,keys,policy,token);
+                return SimilarityGeometrySearch.Search(_rows,assetId,keys,policy,after,token);
             }
             if(row.AssetId<assetId)lo=m+1;else hi=m-1;
         }
@@ -144,7 +148,10 @@ public sealed class SimilarityCatalogSnapshot
     // Query only a ready source from THIS snapshot; callers cannot mix an
     // external fingerprint or stale query revision into the snapshot.
     public SimilarityCandidateResult Search(long assetId,SimilarityQueryPolicy policy,
-        CancellationToken token=default)
+        CancellationToken token=default)=>Search(assetId,policy,null,token);
+
+    public SimilarityCandidateResult Search(long assetId,SimilarityQueryPolicy policy,
+        SimilarityCandidate? after,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(assetId);
@@ -153,7 +160,7 @@ public sealed class SimilarityCatalogSnapshot
         {
             int m=lo+(hi-lo)/2;
             if(_rows[m].AssetId==assetId)
-                return SimilarityCandidateSearch.Search(_rows,assetId,_rows[m].Fingerprint,policy,token);
+                return SimilarityCandidateSearch.Search(_rows,assetId,_rows[m].Fingerprint,policy,after,token);
             if(_rows[m].AssetId<assetId)lo=m+1;else hi=m-1;
         }
         throw new InvalidOperationException("Query source is not ready in this snapshot.");

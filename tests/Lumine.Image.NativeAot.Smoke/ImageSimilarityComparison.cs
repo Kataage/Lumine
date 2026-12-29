@@ -899,7 +899,7 @@ internal static class ImageSimilarityComparison
         }
         var top=expected.OrderBy(x=>x.NormalizedRank).ThenBy(x=>x.P255Distance)
             .ThenBy(x=>x.P63Distance).ThenBy(x=>x.HypothesisId).ThenBy(x=>x.AssetId)
-            .Take(Lumine.Core.Similarity.SimilarityCandidateSearch.MaxResults).ToArray();
+            .ToArray();
         var watch=Stopwatch.StartNew();
         var actual=Lumine.Core.Similarity.SimilarityGeometrySearch.Search(rows,1,variants,new(6,10,64));
         double ms=watch.Elapsed.TotalMilliseconds;
@@ -907,7 +907,7 @@ internal static class ImageSimilarityComparison
         Console.WriteLine(FormattableString.Invariant($"[similarity-843-geometry-search] PASS rotations={rotations} rows={n} hypotheses=17 matches={actual.MatchCount} scan_ms={ms:F3} excludes_decode_and_oracle=true"));
         var preferredTop=expected.OrderBy(x=>x.HypothesisId==0).ThenBy(x=>x.NormalizedRank).ThenBy(x=>x.P255Distance)
             .ThenBy(x=>x.P63Distance).ThenBy(x=>x.HypothesisId).ThenBy(x=>x.AssetId)
-            .Take(Lumine.Core.Similarity.SimilarityCandidateSearch.MaxResults).ToArray();
+            .ToArray();
         var preferredBase=Lumine.Core.Similarity.SimilarityGeometrySearch.Search(rows,1,variants,
             new Lumine.Core.Similarity.SimilarityGeometryQueryPolicy(6,10,64){PreferTransformedHypotheses=true});
         Require(preferredBase.MatchCount==expected.Count&&preferredBase.Candidates.SequenceEqual(preferredTop.Take(64)),
@@ -926,6 +926,41 @@ internal static class ImageSimilarityComparison
             Require(preferred.MatchCount==expected.Count&&preferred.Candidates.SequenceEqual(preferredTop.Take(limit))&&
                 preferred.Candidates.Take(64).SequenceEqual(preferredBase.Candidates),"400k expanded transformed preference oracle and unchanged prefix");
             Console.WriteLine(FormattableString.Invariant($"[similarity-843-geometry-expanded] PASS rows={n} matches={expanded.MatchCount} top={expanded.Candidates.Count} normal_ms={normalMs:F3} preferred_ms={preferredMs:F3} excludes_decode_and_oracle=true"));
+        }
+        foreach(bool prefer in new[]{false,true})
+        {
+            var ordered=prefer?preferredTop:top;
+            long consumed=0;
+            Lumine.Core.Similarity.SimilarityGeometryCandidate? cursor=null;
+            foreach(int limit in new[]{64,128,256,64})
+            {
+                watch.Restart();
+                var page=Lumine.Core.Similarity.SimilarityGeometrySearch.Search(rows,1,variants,
+                    new Lumine.Core.Similarity.SimilarityGeometryQueryPolicy(6,10,limit){PreferTransformedHypotheses=prefer},after:cursor);
+                double pageMs=watch.Elapsed.TotalMilliseconds;
+                Require(page.MatchCount==expected.Count&&page.SkippedCount==consumed&&
+                    page.Candidates.SequenceEqual(ordered.Skip((int)consumed).Take(limit))&&page.HasMore,
+                    "400k geometry cursor pages with full evidence");
+                consumed+=page.Candidates.Count;cursor=page.NextAfter;
+                Console.WriteLine(FormattableString.Invariant($"[similarity-843-geometry-page] PASS rows={n} prefer={prefer} consumed={consumed} scan_ms={pageMs:F3}"));
+            }
+            var tail=Lumine.Core.Similarity.SimilarityGeometrySearch.Search(rows,1,variants,
+                new Lumine.Core.Similarity.SimilarityGeometryQueryPolicy(6,10,256){PreferTransformedHypotheses=prefer},
+                after:ordered[^4]);
+            Require(tail.SkippedCount==ordered.Length-3&&tail.Candidates.SequenceEqual(ordered.TakeLast(3))&&
+                !tail.HasMore&&tail.NextAfter is null,"geometry deep cursor tail");
+            bool rejected=false;
+            try{_=Lumine.Core.Similarity.SimilarityGeometrySearch.Search(rows,1,variants,
+                new Lumine.Core.Similarity.SimilarityGeometryQueryPolicy(6,10,64){PreferTransformedHypotheses=prefer},
+                after:cursor!.Value with{SourceRevision=999});}
+            catch(InvalidOperationException){rejected=true;}
+            Require(rejected,"geometry changed cursor revision rejected");
+            using var cancelPage=new CancellationTokenSource();cancelPage.Cancel();
+            bool cancelled=false;
+            try{_=Lumine.Core.Similarity.SimilarityGeometrySearch.Search(rows,1,variants,
+                new Lumine.Core.Similarity.SimilarityGeometryQueryPolicy(6,10,64){PreferTransformedHypotheses=prefer},cursor,cancelPage.Token);}
+            catch(OperationCanceledException){cancelled=true;}
+            Require(cancelled,"geometry cancelled cursor request");
         }
     }
 

@@ -43,13 +43,13 @@ internal sealed record SimilarityRelationActionResult(SimilarityRelationActionSt
 
 internal sealed record SimilarityQueryObservation(SimilaritySourceStamp Source,SimilaritySnapshotEvidence Snapshot);
 internal sealed record SimilarityNearQueryResult(SimilarityVisualPairStatus Status,
-    SimilarityCandidateResult? Results=null,SimilarityQueryObservation? Observation=null);
+    SimilarityCandidateResult? Results=null,SimilarityQueryObservation? Observation=null,SimilarityQueryPolicy? Policy=null);
 internal sealed record SimilarityGeometryQueryResult(SimilarityVisualPairStatus Status,
     SimilarityGeometrySearchResult? Results=null,long Total=0,long Ready=0,long Unsupported=0,long Invalid=0,long Unknown=0,
-    SimilarityQueryObservation? Observation=null);
+    SimilarityQueryObservation? Observation=null,SimilarityGeometryQueryPolicy? Policy=null);
 internal sealed record SimilarityBackgroundObservation(SimilaritySourceStamp Source,SimilarityBackgroundSnapshotEvidence Snapshot);
 internal sealed record SimilarityBackgroundQueryResult(SimilarityVisualPairStatus Status,
-    SimilarityCandidateResult? Results=null,SimilarityBackgroundObservation? Observation=null);
+    SimilarityCandidateResult? Results=null,SimilarityBackgroundObservation? Observation=null,SimilarityQueryPolicy? Policy=null);
 internal enum SimilarityObservationStatus { MatchesCatalogEvidence, RefreshRequired, SourceUnavailable, Busy }
 
 // Explicit single-asset or pair operation only. No constructor I/O, automatic scan,
@@ -416,15 +416,22 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
 
     // Explicit query-side variant scan. No candidate file IO, no stored
     // transformed index, no reverse-crop or complete-recall claim.
+    internal Task<SimilarityGeometryQueryResult> FindGeometryCandidatesAsync(
+        string catalogIdentity,long libraryId,long assetId,long revision,
+        SimilarityGeometryQueryPolicy policy,CancellationToken token=default)=>
+        FindGeometryCandidatesAsync(catalogIdentity,libraryId,assetId,revision,policy,null,token);
+
     internal async Task<SimilarityGeometryQueryResult> FindGeometryCandidatesAsync(
         string catalogIdentity,long libraryId,long assetId,long revision,
-        SimilarityGeometryQueryPolicy policy,CancellationToken token=default)
+        SimilarityGeometryQueryPolicy policy,SimilarityGeometryQueryResult? previous,CancellationToken token=default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(catalogIdentity);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(assetId);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(revision);
         token.ThrowIfCancellationRequested();
+        if(previous is not null&&(previous.Policy!=policy||previous.Observation is null||previous.Results?.NextAfter is null))
+            return new(SimilarityVisualPairStatus.CatalogChanged);
         if(!await Owner.WaitAsync(0,token).ConfigureAwait(false))
             return new(SimilarityVisualPairStatus.Busy);
         try
@@ -433,7 +440,8 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
             {
                 var stamp=await repository.GetSimilaritySourceStampAsync(libraryId,assetId,token).ConfigureAwait(false);
                 if(stamp is null)return new SimilarityGeometryQueryResult(SimilarityVisualPairStatus.SourceUnavailable);
-                if(stamp.CatalogIdentity!=catalogIdentity||stamp.Revision!=revision)
+                if(stamp.CatalogIdentity!=catalogIdentity||stamp.Revision!=revision||
+                    (previous is not null&&previous.Observation!.Source!=stamp))
                     return new(SimilarityVisualPairStatus.CatalogChanged);
                 if(!TryResolve(stamp,out string path))return new(SimilarityVisualPairStatus.SourceUnavailable);
                 try
@@ -449,15 +457,21 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                             var snapshot=await repository.LoadSimilaritySnapshotAsync(libraryId,ct).ConfigureAwait(false);
                             if(snapshot.CatalogIdentity!=catalogIdentity)
                                 return new(SimilarityVisualPairStatus.CatalogChanged);
+                            var evidence=snapshot.GetEvidence(ct);
+                            if(previous is not null&&previous.Observation!.Snapshot!=evidence)
+                                return new(SimilarityVisualPairStatus.CatalogChanged);
                             SimilarityGeometrySearchResult found;
-                            try{found=snapshot.SearchGeometry(assetId,revision,variants,policy,ct);}
+                            try{found=snapshot.SearchGeometry(assetId,revision,variants,policy,previous?.Results?.NextAfter,ct);}
                             catch(InvalidOperationException){return new(SimilarityVisualPairStatus.CatalogChanged);}
+                            if(previous?.Results is { } prior&&
+                                (found.SkippedCount!=prior.SkippedCount+prior.Candidates.Count||found.MatchCount!=prior.MatchCount))
+                                return new(SimilarityVisualPairStatus.CatalogChanged);
                             if(!TryResolve(stamp,out string current)||!string.Equals(path,current,StringComparison.Ordinal)||
                                 await repository.GetSimilaritySourceStampAsync(libraryId,assetId,ct).ConfigureAwait(false)!=stamp)
                                 return new(SimilarityVisualPairStatus.CatalogChanged);
                             return new(SimilarityVisualPairStatus.Compared,found,snapshot.TotalAssets,snapshot.Ready,
                                 snapshot.Unsupported,snapshot.Invalid,snapshot.Unknown,
-                                new SimilarityQueryObservation(stamp,snapshot.GetEvidence(ct)));
+                                new SimilarityQueryObservation(stamp,evidence),policy);
                         },token: token,includeDetailedGrid:true).ConfigureAwait(false);
                 }
                 catch(IOException){return new(SimilarityVisualPairStatus.SourceUnavailable);}
@@ -470,15 +484,22 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
     // Ordinary near search: no decoding, candidate file reads or new writes.
     // Bind query stamp and ready revision; hold the source while reading
     // the catalog and producing the historical observation.
+    internal Task<SimilarityNearQueryResult> FindNearCandidatesAsync(
+        string catalogIdentity,long libraryId,long assetId,long revision,
+        SimilarityQueryPolicy policy,CancellationToken token=default)=>
+        FindNearCandidatesAsync(catalogIdentity,libraryId,assetId,revision,policy,null,token);
+
     internal async Task<SimilarityNearQueryResult> FindNearCandidatesAsync(
         string catalogIdentity,long libraryId,long assetId,long revision,
-        SimilarityQueryPolicy policy,CancellationToken token=default)
+        SimilarityQueryPolicy policy,SimilarityNearQueryResult? previous,CancellationToken token=default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(catalogIdentity);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(assetId);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(revision);
         token.ThrowIfCancellationRequested();
+        if(previous is not null&&(previous.Policy!=policy||previous.Observation is null||previous.Results?.NextAfter is null))
+            return new(SimilarityVisualPairStatus.CatalogChanged);
         if(!await Owner.WaitAsync(0,token).ConfigureAwait(false))
             return new(SimilarityVisualPairStatus.Busy);
         try
@@ -487,7 +508,8 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
             {
                 var stamp=await repository.GetSimilaritySourceStampAsync(libraryId,assetId,token).ConfigureAwait(false);
                 if(stamp is null)return new SimilarityNearQueryResult(SimilarityVisualPairStatus.SourceUnavailable);
-                if(stamp.CatalogIdentity!=catalogIdentity||stamp.Revision!=revision)
+                if(stamp.CatalogIdentity!=catalogIdentity||stamp.Revision!=revision||
+                    (previous is not null&&previous.Observation!.Source!=stamp))
                     return new(SimilarityVisualPairStatus.CatalogChanged);
                 if(!TryResolve(stamp,out string path))return new(SimilarityVisualPairStatus.SourceUnavailable);
                 try
@@ -497,12 +519,19 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                     var snapshot=await repository.LoadSimilaritySnapshotAsync(libraryId,token).ConfigureAwait(false);
                     if(snapshot.CatalogIdentity!=catalogIdentity||!snapshot.ContainsReadyRevision(assetId,revision))
                         return new(SimilarityVisualPairStatus.CatalogChanged);
-                    var result=snapshot.Search(assetId,policy,token);
                     var evidence=snapshot.GetEvidence(token);
+                    if(previous is not null&&previous.Observation!.Snapshot!=evidence)
+                        return new(SimilarityVisualPairStatus.CatalogChanged);
+                    SimilarityCandidateResult result;
+                    try{result=snapshot.Search(assetId,policy,previous?.Results?.NextAfter,token);}
+                    catch(InvalidOperationException){return new(SimilarityVisualPairStatus.CatalogChanged);}
+                    if(previous?.Results is { } prior&&
+                        (result.SkippedCount!=prior.SkippedCount+prior.Candidates.Count||result.MatchCount!=prior.MatchCount))
+                        return new(SimilarityVisualPairStatus.CatalogChanged);
                     if(!MatchesGuard(guard,path,stamp,token)||
                         await repository.GetSimilaritySourceStampAsync(libraryId,assetId,token).ConfigureAwait(false)!=stamp)
                         return new(SimilarityVisualPairStatus.CatalogChanged);
-                    return new(SimilarityVisualPairStatus.Compared,result,new(stamp,evidence));
+                    return new(SimilarityVisualPairStatus.Compared,result,new(stamp,evidence),policy);
                 }
                 catch(IOException){return new(SimilarityVisualPairStatus.SourceUnavailable);}
                 catch(UnauthorizedAccessException){return new(SimilarityVisualPairStatus.SourceUnavailable);}
@@ -511,15 +540,22 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
         finally{Owner.Release();}
     }
 
+    internal Task<SimilarityBackgroundQueryResult> FindBackgroundCandidatesAsync(
+        string catalogIdentity,long libraryId,long assetId,long revision,
+        SimilarityQueryPolicy policy,CancellationToken token=default)=>
+        FindBackgroundCandidatesAsync(catalogIdentity,libraryId,assetId,revision,policy,null,token);
+
     internal async Task<SimilarityBackgroundQueryResult> FindBackgroundCandidatesAsync(
         string catalogIdentity,long libraryId,long assetId,long revision,
-        SimilarityQueryPolicy policy,CancellationToken token=default)
+        SimilarityQueryPolicy policy,SimilarityBackgroundQueryResult? previous,CancellationToken token=default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(catalogIdentity);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(assetId);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(revision);
         token.ThrowIfCancellationRequested();
+        if(previous is not null&&(previous.Policy!=policy||previous.Observation is null||previous.Results?.NextAfter is null))
+            return new(SimilarityVisualPairStatus.CatalogChanged);
         if(!await Owner.WaitAsync(0,token).ConfigureAwait(false))
             return new(SimilarityVisualPairStatus.Busy);
         try
@@ -528,7 +564,8 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
             {
                 var stamp=await repository.GetSimilaritySourceStampAsync(libraryId,assetId,token).ConfigureAwait(false);
                 if(stamp is null)return new SimilarityBackgroundQueryResult(SimilarityVisualPairStatus.SourceUnavailable);
-                if(stamp.CatalogIdentity!=catalogIdentity||stamp.Revision!=revision)
+                if(stamp.CatalogIdentity!=catalogIdentity||stamp.Revision!=revision||
+                    (previous is not null&&previous.Observation!.Source!=stamp))
                     return new(SimilarityVisualPairStatus.CatalogChanged);
                 if(!TryResolve(stamp,out string path))return new(SimilarityVisualPairStatus.SourceUnavailable);
                 try
@@ -538,12 +575,19 @@ internal sealed class SimilarityAnalysisCoordinator(LibraryRepository repository
                     var snapshot=await repository.LoadSimilarityBackgroundSnapshotAsync(libraryId,token).ConfigureAwait(false);
                     if(snapshot.CatalogIdentity!=catalogIdentity)return new(SimilarityVisualPairStatus.CatalogChanged);
                     if(!snapshot.ContainsReadyRevision(assetId,revision))return new(SimilarityVisualPairStatus.SourceUnavailable);
-                    var result=snapshot.Search(assetId,revision,policy,token);
                     var evidence=snapshot.GetEvidence(token);
+                    if(previous is not null&&previous.Observation!.Snapshot!=evidence)
+                        return new(SimilarityVisualPairStatus.CatalogChanged);
+                    SimilarityCandidateResult result;
+                    try{result=snapshot.Search(assetId,revision,policy,previous?.Results?.NextAfter,token);}
+                    catch(InvalidOperationException){return new(SimilarityVisualPairStatus.CatalogChanged);}
+                    if(previous?.Results is { } prior&&
+                        (result.SkippedCount!=prior.SkippedCount+prior.Candidates.Count||result.MatchCount!=prior.MatchCount))
+                        return new(SimilarityVisualPairStatus.CatalogChanged);
                     if(!MatchesGuard(guard,path,stamp,token)||
                         await repository.GetSimilaritySourceStampAsync(libraryId,assetId,token).ConfigureAwait(false)!=stamp)
                         return new(SimilarityVisualPairStatus.CatalogChanged);
-                    return new(SimilarityVisualPairStatus.Compared,result,new(stamp,evidence));
+                    return new(SimilarityVisualPairStatus.Compared,result,new(stamp,evidence),policy);
                 }
                 catch(IOException){return new(SimilarityVisualPairStatus.SourceUnavailable);}
                 catch(UnauthorizedAccessException){return new(SimilarityVisualPairStatus.SourceUnavailable);}

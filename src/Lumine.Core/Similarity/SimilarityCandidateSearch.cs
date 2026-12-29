@@ -27,10 +27,17 @@ public readonly record struct SimilarityCandidate(
     long AssetId, long SourceRevision, SimilarityDistances Distances,
     int NormalizedRank, int MatchedMetrics);
 
+// Value-type specializations keep the first-page hot loop independent of
+// cursor bookkeeping, while both paths share the exact same scan and ordering.
+internal readonly struct SimilarityFirstPage { }
+internal readonly struct SimilarityAfterPage { }
+
 public sealed record SimilarityCandidateResult(
     long MatchCount, IReadOnlyList<SimilarityCandidate> Candidates)
 {
-    public bool HasMore => MatchCount > Candidates.Count;
+    public long SkippedCount { get; init; }
+    public bool HasMore => MatchCount > SkippedCount + Candidates.Count;
+    public SimilarityCandidate? NextAfter => HasMore && Candidates.Count != 0 ? Candidates[^1] : null;
 }
 
 /// <summary>
@@ -51,7 +58,24 @@ public static class SimilarityCandidateSearch
         long queryAssetId,
         SimilarityFingerprint query,
         SimilarityQueryPolicy policy,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        Search(rows, queryAssetId, query, policy, null, cancellationToken);
+
+    public static SimilarityCandidateResult Search(
+        ReadOnlySpan<SimilarityCandidateRow> rows,
+        long queryAssetId,
+        SimilarityFingerprint query,
+        SimilarityQueryPolicy policy,
+        SimilarityCandidate? after,
+        CancellationToken cancellationToken = default) =>
+        after is { } cursor
+            ? Scan<SimilarityAfterPage>(rows, queryAssetId, query, policy, cursor, cancellationToken)
+            : Scan<SimilarityFirstPage>(rows, queryAssetId, query, policy, default, cancellationToken);
+
+    private static SimilarityCandidateResult Scan<TPage>(
+        ReadOnlySpan<SimilarityCandidateRow> rows, long queryAssetId, SimilarityFingerprint query,
+        SimilarityQueryPolicy policy, SimilarityCandidate after, CancellationToken cancellationToken)
+        where TPage : struct
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(queryAssetId);
@@ -67,7 +91,10 @@ public static class SimilarityCandidateSearch
             throw new ArgumentOutOfRangeException(nameof(policy), "Invalid explicit candidate policy.");
 
         var queue = new PriorityQueue<SimilarityCandidate, (int, int, int, int, long)>(policy.Limit);
-        long lastId = 0, count = 0;
+        long lastId = 0, count = 0, skipped = 0;
+        bool hasCursor = typeof(TPage) == typeof(SimilarityAfterPage);
+        bool cursorFound = !hasCursor;
+        var afterPriority = hasCursor ? Priority(after.NormalizedRank, after.Distances, after.AssetId) : default;
         for (int i = 0; i < rows.Length; i++)
         {
             if ((i & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
@@ -93,7 +120,13 @@ public static class SimilarityCandidateSearch
             // Negative tuple: the lexicographically worst candidate is the
             // min-heap root. Only enabled, matched metrics affect normalized
             // rank; remaining raw distances are deterministic tie-breaks.
-            var priority = (-rank, -d.P255, -d.P63, -d.D64, -row.AssetId);
+            var priority = Priority(rank, d, row.AssetId);
+            if (hasCursor && priority.CompareTo(afterPriority) >= 0)
+            {
+                skipped++;
+                if (candidate == after) cursorFound = true;
+                continue;
+            }
             if (queue.Count < policy.Limit) queue.Enqueue(candidate, priority);
             else if (queue.TryPeek(out _, out var worst) && priority.CompareTo(worst) > 0)
             {
@@ -102,10 +135,15 @@ public static class SimilarityCandidateSearch
             }
         }
         cancellationToken.ThrowIfCancellationRequested();
+        if (!cursorFound)
+            throw new InvalidOperationException("Candidate page cursor is no longer eligible.");
         var result = new SimilarityCandidate[queue.Count];
         for (int i = result.Length - 1; i >= 0; i--) result[i] = queue.Dequeue();
-        return new(count, Array.AsReadOnly(result));
+        return new(count, Array.AsReadOnly(result)) { SkippedCount = skipped };
     }
+
+    private static (int, int, int, int, long) Priority(int rank, SimilarityDistances distances, long id) =>
+        (-rank, -distances.P255, -distances.P63, -distances.D64, -id);
 
     private static bool ValidRadius(int? radius, int max) =>
         radius is null || (radius.Value >= 0 && radius.Value <= max);

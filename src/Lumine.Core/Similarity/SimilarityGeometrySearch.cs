@@ -12,7 +12,9 @@ public readonly record struct SimilarityGeometryCandidate(long AssetId,long Sour
     int HypothesisId,int P63Distance,int P255Distance,int NormalizedRank,int MatchedMetrics);
 public sealed record SimilarityGeometrySearchResult(long MatchCount,IReadOnlyList<SimilarityGeometryCandidate> Candidates)
 {
-    public bool HasMore=>MatchCount>Candidates.Count;
+    public long SkippedCount {get;init;}
+    public bool HasMore=>MatchCount>SkippedCount+Candidates.Count;
+    public SimilarityGeometryCandidate? NextAfter=>HasMore&&Candidates.Count!=0?Candidates[^1]:null;
 }
 
 // Single scan, union of query-side frequency hypotheses. No D64 comparison
@@ -24,7 +26,17 @@ public static class SimilarityGeometrySearch
     private const int Scale=63*255;
     public static SimilarityGeometrySearchResult Search(ReadOnlySpan<SimilarityCandidateRow> rows,
         long queryId,ReadOnlySpan<SimilarityFingerprint> variants,SimilarityGeometryQueryPolicy policy,
-        CancellationToken token=default)
+        CancellationToken token=default)=>Search(rows,queryId,variants,policy,null,token);
+
+    public static SimilarityGeometrySearchResult Search(ReadOnlySpan<SimilarityCandidateRow> rows,
+        long queryId,ReadOnlySpan<SimilarityFingerprint> variants,SimilarityGeometryQueryPolicy policy,
+        SimilarityGeometryCandidate? after,CancellationToken token=default)=>
+        after is { } cursor?Scan<SimilarityAfterPage>(rows,queryId,variants,policy,cursor,token):
+            Scan<SimilarityFirstPage>(rows,queryId,variants,policy,default,token);
+
+    private static SimilarityGeometrySearchResult Scan<TPage>(ReadOnlySpan<SimilarityCandidateRow> rows,
+        long queryId,ReadOnlySpan<SimilarityFingerprint> variants,SimilarityGeometryQueryPolicy policy,
+        SimilarityGeometryCandidate after,CancellationToken token) where TPage:struct
     {
         token.ThrowIfCancellationRequested();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(queryId);
@@ -36,7 +48,10 @@ public static class SimilarityGeometrySearch
             throw new ArgumentOutOfRangeException(nameof(policy));
         foreach(var v in variants)if(!v.IsCanonical)throw new ArgumentException("Noncanonical hypothesis.",nameof(variants));
         var queue=new PriorityQueue<SimilarityGeometryCandidate,(int,int,int,int,long)>(policy.Limit);
-        long last=0,count=0;
+        long last=0,count=0,skipped=0;
+        bool hasCursor=typeof(TPage)==typeof(SimilarityAfterPage);
+        bool cursorFound=!hasCursor;
+        var afterPriority=hasCursor?Priority(after,policy.PreferTransformedHypotheses):default;
         for(int i=0;i<rows.Length;i++)
         {
             if((i&255)==0)token.ThrowIfCancellationRequested();
@@ -67,16 +82,28 @@ public static class SimilarityGeometrySearch
             // rank interval gives the optional transformed-first ordering
             // without changing candidate evidence, best-hypothesis selection,
             // default ordering, heap size, or the distinct match count.
-            int presentationRank=best.NormalizedRank+
-                (policy.PreferTransformedHypotheses&&best.HypothesisId==0?Scale+1:0);
-            var priority=(-presentationRank,-best.P255Distance,-best.P63Distance,-best.HypothesisId,-best.AssetId);
+            var priority=Priority(best,policy.PreferTransformedHypotheses);
+            if(hasCursor&&priority.CompareTo(afterPriority)>=0)
+            {
+                skipped++;
+                if(best==after)cursorFound=true;
+                continue;
+            }
             if(queue.Count<policy.Limit)queue.Enqueue(best,priority);
             else if(queue.TryPeek(out _,out var worst)&&priority.CompareTo(worst)>0)
             {queue.Dequeue();queue.Enqueue(best,priority);}
         }
         token.ThrowIfCancellationRequested();
+        if(!cursorFound)throw new InvalidOperationException("Geometry page cursor is no longer eligible.");
         var result=new SimilarityGeometryCandidate[queue.Count];
         for(int i=result.Length-1;i>=0;i--)result[i]=queue.Dequeue();
-        return new(count,Array.AsReadOnly(result));
+        return new(count,Array.AsReadOnly(result)){SkippedCount=skipped};
+    }
+
+    private static (int,int,int,int,long) Priority(SimilarityGeometryCandidate candidate,bool preferTransformed)
+    {
+        int presentationRank=candidate.NormalizedRank+
+            (preferTransformed&&candidate.HypothesisId==0?Scale+1:0);
+        return (-presentationRank,-candidate.P255Distance,-candidate.P63Distance,-candidate.HypothesisId,-candidate.AssetId);
     }
 }

@@ -304,7 +304,7 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
         _list.IsEnabled=enabled;_d.IsEnabled=enabled;_p.IsEnabled=enabled;_q.IsEnabled=enabled;_analysisMode.IsEnabled=enabled;
         _candidateLimit.IsEnabled=enabled;
         var s=_session.State;bool target=enabled&&s.Target is not null;
-        _next.IsEnabled=enabled&&s.ExactPage?.NextAfterAssetId is not null;
+        _next.IsEnabled=enabled&&s.HasNextPage;
         _check.IsEnabled=enabled&&(s.Background?.Observation is not null||(s.Near?.Observation??s.Geometry?.Observation) is not null);
         _exact.IsEnabled=target;_visual.IsEnabled=target;_geometry.IsEnabled=target;_registration.IsEnabled=target;
         _batchStop.IsEnabled=!_closed&&_batchCancellation is {IsCancellationRequested:false};
@@ -431,7 +431,8 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
             0=>await _session.SearchNearAsync(near,_lifetime.Token),
             1 or 5=>await _session.SearchGeometryAsync(geometry,_lifetime.Token),
             4=>await _session.SearchBackgroundAsync(near,_lifetime.Token),
-            _=>await _session.SearchExactAsync(nextPage:mode==3,token:_lifetime.Token)
+            3=>await _session.SearchNextAsync(_lifetime.Token),
+            _=>await _session.SearchExactAsync(token:_lifetime.Token)
         };
         if(!AcceptCatalogRead(startedAt))return;
         if(completion!=SimilarityRequestCompletion.Applied)
@@ -442,22 +443,22 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
         {
             rows.AddRange(n.Candidates.Select(c=>(new SimilarityReviewTarget(c.AssetId,c.SourceRevision),
                 $"d64 {c.Distances.D64} / p63 {c.Distances.P63} / p255 {c.Distances.P255}")));
-            Coverage(o.Snapshot,n.MatchCount,n.Candidates.Count,n.HasMore);
+            Coverage(o.Snapshot,n.MatchCount,n.SkippedCount,n.Candidates.Count,n.HasMore);
         }
         else if(s.Geometry?.Results is { } g&&s.Geometry.Observation is { } go)
         {
             rows.AddRange(g.Candidates.Select(c=>(new SimilarityReviewTarget(c.AssetId,c.SourceRevision),
                 $"p63 {c.P63Distance} / p255 {c.P255Distance} / 仮説 {c.HypothesisId}（{GeometryHypothesisLabel(c.HypothesisId)}）")));
-            Coverage(go.Snapshot,g.MatchCount,g.Candidates.Count,g.HasMore);
-            _coverage.Text+=mode==5?" 変形仮説を優先（同じ条件と画像状態なら候補総数は同じ。上位のみの場合は表示候補が変わります）。":" 距離順（通常の派生候補）。";
+            Coverage(go.Snapshot,g.MatchCount,g.SkippedCount,g.Candidates.Count,g.HasMore);
+            _coverage.Text+=s.Geometry.Policy?.PreferTransformedHypotheses==true?" 変形仮説を優先（同じ条件と画像状態なら候補総数は同じ。表示順が変わります）。":" 距離順（通常の派生候補）。";
         }
         else if(s.Background?.Results is { } bg&&s.Background.Observation is { } bo)
         {
             rows.AddRange(bg.Candidates.Select(c=>(new SimilarityReviewTarget(c.AssetId,c.SourceRevision),
                 $"背景違い仮説 d64 {c.Distances.D64} / p63 {c.Distances.P63} / p255 {c.Distances.P255}")));
             var evidence=bo.Snapshot;
-            _coverage.Text=$"背景違い情報 {evidence.Analyzed}/{evidence.PrimaryReady}件（通常解析済みのうち）、透過 {evidence.Transparent}件、不透明 {evidence.Analyzed-evidence.Transparent}件。追加候補 {bg.MatchCount}件 / 表示 {bg.Candidates.Count}件"+
-                (bg.HasMore?"（上位のみ）":"")+"。通常の類似候補とは別です。";
+            _coverage.Text=$"背景違い情報 {evidence.Analyzed}/{evidence.PrimaryReady}件（通常解析済みのうち）、透過 {evidence.Transparent}件、不透明 {evidence.Analyzed-evidence.Transparent}件。追加候補 {bg.MatchCount}件 / "+
+                PageCoverage(bg.SkippedCount,bg.Candidates.Count,bg.HasMore)+"。通常の類似候補とは別です。";
         }
         else if(s.ExactPage is { } page)
         {
@@ -466,7 +467,8 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
         }
         else
         {
-            _status.Text=mode==4?"検索元の背景違い特徴量を確認できませんでした。解析範囲を通常＋背景違い用にして取得してください。":"検索元の特徴量または現在の画像状態を確認できませんでした。";
+            _status.Text=mode==3?"次の候補を確認できませんでした。画像の状態または検索結果が変わった可能性があります。最初から再検索してください。":
+                mode==4?"検索元の背景違い特徴量を確認できませんでした。解析範囲を通常＋背景違い用にして取得してください。":"検索元の特徴量または現在の画像状態を確認できませんでした。";
             return;
         }
         var labels=await Task.Run(()=>_repository.GetSimilarityCandidateLabelsAsync(_source.CatalogIdentity,
@@ -497,10 +499,13 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
         }
         return "不明";
     }
-    private void Coverage(SimilaritySnapshotEvidence e,long matches,int shown,bool more)
+    private static string PageCoverage(long skipped,int shown,bool more)=>
+        (shown==0?"表示 0件":$"表示 {skipped+1}～{skipped+shown}位（{shown}件）")+
+        (more?"、続きがあります":"");
+    private void Coverage(SimilaritySnapshotEvidence e,long matches,long skipped,int shown,bool more)
     {
-        _coverage.Text=$"解析済み {e.Ready}/{e.Total}件、未解析等 {e.Total-e.Ready-e.Unsupported-e.Invalid}件、非対応 {e.Unsupported}件、無効 {e.Invalid}件。候補 {matches}件 / 表示 {shown}件"+
-            (more?"（上位のみ）":"")+"。検索時点の結果です。";
+        _coverage.Text=$"解析済み {e.Ready}/{e.Total}件、未解析等 {e.Total-e.Ready-e.Unsupported-e.Invalid}件、非対応 {e.Unsupported}件、無効 {e.Invalid}件。候補 {matches}件 / "+
+            PageCoverage(skipped,shown,more)+"。検索時点の結果です。";
     }
     private void SelectionChanged()
     {

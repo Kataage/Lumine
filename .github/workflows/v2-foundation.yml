@@ -8,6 +8,7 @@ on:
       - diagnostic/844-transformed-review-dec25
       - diagnostic/844-warning-correctness-dec29
       - diagnostic/843-expanded-candidate-limit-dec29
+      - diagnostic/843-candidate-pagination-dec30
   pull_request:
     branches:
       - develop

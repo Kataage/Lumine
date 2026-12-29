@@ -96,17 +96,50 @@ internal static class SimilarityCandidateLimitUiSmoke
         var backgroundReady=(await repo.LoadSimilarityBackgroundSnapshotAsync(library.Id)).GetEvidence(default);
         Require(ready.Ready==names.Count&&backgroundReady.Analyzed==names.Count,"normal and background feature coverage");
         var wide=new SimilarityQueryPolicy(0,0,0,SimilarityCandidateSearch.MaxResults);
-        var near=(await coordinator.FindNearCandidatesAsync(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision,wide)).Results
-            ??throw new InvalidOperationException("near query unavailable");
-        var geometry=(await coordinator.FindGeometryCandidatesAsync(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision,
-            new(0,0,SimilarityCandidateSearch.MaxResults))).Results??throw new InvalidOperationException("geometry query unavailable");
-        var preferred=(await coordinator.FindGeometryCandidatesAsync(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision,
-            new SimilarityGeometryQueryPolicy(0,0,SimilarityCandidateSearch.MaxResults){PreferTransformedHypotheses=true})).Results
-            ??throw new InvalidOperationException("preferred geometry query unavailable");
+        var nearQuery=await coordinator.FindNearCandidatesAsync(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision,wide);
+        var near=nearQuery.Results??throw new InvalidOperationException("near query unavailable");
+        var geometryPolicy=new SimilarityGeometryQueryPolicy(0,0,SimilarityCandidateSearch.MaxResults);
+        var geometryQuery=await coordinator.FindGeometryCandidatesAsync(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision,geometryPolicy);
+        var geometry=geometryQuery.Results??throw new InvalidOperationException("geometry query unavailable");
+        var preferredPolicy=geometryPolicy with{PreferTransformedHypotheses=true};
+        var preferredQuery=await coordinator.FindGeometryCandidatesAsync(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision,preferredPolicy);
+        var preferred=preferredQuery.Results??throw new InvalidOperationException("preferred geometry query unavailable");
+        var nearTail=(await coordinator.FindNearCandidatesAsync(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision,wide,nearQuery)).Results
+            ??throw new InvalidOperationException("near page unavailable");
+        var geometryTail=(await coordinator.FindGeometryCandidatesAsync(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision,geometryPolicy,geometryQuery)).Results
+            ??throw new InvalidOperationException("geometry page unavailable");
+        var preferredTail=(await coordinator.FindGeometryCandidatesAsync(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision,preferredPolicy,preferredQuery)).Results
+            ??throw new InvalidOperationException("preferred page unavailable");
         var background=(await coordinator.FindBackgroundCandidatesAsync(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision,wide)).Results
             ??throw new InvalidOperationException("background query unavailable");
         Require(near.MatchCount>=alphaCount&&near.Candidates.Count==SimilarityCandidateSearch.MaxResults&&geometry.MatchCount>=alphaCount&&
             preferred.MatchCount==geometry.MatchCount&&background.MatchCount==opaqueCount,"known same-pixel and background expansion candidates");
+        Require(near.MatchCount==alphaCount&&nearTail.SkippedCount==256&&nearTail.Candidates.Count==2&&!nearTail.HasMore&&
+            near.Candidates.Concat(nearTail.Candidates).Select(c=>c.AssetId).SequenceEqual(
+                assets.Values.Where(a=>a.RelativePath.StartsWith("alpha-",StringComparison.Ordinal)).Select(a=>a.Id).OrderBy(id=>id)),
+            "independent full equal-distance file roster");
+        Require(geometryTail.SkippedCount==256&&geometryTail.MatchCount==geometry.MatchCount&&!geometryTail.HasMore&&
+            preferredTail.SkippedCount==256&&preferredTail.MatchCount==preferred.MatchCount&&!preferredTail.HasMore,
+            "full geometry pages");
+        var backgroundPolicy=wide with{Limit=64};
+        var backgroundFirst=await coordinator.FindBackgroundCandidatesAsync(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision,backgroundPolicy);
+        Require(backgroundFirst.Results?.NextAfter is not null,"background cursor fixture");
+        Require((await coordinator.FindNearCandidatesAsync(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision,
+            wide with{D64Radius=1},nearQuery)).Status==SimilarityVisualPairStatus.CatalogChanged,
+            "cursor cannot silently change search policy");
+        Require((await coordinator.FindGeometryCandidatesAsync(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision,
+            preferredPolicy,geometryQuery)).Status==SimilarityVisualPairStatus.CatalogChanged,
+            "cursor cannot change presentation order");
+        var pageSession=new SimilarityReviewSession(coordinator);
+        pageSession.SetSource(new(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision));
+        Require(await pageSession.SearchNearAsync(wide)==SimilarityRequestCompletion.Applied&&
+            pageSession.SelectTarget(new(near.Candidates[0].AssetId,near.Candidates[0].SourceRevision)),
+            "first-page target selected");
+        Require(await pageSession.SearchNextAsync()==SimilarityRequestCompletion.Applied&&pageSession.State.Target is null&&
+            !pageSession.SelectTarget(new(near.Candidates[0].AssetId,near.Candidates[0].SourceRevision))&&
+            pageSession.SelectTarget(new(nearTail.Candidates[0].AssetId,nearTail.Candidates[0].SourceRevision)),
+            "prior-page target rejected; later-page target accepted");
+        pageSession.Close();
         var late=near.Candidates[64];
         Require(assets[late.AssetId].RelativePath.StartsWith("alpha-",StringComparison.Ordinal)&&
             late.Distances==new SimilarityDistances(0,0,0),"rank65 re-export fixture");
@@ -134,8 +167,8 @@ internal static class SimilarityCandidateLimitUiSmoke
                 await Until(()=>button.IsEnabled&&list.Items.Count==count,"search not completed");
                 var rows=Rows();
                 Require(rows.Select((r,i)=>r.StartsWith(expected[i]+"  | ",StringComparison.Ordinal)).All(x=>x),"ordered display/label parity");
-                Require(HasText("候補 "+matches.ToString(CultureInfo.CurrentCulture)+"件 / 表示 "+count.ToString(CultureInfo.CurrentCulture)+"件"),"exact match/returned counts");
-                Require(list.SelectedIndex==-1&&!verify.IsEnabled&&!next.IsEnabled,"new near-family state cleared selection and exact paging");
+                Require(HasText($"候補 {matches}件 / 表示 1～{count}位（{count}件）"),"exact match/returned counts");
+                Require(list.SelectedIndex==-1&&!verify.IsEnabled&&next.IsEnabled==(matches>count),"new near-family state cleared selection and bounded paging");
                 return rows;
             }
             foreach(string name in new[]{"dHash64距離上限","pHash63距離上限","pHash255距離上限"})
@@ -143,7 +176,7 @@ internal static class SimilarityCandidateLimitUiSmoke
             Require(choice.SelectedItem is 64&&list.Items.Count==0,"64 default and no automatic search");
             Require(HasText("指定した上限のいずれか1つを満たせば候補です")&&
                 HasText("距離0は画素やバイト列の一致を証明しません"),"explicit OR and non-identity explanation");
-            var expectedNear=Paths(near.Candidates.Select(c=>c.AssetId));
+            var expectedNear=Paths(near.Candidates.Concat(nearTail.Candidates).Select(c=>c.AssetId));
             var first=await Search(ordinary,expectedNear,64,near.MatchCount);
             choice.SelectedIndex=1;
             Require(choice.SelectedItem is 128&&Rows().SequenceEqual(first),"selection cannot implicitly rerun existing search");
@@ -155,20 +188,44 @@ internal static class SimilarityCandidateLimitUiSmoke
             choice.SelectedIndex=2;
             Require(choice.SelectedItem is SimilarityCandidateSearch.MaxResults,"256 upper bound");
             var all=await Search(ordinary,expectedNear,SimilarityCandidateSearch.MaxResults,near.MatchCount);
-            Require(all.Take(expanded.Length).SequenceEqual(expanded)&&all.Length==SimilarityCandidateSearch.MaxResults&&HasText("（上位のみ）"),
-                "expanded evidence stays identical and explicitly reports cap");
+            Require(all.Take(expanded.Length).SequenceEqual(expanded)&&all.Length==SimilarityCandidateSearch.MaxResults&&HasText("続きがあります"),
+                "expanded evidence stays identical and explicitly reports continuation");
             list.BringIntoView();await Task.Delay(40);capture(window,"similarity-expanded-candidate-review");
-            async Task AssertExpanded(Button button,string[] expected,long matches)
+            async Task NextPage(string[] expected,int skipped,int limit,bool preferredMode=false)
+            {
+                int count=Math.Min(limit,expected.Length-skipped);
+                Require(next.IsEnabled,"page must be available");
+                next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Until(()=>ordinary.IsEnabled&&list.Items.Count==count&&next.IsEnabled==(skipped+count<expected.Length),"next page completion");
+                Require(Rows().Select((r,i)=>r.StartsWith(expected[skipped+i]+"  | ",StringComparison.Ordinal)).All(x=>x)&&
+                    HasText($"表示 {skipped+1}～{skipped+count}位（{count}件）")&&
+                    list.SelectedIndex==-1&&!verify.IsEnabled,"page order/range and old selection cleared");
+                if(preferredMode)Require(HasText("変形仮説を優先（"),"preference retained on continuation");
+            }
+            list.SelectedIndex=0;await Until(()=>verify.IsEnabled,"previous page target selected");
+            choice.SelectedIndex=0; // Only a fresh search applies this edited limit.
+            await NextPage(expectedNear,256,256);
+            Require(list.Items.Count==2,"rank257 and rank258 accessible with frozen page policy");
+            list.SelectedIndex=0;await Until(()=>verify.IsEnabled,"later page target selectable");
+            verify.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(()=>verify.IsEnabled&&HasText("ファイルのバイト列は異なります。"),"later candidate remains byte-distinct");
+
+            async Task AssertExpanded(Button button,string[] expected,long matches,bool isPreferred=false)
             {
                 choice.SelectedIndex=0;
                 var small=await Search(button,expected,64,matches);
                 choice.SelectedIndex=2;
                 var wideRows=await Search(button,expected,SimilarityCandidateSearch.MaxResults,matches);
                 Require(wideRows.Take(64).SequenceEqual(small),"default prefix and evidence unchanged");
+                if(matches>256)await NextPage(expected,256,256,isPreferred);
             }
-            await AssertExpanded(derived,Paths(geometry.Candidates.Select(c=>c.AssetId)),geometry.MatchCount);
-            await AssertExpanded(transformed,Paths(preferred.Candidates.Select(c=>c.AssetId)),preferred.MatchCount);
-            await AssertExpanded(bg,Paths(background.Candidates.Select(c=>c.AssetId)),background.MatchCount);
+            await AssertExpanded(derived,Paths(geometry.Candidates.Concat(geometryTail.Candidates).Select(c=>c.AssetId)),geometry.MatchCount);
+            await AssertExpanded(transformed,Paths(preferred.Candidates.Concat(preferredTail.Candidates).Select(c=>c.AssetId)),preferred.MatchCount,true);
+            var expectedBackground=Paths(background.Candidates.Select(c=>c.AssetId));
+            await AssertExpanded(bg,expectedBackground,background.MatchCount);
+            choice.SelectedIndex=0;await Search(bg,expectedBackground,64,background.MatchCount);
+            await NextPage(expectedBackground,64,64);
+            choice.SelectedIndex=2;
             exactSearch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Until(()=>exactSearch.IsEnabled&&list.Items.Count==64&&next.IsEnabled,"exact paging unaffected by expanded near setting");
             var exactRows=new List<string>(Rows());
@@ -190,8 +247,15 @@ internal static class SimilarityCandidateLimitUiSmoke
             list.SelectedIndex=64;await Until(()=>verify.IsEnabled,"expanded selection before watcher event");
             long before=sync.CatalogChangeVersion;File.Delete(Path.Combine(images,assets[late.AssetId].RelativePath));
             await Until(()=>sync.CatalogChangeVersion!=before&&list.Items.Count==0&&!verify.IsEnabled,"watcher invalidates expanded result and action");
+            Require(!next.IsEnabled,"watcher clears pagination cursor");
             Require(await repo.GetAssetAsync(library.Id,assets[late.AssetId].RelativePath) is null,"expanded target deleted");
-            Console.WriteLine("[similarity-843-candidate-limit-mounted] PASS default64, explicit128/256, rank65 byte distinction, near/geometry/background parity, exact paging and watcher invalidate");
+            Require((await coordinator.FindNearCandidatesAsync(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision,wide,nearQuery)).Status==
+                SimilarityVisualPairStatus.CatalogChanged,"old near cursor rejects changed snapshot independently of UI watcher");
+            Require((await coordinator.FindGeometryCandidatesAsync(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision,geometryPolicy,geometryQuery)).Status==
+                SimilarityVisualPairStatus.CatalogChanged,"old geometry cursor rejects changed snapshot");
+            Require((await coordinator.FindBackgroundCandidatesAsync(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision,backgroundPolicy,backgroundFirst)).Status==
+                SimilarityVisualPairStatus.CatalogChanged,"old background cursor rejects changed snapshot");
+            Console.WriteLine("[similarity-843-candidate-limit-mounted] PASS default64, explicit128/256, rank65 byte distinction, near/geometry/background parity, exact paging and watcher invalidate; bounded cursor pages and frozen policy");
         }
         finally
         {

@@ -13,7 +13,12 @@ internal sealed record SimilarityReviewState(
     SimilarityReviewSource? Source=null,SimilarityReviewTarget? Target=null,
     SimilarityNearQueryResult? Near=null,SimilarityGeometryQueryResult? Geometry=null,
     SimilarityExactSizePage? ExactPage=null,SimilarityExactPairResult? ExactPair=null,
-    SimilarityVisualPairResult? Visual=null,SimilarityBackgroundQueryResult? Background=null);
+    SimilarityVisualPairResult? Visual=null,SimilarityBackgroundQueryResult? Background=null)
+{
+    internal bool HasNextPage=>Near?.Results?.NextAfter is not null||
+        Geometry?.Results?.NextAfter is not null||Background?.Results?.NextAfter is not null||
+        ExactPage?.NextAfterAssetId is not null;
+}
 
 // One request at a time; supersession cancels but does not queue work.
 // All public state transitions are owned by the UI context. The same
@@ -110,6 +115,29 @@ internal sealed class SimilarityReviewSession(SimilarityAnalysisCoordinator coor
             s.Source.AssetId,s.Source.Revision,limit,nextPage?s.ExactPage!.NextAfterAssetId!.Value:0,ct),
             (s,r)=>new(Source:s.Source,ExactPage:r),false,!nextPage,token,
             canStart:s=>!nextPage||s.ExactPage?.NextAfterAssetId is not null);
+
+    // The page belongs to the last explicit query, not the controls' current
+    // edits. Each coordinator revalidates its prior observation and cursor.
+    internal Task<SimilarityRequestCompletion> SearchNextAsync(CancellationToken token=default)
+    {
+        var current=State;
+        if(current.Near?.Results?.NextAfter is not null)
+            return RunAsync((s,ct)=>coordinator.FindNearCandidatesAsync(s.Source!.CatalogIdentity,s.Source.LibraryId,
+                s.Source.AssetId,s.Source.Revision,s.Near!.Policy!.Value,s.Near,ct),
+                (s,r)=>new(Source:s.Source,Near:r),false,true,token,
+                canStart:s=>s.Near?.Results?.NextAfter is not null&&s.Near.Policy is not null);
+        if(current.Geometry?.Results?.NextAfter is not null)
+            return RunAsync((s,ct)=>coordinator.FindGeometryCandidatesAsync(s.Source!.CatalogIdentity,s.Source.LibraryId,
+                s.Source.AssetId,s.Source.Revision,s.Geometry!.Policy!.Value,s.Geometry,ct),
+                (s,r)=>new(Source:s.Source,Geometry:r),false,true,token,
+                canStart:s=>s.Geometry?.Results?.NextAfter is not null&&s.Geometry.Policy is not null);
+        if(current.Background?.Results?.NextAfter is not null)
+            return RunAsync((s,ct)=>coordinator.FindBackgroundCandidatesAsync(s.Source!.CatalogIdentity,s.Source.LibraryId,
+                s.Source.AssetId,s.Source.Revision,s.Background!.Policy!.Value,s.Background,ct),
+                (s,r)=>new(Source:s.Source,Background:r),false,true,token,
+                canStart:s=>s.Background?.Results?.NextAfter is not null&&s.Background.Policy is not null);
+        return SearchExactAsync(nextPage:true,token:token);
+    }
 
     internal Task<SimilarityRequestCompletion> VerifyExactAsync(CancellationToken token=default)
         =>RunAsync((s,ct)=>coordinator.VerifyExactPairAsync(s.Source!.CatalogIdentity,s.Source.LibraryId,

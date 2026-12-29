@@ -88,7 +88,7 @@ internal static class SimilarityCandidateContractSmoke
         }).Where(x=>x.MatchedMetrics!=0).ToArray();
         var top=expected.OrderBy(x=>x.NormalizedRank).ThenBy(x=>x.Distances.P255)
             .ThenBy(x=>x.Distances.P63).ThenBy(x=>x.Distances.D64).ThenBy(x=>x.AssetId)
-            .Take(SimilarityCandidateSearch.MaxResults).ToArray();
+            .ToArray();
         var watch=Stopwatch.StartNew();
         var large=SimilarityCandidateSearch.Search(data,1,zero,new(6,6,10,64));
         double elapsed=watch.Elapsed.TotalMilliseconds;
@@ -103,5 +103,40 @@ internal static class SimilarityCandidateContractSmoke
                 expanded.Candidates.Take(64).SequenceEqual(large.Candidates),"400k expanded full-sort oracle and unchanged prefix");
             Console.WriteLine(FormattableString.Invariant($"[similarity-843-candidate-expanded] PASS count={n} matches={expanded.MatchCount} top={expanded.Candidates.Count} scan_ms={expandedMs:F3} includes_validation_and_topK=true"));
         }
+        long consumed=0;
+        SimilarityCandidate? cursor=null;
+        foreach(int limit in new[]{64,128,256,64})
+        {
+            watch.Restart();
+            var page=SimilarityCandidateSearch.Search(data,1,zero,new(6,6,10,limit),after:cursor);
+            double pageMs=watch.Elapsed.TotalMilliseconds;
+            Require(page.MatchCount==expected.LongLength&&page.SkippedCount==consumed&&
+                page.Candidates.SequenceEqual(top.Skip((int)consumed).Take(limit))&&page.HasMore,
+                "400k adjacent cursor pages and full evidence");
+            consumed+=page.Candidates.Count;cursor=page.NextAfter;
+            Console.WriteLine(FormattableString.Invariant($"[similarity-843-candidate-page] PASS rows={n} consumed={consumed} scan_ms={pageMs:F3}"));
+        }
+        var final=SimilarityCandidateSearch.Search(data,1,zero,new(6,6,10,256),after:top[^4]);
+        Require(final.SkippedCount==top.Length-3&&final.Candidates.SequenceEqual(top.TakeLast(3))&&
+            !final.HasMore&&final.NextAfter is null,"deep cursor tail count");
+        var empty=SimilarityCandidateSearch.Search(data,1,zero,new(6,6,10,64),after:top[^1]);
+        Require(empty.SkippedCount==expected.LongLength&&empty.Candidates.Count==0&&!empty.HasMore,"past final cursor");
+
+        var ties=Enumerable.Range(1,260).Select(id=>Row(id,0,0,0)).ToArray();
+        var tieFirst=SimilarityCandidateSearch.Search(ties,1,zero,new(0,0,0,256));
+        var tieLast=SimilarityCandidateSearch.Search(ties,1,zero,new(0,0,0,256),after:tieFirst.NextAfter);
+        Require(tieFirst.SkippedCount==0&&tieLast.SkippedCount==256&&tieLast.MatchCount==259&&
+            tieLast.Candidates.Select(c=>c.AssetId).SequenceEqual(new long[]{258,259,260})&&!tieLast.HasMore,
+            "dense equal-distance boundary rank 257");
+        bool rejected=false;
+        try{_=SimilarityCandidateSearch.Search(ties,1,zero,new(0,0,0,256),
+            after:tieFirst.NextAfter!.Value with{SourceRevision=999});}
+        catch(InvalidOperationException){rejected=true;}
+        Require(rejected,"changed cursor revision rejected");
+        using var cancelPage=new CancellationTokenSource();cancelPage.Cancel();
+        bool cancelled=false;
+        try{_=SimilarityCandidateSearch.Search(ties,1,zero,new(0,0,0,256),tieFirst.NextAfter,cancelPage.Token);}
+        catch(OperationCanceledException){cancelled=true;}
+        Require(cancelled,"cancelled cursor request");
     }
 }

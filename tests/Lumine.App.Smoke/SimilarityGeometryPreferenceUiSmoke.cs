@@ -61,7 +61,7 @@ internal static class SimilarityGeometryPreferenceUiSmoke
             preferred.RaiseEvent(new KeyEventArgs{RoutedEvent=InputElement.KeyDownEvent,Key=Key.Enter});
             preferred.RaiseEvent(new KeyEventArgs{RoutedEvent=InputElement.KeyUpEvent,Key=Key.Enter});
             await Until(()=>preferred.IsEnabled&&At(0,"mirror.bmp","仮説 1（左右反転）"),"explicit preferred keyboard search");
-            Require(At(1,"copy.bmp","仮説 0（変形なし）")&&list.SelectedIndex==-1&&!verify.IsEnabled&&HasText("候補 2件 / 表示 2件")&&HasText("変形仮説を優先（同じ条件と画像状態なら候補総数は同じ"),"same roster/count with selection cleared and order explanation");
+            Require(At(1,"copy.bmp","仮説 0（変形なし）")&&list.SelectedIndex==-1&&!verify.IsEnabled&&HasText("候補 2件 / 表示 1～2位（2件）")&&HasText("変形仮説を優先（同じ条件と画像状態なら候補総数は同じ"),"same roster/count with selection cleared and order explanation");
             list.BringIntoView();await Task.Delay(40);capture(window,"similarity-geometry-preference-review");
             list.SelectedIndex=0;await Until(()=>verify.IsEnabled,"mirror candidate available");
             verify.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
