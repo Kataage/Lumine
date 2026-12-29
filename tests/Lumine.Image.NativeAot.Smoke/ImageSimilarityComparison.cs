@@ -870,6 +870,22 @@ internal static class ImageSimilarityComparison
             Require(result.MatchCount==1&&result.Candidates[0].NormalizedRank==0,"actual D4 retrieval");
             rotations++;
         }
+        // A disabled distance must never provide eligibility, including on a
+        // continuation that has already consumed the all-zero match.
+        var zero=default(Lumine.Core.Similarity.SimilarityFingerprint);
+        Lumine.Core.Similarity.SimilarityCandidateRow[] disabledRows=
+            [new(2,1,zero with {P63=1}),new(3,1,zero with {P255A=1}),new(4,1,zero)];
+        foreach(bool pEnabled in new[]{true,false})
+        {
+            var disabledPolicy=new Lumine.Core.Similarity.SimilarityGeometryQueryPolicy(pEnabled?0:null,pEnabled?null:0,1);
+            var first=Lumine.Core.Similarity.SimilarityGeometrySearch.Search(disabledRows,1,[zero],disabledPolicy);
+            Require(first.MatchCount==2&&first.Candidates.Single().AssetId==4&&first.NextAfter is not null,
+                "geometry disabled metric first-page eligibility");
+            var second=Lumine.Core.Similarity.SimilarityGeometrySearch.Search(disabledRows,1,[zero],disabledPolicy,first.NextAfter);
+            Require(second.MatchCount==2&&second.SkippedCount==1&&!second.HasMore&&
+                second.Candidates.Single().AssetId==(pEnabled?3:2)&&second.Candidates.Single().MatchedMetrics==(pEnabled?1:2),
+                "geometry disabled metric continuation eligibility and evidence");
+        }
         // Large mixed keys, independent full-sort oracle built by grouping
         // all matched hypotheses for each row, then distinct asset ranking.
         const int n=400000;
