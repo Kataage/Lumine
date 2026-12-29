@@ -1,0 +1,81 @@
+name: warning-audit-metadata-batcher-ab
+
+on:
+  push:
+    branches: [diagnostic/844-warning-batcher-ab-dec29]
+
+permissions:
+  contents: read
+
+jobs:
+  matched-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Build both exact candidates with the identical App smoke harness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $a = Join-Path $env:RUNNER_TEMP 'warning-batch-a'
+          $b = Join-Path $env:RUNNER_TEMP 'warning-batch-b'
+          git worktree add --detach $a 6fad2bf22dae7a6ec888f370b497313c30f1da2b
+          if ($LASTEXITCODE -ne 0) { throw 'A worktree failed' }
+          git worktree add --detach $b 3fefd67b0dbf6d2d4bf2ad6cd876537ee6057def
+          if ($LASTEXITCODE -ne 0) { throw 'B worktree failed' }
+          $relative = 'tests/Lumine.App.Smoke/Program.cs'
+          Copy-Item (Join-Path $a $relative) (Join-Path $b $relative) -Force
+          $changes = @(git -C $b diff --name-only)
+          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 1 -or $changes[0] -ne $relative) { throw 'Unexpected B harness changes' }
+          if ((Get-FileHash (Join-Path $a $relative)).Hash -ne (Get-FileHash (Join-Path $b $relative)).Hash) { throw 'Harness mismatch' }
+          foreach ($dir in @($a, $b)) {
+            Push-Location $dir
+            try {
+              dotnet restore tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj
+              if ($LASTEXITCODE -ne 0) { throw 'Restore failed' }
+              dotnet build tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-restore
+              if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+            } finally { Pop-Location }
+          }
+      - name: Run three matched alternating pairs with all original App smoke checks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $a = Join-Path $env:RUNNER_TEMP 'warning-batch-a'
+          $b = Join-Path $env:RUNNER_TEMP 'warning-batch-b'
+          $out = Join-Path $PWD 'artifacts/warning-batcher-ab'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $arms = @('A','B','B','A','A','B')
+          $index = 0
+          foreach ($arm in $arms) {
+            $index++
+            $dir = if ($arm -eq 'A') { $a } else { $b }
+            $env:LUMINE_REVISION = if ($arm -eq 'A') { '6fad2bf22dae7a6ec888f370b497313c30f1da2b' } else { '3fefd67b0dbf6d2d4bf2ad6cd876537ee6057def' }
+            $env:LUMINE_HARDWARE_ID = 'github-windows-latest-matched-ab'
+            $log = Join-Path $out "$index-$arm.log"
+            $visual = Join-Path $env:RUNNER_TEMP "warning-batch-visual-$index"
+            Push-Location $dir
+            try {
+              dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-build -- "--visual-output=$visual" 2>&1 | Tee-Object -FilePath $log
+              if ($LASTEXITCODE -ne 0) { throw "Arm $index $arm failed original App smoke" }
+              $normal = @(Select-String -Path $log -SimpleMatch 'Real Viewer background metadata: 32 PNGs,')
+              $pressure = @(Select-String -Path $log -SimpleMatch 'Real Viewer queue pressure: 192 mixed PNG/BMP sources,')
+              if ($normal.Count -ne 1 -or $pressure.Count -ne 1) { throw "Arm $index $arm missing unique metrics" }
+              Add-Content -Path (Join-Path $out 'paired-metrics.txt') -Value "$index $arm $($normal[0].Line)"
+              Add-Content -Path (Join-Path $out 'paired-metrics.txt') -Value "$index $arm $($pressure[0].Line)"
+            } finally { Pop-Location }
+          }
+          Get-Content (Join-Path $out 'paired-metrics.txt')
+      - name: Preserve matched performance evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: warning-batcher-matched-ab-${{ github.run_id }}
+          path: artifacts/warning-batcher-ab/**
+          if-no-files-found: warn
+          retention-days: 14
