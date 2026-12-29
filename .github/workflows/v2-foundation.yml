@@ -10,6 +10,7 @@ on:
       - diagnostic/843-expanded-candidate-limit-dec29
       - diagnostic/843-candidate-pagination-dec30
       - diagnostic/843-integrated-quality-dec30
+      - diagnostic/843-blob-guard-product-dec30
   pull_request:
     branches:
       - develop
