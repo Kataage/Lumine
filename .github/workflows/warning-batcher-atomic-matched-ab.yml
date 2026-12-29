@@ -1,0 +1,87 @@
+name: warning-audit-metadata-batcher-atomic-ab
+
+on:
+  push:
+    branches: [diagnostic/844-warning-batcher-atomic-ab-dec29]
+
+permissions:
+  contents: read
+
+jobs:
+  matched-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Build isolated admission comparison with identical current tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = '1258a4221109ded729bf4db200f4d34649e809d3'
+          $prior = '6625dbf2677fe428d1d81161a7b97c3e47f92d3d'
+          $a = Join-Path $env:RUNNER_TEMP 'warning-atomic-lock'
+          $b = Join-Path $env:RUNNER_TEMP 'warning-atomic-cas'
+          git worktree add --detach $a $base
+          if ($LASTEXITCODE -ne 0) { throw 'Lock worktree failed' }
+          git worktree add --detach $b $base
+          if ($LASTEXITCODE -ne 0) { throw 'CAS worktree failed' }
+          $relative = 'src/Lumine.App/ViewerTechnicalMetadataBatcher.cs'
+          git -C $a restore --source $prior -- $relative
+          if ($LASTEXITCODE -ne 0) { throw 'Prior lock source restore failed' }
+          $changes = @(git -C $a diff --name-only)
+          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 1 -or $changes[0] -ne $relative) { throw 'Unexpected lock-arm source difference' }
+          if ((git -C $a hash-object $relative) -ne (git rev-parse "$($prior):$relative")) { throw 'Lock source hash mismatch' }
+          if ((git -C $b hash-object $relative) -ne (git rev-parse "$($base):$relative")) { throw 'CAS source hash mismatch' }
+          if ((Get-FileHash (Join-Path $a 'tests/Lumine.App.Smoke/Program.cs')).Hash -ne (Get-FileHash (Join-Path $b 'tests/Lumine.App.Smoke/Program.cs')).Hash) { throw 'Harness mismatch' }
+          foreach ($dir in @($a, $b)) {
+            Push-Location $dir
+            try {
+              dotnet restore tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj
+              if ($LASTEXITCODE -ne 0) { throw 'Restore failed' }
+              dotnet build tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-restore -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+            } finally { Pop-Location }
+          }
+      - name: Run six alternating App smoke trials
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $a = Join-Path $env:RUNNER_TEMP 'warning-atomic-lock'
+          $b = Join-Path $env:RUNNER_TEMP 'warning-atomic-cas'
+          $out = Join-Path $PWD 'artifacts/warning-atomic-ab'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $arms = @('Lock','CAS','CAS','Lock','Lock','CAS')
+          $index = 0
+          foreach ($arm in $arms) {
+            $index++
+            $dir = if ($arm -eq 'Lock') { $a } else { $b }
+            $env:LUMINE_REVISION = '1258a4221109ded729bf4db200f4d34649e809d3'
+            $env:LUMINE_HARDWARE_ID = "github-windows-latest-matched-$arm"
+            $log = Join-Path $out "$index-$arm.log"
+            $visual = Join-Path $env:RUNNER_TEMP "warning-atomic-visual-$index"
+            Push-Location $dir
+            try {
+              dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-build -- "--visual-output=$visual" 2>&1 | Tee-Object -FilePath $log
+              if ($LASTEXITCODE -ne 0) { throw "Arm $index $arm failed current App smoke" }
+              $normal = @(Select-String -Path $log -SimpleMatch 'Real Viewer background metadata: 32 PNGs,')
+              $pressure = @(Select-String -Path $log -SimpleMatch 'Real Viewer queue pressure: 192 mixed PNG/BMP sources,')
+              $retired = @(Select-String -Path $log -SimpleMatch '[warning-audit-metadata-retirement] PASS')
+              if ($normal.Count -ne 1 -or $pressure.Count -ne 1 -or $retired.Count -ne 1) { throw "Arm $index $arm missing unique metrics or retirement gate" }
+              Add-Content -Path (Join-Path $out 'paired-metrics.txt') -Value "$index $arm $($normal[0].Line)"
+              Add-Content -Path (Join-Path $out 'paired-metrics.txt') -Value "$index $arm $($pressure[0].Line)"
+            } finally { Pop-Location }
+          }
+          Get-Content (Join-Path $out 'paired-metrics.txt')
+      - name: Preserve matched performance evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: warning-atomic-matched-ab-${{ github.run_id }}
+          path: artifacts/warning-atomic-ab/**
+          if-no-files-found: warn
+          retention-days: 14
