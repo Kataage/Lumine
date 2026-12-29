@@ -218,6 +218,7 @@ jobs:
           dotnet publish tools/Lumine.Similarity.ProductQueryProbe -c Release -r win-x64 --self-contained true -p:PublishAot=true -o artifacts/similarity-scale-publish -warnaserror
           if ($LASTEXITCODE -ne 0) { throw 'Similarity NativeAOT probe could not be published.' }
       - name: Measure dense and mixed 400k catalogs with parity checks
+        id: similarity_scale_measure
         shell: pwsh
         run: |
           $exe = Join-Path $PWD 'artifacts/similarity-scale-publish/Lumine.Similarity.ProductQueryProbe.exe'
@@ -235,7 +236,7 @@ jobs:
             }
           }
       - name: Retain only aggregate synthetic scale timings
-        if: always()
+        if: ${{ always() && (steps.similarity_scale_measure.outcome == 'success' || steps.similarity_scale_measure.outcome == 'failure' || steps.similarity_scale_measure.outcome == 'cancelled') }}
         uses: actions/upload-artifact@v7
         with:
           name: similarity-843-windows-scale-${{ github.run_id }}
@@ -282,6 +283,7 @@ jobs:
           Expand-Archive -LiteralPath $product -DestinationPath (Join-Path $root 'product')
           "SIMILARITY_843_FROZEN_ROOT=$root" >> $env:GITHUB_ENV
       - name: Run held-out public art at the frozen diagnostic policy
+        id: similarity_holdout_measure
         shell: pwsh
         run: |
           $root = $env:SIMILARITY_843_FROZEN_ROOT
@@ -291,7 +293,7 @@ jobs:
           python tests/research/run_similarity_holdout_843.py --fetch-public-inputs --exe (Join-Path $root 'product/artifacts/native-aot/Lumine.App.exe') --calibration-zip (Join-Path $root 'calibration.zip') --work $work --evidence artifacts/pilot-holdout
           if ($LASTEXITCODE -ne 0) { throw 'Frozen holdout did not produce complete exact evidence.' }
       - name: Retain holdout JSON only, without input images or catalogs
-        if: always()
+        if: ${{ always() && (steps.similarity_holdout_measure.outcome == 'success' || steps.similarity_holdout_measure.outcome == 'failure' || steps.similarity_holdout_measure.outcome == 'cancelled') }}
         uses: actions/upload-artifact@v7
         with:
           name: similarity-843-holdout-${{ github.run_id }}
@@ -388,10 +390,11 @@ jobs:
         run: dotnet run --project tests/Lumine.Image.Smoke/Lumine.Image.Smoke.csproj -c Release --no-build
 
       - name: App Detail adapter smoke test
+        id: detail_visual_measure
         run: dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-build -- --visual-output=artifacts/visual-regression
 
       - name: Upload UI visual regression evidence
-        if: always()
+        if: ${{ always() && (steps.detail_visual_measure.outcome == 'success' || steps.detail_visual_measure.outcome == 'failure' || steps.detail_visual_measure.outcome == 'cancelled') }}
         uses: actions/upload-artifact@v7
         with:
           name: lumine-ui-visual-evidence-${{ github.run_id }}
@@ -454,6 +457,7 @@ jobs:
           }
 
       - name: Generate Viewer Core benchmarks
+        id: viewer_prefetch1_measure
         shell: pwsh
         run: |
           foreach ($count in 10000, 50000, 100000) {
@@ -467,7 +471,7 @@ jobs:
       # performance gates fail. Previously the only baseline artifact was
       # uploaded much later, after the entire Windows job had passed.
       - name: Upload first-row Viewer phase diagnostic baselines
-        if: ${{ always() }}
+        if: ${{ always() && (steps.viewer_prefetch1_measure.outcome == 'success' || steps.viewer_prefetch1_measure.outcome == 'failure' || steps.viewer_prefetch1_measure.outcome == 'cancelled') }}
         uses: actions/upload-artifact@v7
         with:
           name: lumine-viewer-prefetch1-diagnostics-${{ github.run_id }}
@@ -482,6 +486,7 @@ jobs:
       # The product default is two; verify this separate path with the
       # same full acceptance limits rather than a synthetic speed claim.
       - name: Generate Viewer default two-row benchmarks
+        id: viewer_prefetch2_measure
         shell: pwsh
         run: |
           foreach ($count in 10000, 50000, 100000) {
@@ -490,6 +495,14 @@ jobs:
               exit $LASTEXITCODE
             }
           }
+
+      - name: Preserve default two-row Viewer diagnostic baselines
+        if: ${{ always() && (steps.viewer_prefetch2_measure.outcome == 'success' || steps.viewer_prefetch2_measure.outcome == 'failure' || steps.viewer_prefetch2_measure.outcome == 'cancelled') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-viewer-prefetch2-diagnostics-${{ github.run_id }}
+          path: artifacts/benchmarks/viewer-prefetch2/viewer-*.json
+          if-no-files-found: warn
 
       - name: Enforce Viewer default two-row performance acceptance
         shell: pwsh
@@ -566,13 +579,14 @@ jobs:
       # This diagnostic is NOT included in timing acceptance because
       # MouseWheel and CaptureRenderedFrame advance rendering queues.
       - name: Capture genuine headless wheel input and Skia frames
+        id: viewer_wheel_measure
         shell: pwsh
         run: |
           dotnet run --project tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj -c Release --no-build -- --count 10000 --prefetch-rows 2 --output "artifacts/viewer-wheel-input/diagnostic-10000.json" --wheel-evidence-dir "artifacts/viewer-wheel-input"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload genuine wheel input screenshot evidence
-        if: ${{ always() }}
+        if: ${{ always() && (steps.viewer_wheel_measure.outcome == 'success' || steps.viewer_wheel_measure.outcome == 'failure' || steps.viewer_wheel_measure.outcome == 'cancelled') }}
         uses: actions/upload-artifact@v7
         with:
           name: lumine-viewer-routed-wheel-${{ github.run_id }}
@@ -612,13 +626,14 @@ jobs:
       # then forces ONLY ONE explicit render timer tick before inspecting
       # the Skia framebuffer. It is isolated from performance timings.
       - name: Capture unflushed raw-wheel first-tick raster evidence
+        id: viewer_raw_wheel_measure
         shell: pwsh
         run: |
           dotnet run --project tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj -c Release --no-build -- --count 10000 --prefetch-rows 2 --output "artifacts/viewer-raw-wheel/diagnostic-10000.json" --unflushed-wheel-evidence-dir "artifacts/viewer-raw-wheel"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload raw-wheel first-render and settled Skia rasters
-        if: ${{ always() }}
+        if: ${{ always() && (steps.viewer_raw_wheel_measure.outcome == 'success' || steps.viewer_raw_wheel_measure.outcome == 'failure' || steps.viewer_raw_wheel_measure.outcome == 'cancelled') }}
         uses: actions/upload-artifact@v7
         with:
           name: lumine-viewer-raw-wheel-${{ github.run_id }}
@@ -656,13 +671,14 @@ jobs:
       # Isolated from the 40 far jumps to attribute first-frame defects
       # to rapid routed wheel input and direction reversal alone.
       - name: Capture routed burst and reverse wheel first rasters
+        id: viewer_wheel_sequence_measure
         shell: pwsh
         run: |
           dotnet run --project tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj -c Release --no-build -- --count 10000 --prefetch-rows 2 --output "artifacts/viewer-wheel-sequence/diagnostic-10000.json" --wheel-sequence-evidence-dir "artifacts/viewer-wheel-sequence"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload routed burst and reverse Skia evidence
-        if: ${{ always() }}
+        if: ${{ always() && (steps.viewer_wheel_sequence_measure.outcome == 'success' || steps.viewer_wheel_sequence_measure.outcome == 'failure' || steps.viewer_wheel_sequence_measure.outcome == 'cancelled') }}
         uses: actions/upload-artifact@v7
         with:
           name: lumine-viewer-wheel-sequence-${{ github.run_id }}
@@ -693,13 +709,14 @@ jobs:
       # The same 10 notches on a 1-column List layout are independently
       # audited; Grid-only success must not mask blank List rows.
       - name: Capture List-layout routed burst and reverse Skia frames
+        id: viewer_wheel_list_measure
         shell: pwsh
         run: |
           dotnet run --project tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj -c Release --no-build -- --count 10000 --prefetch-rows 2 --output "artifacts/viewer-wheel-list/diagnostic-10000.json" --wheel-sequence-evidence-dir "artifacts/viewer-wheel-list" --wheel-sequence-layout list --wheel-sequence-density 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload List-layout burst and reverse Skia evidence
-        if: ${{ always() }}
+        if: ${{ always() && (steps.viewer_wheel_list_measure.outcome == 'success' || steps.viewer_wheel_list_measure.outcome == 'failure' || steps.viewer_wheel_list_measure.outcome == 'cancelled') }}
         uses: actions/upload-artifact@v7
         with:
           name: lumine-viewer-wheel-list-${{ github.run_id }}
@@ -734,6 +751,7 @@ jobs:
         run: dotnet run --project tools/Lumine.Benchmarks/Lumine.Benchmarks.csproj -c Release --no-build -- --count 100000 --output artifacts/benchmarks/core-100000.json
 
       - name: Generate Library Core benchmarks
+        id: library_measure
         shell: pwsh
         run: |
           # Keep a cold 100k sample so the acceptance gate cannot be satisfied
@@ -761,7 +779,7 @@ jobs:
       # rejects a slow hosted Windows runner. This upload runs AFTER all
       # original timed phases and BEFORE enforcement; it cannot mask failure.
       - name: Preserve Library benchmark evidence before strict enforcement
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (steps.library_measure.outcome == 'success' || steps.library_measure.outcome == 'failure') }}
         uses: actions/upload-artifact@v7
         with:
           name: lumine-library-gate-evidence-${{ github.run_id }}
@@ -782,6 +800,7 @@ jobs:
       # should not prevent measured A/B/B/A evidence from being collected.
       # Only execute after the gate actually ran (not if build/smoke failed).
       - name: Compare opt-in asynchronous PASSIVE checkpoint scheduling on production path
+        id: wal_measure
         if: ${{ !cancelled() && (steps.strict_library_gate.outcome == 'success' || steps.strict_library_gate.outcome == 'failure') }}
         shell: pwsh
         run: ./build/Compare-LibraryWalCheckpoint.ps1 -BenchmarkCount 10000 -ProactivePassiveCandidate -OutputDirectory "artifacts/benchmarks/wal-checkpoint-comparison"
@@ -789,7 +808,7 @@ jobs:
       # On a red gate, normal downstream Core uploads are skipped. Retain
       # comparison JSON from completed/partially completed A/B/B/A trials.
       - name: Preserve WAL checkpoint comparison evidence
-        if: ${{ !cancelled() && (steps.strict_library_gate.outcome == 'success' || steps.strict_library_gate.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.wal_measure.outcome == 'success' || steps.wal_measure.outcome == 'failure') }}
         uses: actions/upload-artifact@v7
         with:
           name: lumine-wal-checkpoint-abba-evidence-${{ github.run_id }}
@@ -1007,6 +1026,7 @@ jobs:
           architecture: x64
 
       - name: Measure pinned public-art calibration on Windows NativeAOT
+        id: similarity_calibration_measure
         if: (github.event_name == 'pull_request' && github.event.pull_request.number == 844 && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && github.ref == 'refs/heads/diagnostic/844-transformed-review-dec25')
         shell: pwsh
         run: |
@@ -1017,7 +1037,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'NativeAOT calibration did not produce valid evidence.' }
 
       - name: Retain calibration JSON (no input images or catalogs)
-        if: always() && ((github.event_name == 'pull_request' && github.event.pull_request.number == 844 && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && github.ref == 'refs/heads/diagnostic/844-transformed-review-dec25'))
+        if: ${{ always() && (steps.similarity_calibration_measure.outcome == 'success' || steps.similarity_calibration_measure.outcome == 'failure' || steps.similarity_calibration_measure.outcome == 'cancelled') }}
         uses: actions/upload-artifact@v7
         with:
           name: similarity-843-calibration-${{ github.run_id }}
