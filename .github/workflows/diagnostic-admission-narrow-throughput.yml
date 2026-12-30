@@ -1,0 +1,75 @@
+name: diagnostic-admission-narrow-throughput
+on:
+  push:
+    branches: [diagnostic/805-admission-narrow-throughput-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-native-admission-throughput:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [ABBA]
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Exact A/B NativeAOT builds and normal throughput
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'admission-throughput'
+          $project = 'tests/Lumine.Image.NativeAot.Smoke'
+          $original = $PWD.Path
+          New-Item -ItemType Directory $root | Out-Null
+          New-Item -ItemType Directory artifacts/admission-throughput | Out-Null
+          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='127d8a46117860088af465fc4422cf7ba4a8637b'})) {
+            $checkout = Join-Path $root $arm.Name
+            git worktree add --detach $checkout $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $checkout rev-parse HEAD) -ne $arm.Sha) { throw 'Exact checkout failed.' }
+            foreach ($file in @('Program.cs','AdmissionLifetimeThroughputProbe.cs')) {
+              Copy-Item "$original/$project/$file" "$checkout/$project/$file"
+              if ((Get-FileHash "$original/$project/$file").Hash -ne (Get-FileHash "$checkout/$project/$file").Hash) { throw 'Harness differs.' }
+            }
+            Push-Location $checkout
+            dotnet publish "$project/Lumine.Image.NativeAot.Smoke.csproj" -c Release -r win-x64 --self-contained true -o "$root/$($arm.Name)-published" -warnaserror
+            if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
+            Pop-Location
+          }
+          # Warm both executables with identical sources before measured samples.
+          foreach ($arm in @('A','B')) {
+            & "$root/$arm-published/Lumine.Image.NativeAot.Smoke.exe" --admission-throughput "$root/input" "$root/warm-$arm" | Out-File "artifacts/admission-throughput/warm-$arm.txt"
+            if ($LASTEXITCODE -ne 0) { throw 'Warm-up failed.' }
+          }
+          $i = 0
+          $expected = $null
+          $sourceHashes = $null
+          $order = if ('${{ matrix.order }}' -eq 'ABBA') { 'ABBABAABABBABAAB' } else { 'BAABABBABAABABBA' }
+          foreach ($letter in $order.ToCharArray()) {
+            $arm = [string]$letter
+            $i++
+            Write-Host "[admission-throughput-ab] sample=$i arm=$arm"
+            $log = "artifacts/admission-throughput/$i-$arm.txt"
+            & "$root/$arm-published/Lumine.Image.NativeAot.Smoke.exe" --admission-throughput "$root/input" "$root/work-$i" | Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { throw 'Normal throughput diagnostic failed.' }
+            $summary = @(Get-Content $log | Where-Object { $_ -match '^\[admission-throughput-digests\]' })
+            if ($summary.Count -ne 1) { throw 'Missing output digest evidence.' }
+            if ($null -eq $expected) { $expected = $summary[0] }
+            if ($summary[0] -ne $expected) { throw 'A/B encoded digests differ.' }
+            $observed = (Get-ChildItem "$root/input" -File | Sort-Object Name | Get-FileHash).Hash -join ','
+            if ($null -eq $sourceHashes) { $sourceHashes = $observed }
+            if ($observed -ne $sourceHashes) { throw 'Source fixture changed.' }
+            if (@(Get-Content $log | Where-Object { $_ -match '^\[persistent-batch\]' }).Count -ne 5) { throw 'Missing normal throughput scenarios.' }
+            if (@(Get-Content $log | Where-Object { $_ -match '^\[admission-throughput-warm\]' }).Count -ne 1) { throw 'Missing resident throughput.' }
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: admission-throughput-${{ github.run_id }}-${{ matrix.order }}
+          path: artifacts/admission-throughput/
+          if-no-files-found: error
