@@ -244,6 +244,14 @@ public static class FileSourceIdentityProbe
     /// </summary>
     public static FileSourceIdentity ReadContentHash(
         FileStream stream,
+        CancellationToken cancellationToken = default) =>
+        ReadContentHash(stream, canContinue: null, cancellationToken);
+
+    // Background witnesses may yield at bounded read boundaries rather than
+    // occupying disk/CPU until an unusually large image has been hashed.
+    public static FileSourceIdentity ReadContentHash(
+        FileStream stream,
+        Func<bool>? canContinue,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -256,10 +264,13 @@ public static class FileSourceIdentityProbe
             stream.Position = 0;
             using var incremental = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             long bytesHashed = 0;
+            var chunks = 0;
 
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (canContinue is not null && (chunks++ & 7) == 0 && !canContinue())
+                    throw new OperationCanceledException("Content verification yielded to foreground work.");
                 var read = stream.Read(buffer.AsSpan(0, chunkSize));
                 if (read == 0)
                 {

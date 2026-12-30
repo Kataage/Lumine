@@ -44,8 +44,17 @@ public sealed partial class LibraryRepository
         return await command.ExecuteNonQueryAsync(token).ConfigureAwait(false) == 1;
     }
 
+    internal async Task<long> ReadContentVerificationHorizonAsync(long libraryId,CancellationToken token)
+    {
+        await using var connection=await _database.OpenConnectionAsync(token).ConfigureAwait(false);
+        await using var command=connection.CreateCommand();
+        command.CommandText="SELECT COALESCE(MAX(id),0) FROM assets WHERE library_id=$library;";
+        command.Parameters.AddWithValue("$library",libraryId);
+        return (long)(await command.ExecuteScalarAsync(token).ConfigureAwait(false)??0L);
+    }
+
     internal async Task<IReadOnlyList<ContentVerificationCandidate>> ReadContentVerificationPageAsync(
-        long libraryId, long after, int limit, CancellationToken token)
+        long libraryId, long after, long through, int limit, CancellationToken token)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 64);
@@ -56,11 +65,12 @@ public sealed partial class LibraryRepository
                    t.source_identity,t.verified_content_identity
             FROM assets AS a JOIN asset_technical_metadata AS t
               ON t.asset_id=a.id AND t.source_revision=a.source_revision
-            WHERE a.library_id=$library AND a.id>$after AND t.verified_content_identity IS NOT NULL
+            WHERE a.library_id=$library AND a.id>$after AND a.id<=$through AND t.verified_content_identity IS NOT NULL
             ORDER BY a.id LIMIT $limit;
             """;
         command.Parameters.AddWithValue("$library",libraryId);
         command.Parameters.AddWithValue("$after",after);
+        command.Parameters.AddWithValue("$through",through);
         command.Parameters.AddWithValue("$limit",limit);
         var result=new List<ContentVerificationCandidate>(limit);
         await using var reader=await command.ExecuteReaderAsync(token).ConfigureAwait(false);
@@ -68,6 +78,26 @@ public sealed partial class LibraryRepository
             result.Add(new(reader.GetInt64(0),reader.GetInt64(1),reader.GetString(2),reader.GetInt64(3),
                 reader.GetInt64(4),reader.GetString(5),reader.GetString(6)));
         return result;
+    }
+
+    internal async Task<bool> IsContentWitnessCurrentAsync(long libraryId, ContentVerificationCandidate candidate, CancellationToken token)
+    {
+        await using var connection=await _database.OpenConnectionAsync(token).ConfigureAwait(false);
+        await using var command=connection.CreateCommand();
+        command.CommandText="""
+            SELECT EXISTS(SELECT 1 FROM assets AS a JOIN asset_technical_metadata AS t ON t.asset_id=a.id AND t.source_revision=a.source_revision
+            WHERE a.library_id=$library AND a.id=$id AND a.source_revision=$revision AND a.relative_path=$path COLLATE BINARY
+                AND a.file_size=$size AND a.modified_at_utc_ticks=$modified AND t.source_identity=$identity AND t.verified_content_identity=$witness);
+            """;
+        command.Parameters.AddWithValue("$library",libraryId);
+        command.Parameters.AddWithValue("$id",candidate.AssetId);
+        command.Parameters.AddWithValue("$revision",candidate.Revision);
+        command.Parameters.AddWithValue("$path",candidate.RelativePath);
+        command.Parameters.AddWithValue("$size",candidate.Size);
+        command.Parameters.AddWithValue("$modified",candidate.Modified);
+        command.Parameters.AddWithValue("$identity",candidate.Identity);
+        command.Parameters.AddWithValue("$witness",candidate.Witness);
+        return (long)(await command.ExecuteScalarAsync(token).ConfigureAwait(false)??0L)!=0;
     }
 
     // Guard the exact observed row. The caller holds the file read guard up
