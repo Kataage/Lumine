@@ -758,13 +758,14 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
 
             if (priority == ThumbnailPriority.Interactive)
             {
-                ReclaimCancelledQueueLocked(_interactive,
-                    ReservedInteractiveWorkers > 0 ? _interactiveQueuedItems : _queuedItems);
+                ReclaimCancelledQueueCore(_interactive,
+                    ReservedInteractiveWorkers > 0 ? _interactiveQueuedItems : _queuedItems,
+                    _interactiveQueueSlots);
             }
             else
             {
-                ReclaimCancelledQueueLocked(_foreground, _queuedItems);
-                ReclaimCancelledQueueLocked(_background, _queuedItems);
+                ReclaimCancelledQueueCore(_foreground, _queuedItems, _queueSlots);
+                ReclaimCancelledQueueCore(_background, _queuedItems, _queueSlots);
             }
         }
     }
@@ -773,9 +774,10 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
     // be reserved by a worker waiting for the queue lock. Remove only a
     // cancelled queued item when a signal can actually be consumed.
     // Keep order of every live item and never touch active/borrowed work.
-    private void ReclaimCancelledQueueLocked(
+    internal static void ReclaimCancelledQueueCore(
         Queue<WorkItem> queue,
-        SemaphoreSlim queuedItems)
+        SemaphoreSlim queuedItems,
+        SemaphoreSlim admissionSlots)
     {
         var count = queue.Count;
         for (var index = 0; index < count; index++)
@@ -783,7 +785,7 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
             var pending = queue.Dequeue();
             if (pending.CancellationToken.IsCancellationRequested && queuedItems.Wait(0))
             {
-                ReleaseAdmissionSlot(pending.Priority);
+                admissionSlots.Release();
                 pending.Completion.TrySetCanceled(pending.CancellationToken);
             }
             else
