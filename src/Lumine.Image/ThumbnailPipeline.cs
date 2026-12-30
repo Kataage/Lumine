@@ -779,6 +779,28 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
         SemaphoreSlim queuedItems,
         SemaphoreSlim admissionSlots)
     {
+        // A busy queue is often full of live work (for example during a
+        // density change). Do not rotate its items under the queue lock
+        // unless reclamation is possible and a cancellation is present.
+        if (queue.Count == 0 || queuedItems.CurrentCount == 0)
+        {
+            return;
+        }
+
+        var hasCancellation = false;
+        foreach (var item in queue)
+        {
+            if (item.CancellationToken.IsCancellationRequested)
+            {
+                hasCancellation = true;
+                break;
+            }
+        }
+        if (!hasCancellation)
+        {
+            return;
+        }
+
         var count = queue.Count;
         for (var index = 0; index < count; index++)
         {
