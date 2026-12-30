@@ -1,0 +1,37 @@
+name: diagnostic-bitmap-cache-witness
+on:
+  push:
+    branches: [diagnostic/805-bitmap-cache-witness-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-cache:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict build of unchanged production bitmap cache
+        shell: pwsh
+        run: |
+          dotnet build tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
+      - name: Exact duplicate and pinned-pressure decode observations
+        shell: pwsh
+        env:
+          LUMINE_BITMAP_CACHE_WITNESS: witness
+        run: |
+          dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw 'Witness failed.' }
+      - name: Measure original bounded LRU at constrained and product capacities
+        shell: pwsh
+        env:
+          LUMINE_BITMAP_CACHE_WITNESS: lru
+        run: |
+          foreach ($i in 1..4) {
+            Write-Host "[cache-witness-round] trial=$i"
+            dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release --no-build
+            if ($LASTEXITCODE -ne 0) { throw 'LRU witness failed.' }
+          }
