@@ -1,0 +1,80 @@
+name: diagnostic-viewer-far-seek-symmetric-ab
+on:
+  push:
+    branches: [diagnostic/805-far-seek-symmetric-ab-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-direction-ab:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict build exact baseline and candidate; run unchanged viewer acceptance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = '766ec3219b909b8689404672bd63c0dee5b0ce2c'
+          git fetch --no-tags --depth=1 origin $base
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch immutable baseline' }
+          git worktree add --detach ../viewer-baseline $base
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot create exact baseline' }
+          $candidate = (Get-Location).Path
+          $baseline = (Resolve-Path '../viewer-baseline').Path
+          if ((git -C $baseline rev-parse HEAD) -ne $base) { throw 'Wrong baseline' }
+          Copy-Item tools/Lumine.Viewer.Benchmarks/Program.cs (Join-Path $baseline 'tools/Lumine.Viewer.Benchmarks/Program.cs')
+          if ((Get-FileHash tools/Lumine.Viewer.Benchmarks/Program.cs).Hash -ne (Get-FileHash (Join-Path $baseline 'tools/Lumine.Viewer.Benchmarks/Program.cs')).Hash) { throw 'Benchmark source mismatch' }
+          foreach ($folder in @($baseline, $candidate)) {
+            Push-Location $folder
+            try {
+              dotnet build tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Benchmark build failed' }
+              dotnet build tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Viewer smoke build failed' }
+              dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release --no-build
+              if ($LASTEXITCODE -ne 0) { throw 'Viewer smoke failed' }
+            } finally { Pop-Location }
+          }
+      - name: Counterbalanced paired directional trials with constrained and actual product budgets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (New-Item -ItemType Directory -Path artifacts/far-seek-ab).FullName
+          $candidate = (Get-Location).Path
+          $baseline = (Resolve-Path '../viewer-baseline').Path
+          $trials = @(
+            @(200,'forward','constrained'), @(200,'reverse','product'), @(800,'reverse','constrained'), @(800,'forward','product'),
+            @(800,'forward','constrained'), @(800,'reverse','product'), @(200,'reverse','constrained'), @(200,'forward','product'),
+            @(200,'forward','product'), @(200,'reverse','constrained'), @(800,'reverse','product'), @(800,'forward','constrained'),
+            @(800,'forward','product'), @(800,'reverse','constrained'), @(200,'reverse','product'), @(200,'forward','constrained')
+          )
+          $i = 0
+          foreach ($trial in $trials) {
+            $i++
+            $dwell = [int]$trial[0]; $direction = [string]$trial[1]; $budget = [string]$trial[2]
+            $arms = if (($i -le 8) -eq ($i % 2 -eq 1)) { @('A','B') } else { @('B','A') }
+            foreach ($arm in $arms) {
+              $folder = if ($arm -eq 'A') { $baseline } else { $candidate }
+              $stem = Join-Path $root "$i-$arm-$dwell-$direction-$budget"
+              Write-Host "[far-seek-ab] pair=$i arm=$arm dwell=$dwell direction=$direction budget=$budget"
+              $extra = @(); if ($budget -eq 'product') { $extra = @('--settled-product-budget') }
+              Push-Location $folder
+              try {
+                dotnet run --project tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj -c Release --no-build -- --count 10000 --prefetch-rows 2 --settled-dwell-ms $dwell --settled-probe-direction $direction --output "$stem.json" @extra | Tee-Object -FilePath "$stem.txt"
+                if ($LASTEXITCODE -ne 0) { throw "Diagnostic benchmark failed: $i $arm" }
+                $lines = Get-Content "$stem.txt"
+                if (@($lines | Where-Object { $_ -match '^\[settled-direction\]' }).Count -ne 1 -or @($lines | Where-Object { $_ -match '^\[settled-step\]' }).Count -ne 3) { throw 'Missing exact diagnostic observations' }
+              } finally { Pop-Location }
+            }
+          }
+      - name: Preserve paired measurements
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: viewer-far-seek-ab-${{ github.run_id }}
+          path: artifacts/far-seek-ab/
+          if-no-files-found: error
+          retention-days: 14

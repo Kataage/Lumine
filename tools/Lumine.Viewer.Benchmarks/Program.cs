@@ -99,6 +99,25 @@ internal static class Program
             throw new ArgumentException("--count must be a positive integer.");
         }
 
+        // Isolated directional diagnostic; defaults retain the original acceptance workload.
+        var settledDirection = ReadOption(args, "--settled-probe-direction") ?? "forward";
+        if (settledDirection is not ("forward" or "reverse"))
+        {
+            throw new ArgumentException("--settled-probe-direction must be forward or reverse.");
+        }
+
+        var settledDwellText = ReadOption(args, "--settled-dwell-ms") ?? "200";
+        if (!int.TryParse(settledDwellText, NumberStyles.None, CultureInfo.InvariantCulture,
+                out var settledDwell) || settledDwell is < 0 or > 2000)
+        {
+            throw new ArgumentException("--settled-dwell-ms must be 0 to 2000.");
+        }
+
+        var traceSettled = args.Contains("--settled-probe-direction", StringComparer.Ordinal)
+            || args.Contains("--settled-dwell-ms", StringComparer.Ordinal);
+        var productBudget = args.Contains("--settled-product-budget", StringComparer.Ordinal);
+        if (productBudget && !traceSettled) throw new ArgumentException("Product budget is diagnostic-only.");
+
         var prefetchRowsText = ReadOption(args, "--prefetch-rows") ?? "1";
         if (!int.TryParse(
                 prefetchRowsText,
@@ -192,8 +211,10 @@ internal static class Program
                             TileHeight = 190,
                             TileSpacing = 8,
                             PrefetchRows = prefetchRows,
-                            DecodedBitmapEntryLimit = 64,
-                            DecodedBitmapByteLimit = 32L * 1024 * 1024
+                            DecodedBitmapEntryLimit = productBudget
+                                ? Lumine.Core.CoreResourcePolicy.Default.DecodedThumbnailEntryLimit : 64,
+                            DecodedBitmapByteLimit = productBudget
+                                ? Lumine.Core.CoreResourcePolicy.Default.DecodedThumbnailByteLimit : 32L * 1024 * 1024
                         });
 
                     var viewer = new ThumbnailViewerControl(
@@ -340,14 +361,16 @@ internal static class Program
                     Dispatcher.UIThread.RunJobs();
                     await WaitForViewportReadyAsync(viewer);
                     beforeSettledDwell = viewer.LookaheadDiagnostics;
-                    await Task.Delay(200);
+                    await Task.Delay(settledDwell);
                     Dispatcher.UIThread.RunJobs();
                     afterSettledDwell = viewer.LookaheadDiagnostics;
+                    var dwellState = session.Diagnostics;
                     settledLastVisibleAssetIndex =
                         viewer.LastVisibleAssetIndex ?? -1;
                     settledForwardWheel = await MeasureSmallScrollAsync(
                         viewer,
-                        reverse: false,
+                        reverse: settledDirection == "reverse",
+                        traceSteps: traceSettled,
                         captureFirstOffset: captureFrameOutput is null
                             ? null
                             : () =>
@@ -388,6 +411,11 @@ internal static class Program
                                     + $"sampleY={renderedFrameAudit.Value.SampleY}.");
                             });
                     afterSettledScroll = viewer.LookaheadDiagnostics;
+                    if (traceSettled)
+                    {
+                        Console.WriteLine(FormattableString.Invariant(
+                            $"[settled-direction] budget={(productBudget ? "product" : "constrained")} attached={dwellState.AttachedTiles} entries={dwellState.DecodedBitmapEntries} bytes={dwellState.DecodedBitmapBytes} intended={settledDirection} dwell_ms={settledDwell} scheduled_direction={afterSettledDwell.LastScheduledDirection} warm={settledForwardWheel.WarmBitmapHits} attempts={settledForwardWheel.WarmLookupAttempts} missing={settledForwardWheel.MissingOnFirstFrame} decoded_dwell={afterSettledDwell.BitmapsPredecoded - beforeSettledDwell.BitmapsPredecoded} no_descriptor={settledForwardWheel.WarmMissingDescriptors} unavailable={settledForwardWheel.WarmBitmapUnavailable}"));
+                    }
                     Observe(viewer);
                     requestsAfterSettledSmallScroll =
                         viewer.Diagnostics.ThumbnailRequests;
@@ -819,7 +847,8 @@ internal static class Program
     private static async Task<ScrollProbeResult> MeasureSmallScrollAsync(
         ThumbnailViewerControl viewer,
         bool reverse,
-        Action? captureFirstOffset = null)
+        Action? captureFirstOffset = null,
+        bool traceSteps = false)
     {
         var scroller = viewer.GetVisualDescendants()
             .OfType<ScrollViewer>()
@@ -848,6 +877,8 @@ internal static class Program
 
         for (var i = 0; i < stepCount; i++)
         {
+            var stepWarm = traceSteps ? viewer.TileReadiness.ReadyFromBitmapCache : 0;
+            var stepLookups = traceSteps ? viewer.WarmPresentationDiagnostics : default;
             var nextOffset = Math.Clamp(
                 scroller.Offset.Y + (reverse ? -step : step),
                 0,
@@ -863,7 +894,14 @@ internal static class Program
 
             // Sample immediately after layout/row realization to find
             // whether the next viewport momentarily has empty tiles.
-            missing += CountUnreadyVisibleTiles(viewer);
+            var stepMissing = CountUnreadyVisibleTiles(viewer);
+            missing += stepMissing;
+            if (traceSteps)
+            {
+                var stepAfter = viewer.WarmPresentationDiagnostics;
+                Console.WriteLine(FormattableString.Invariant(
+                    $"[settled-step] step={i + 1} missing={stepMissing} warm={viewer.TileReadiness.ReadyFromBitmapCache - stepWarm} attempts={stepAfter.LookupAttempts - stepLookups.LookupAttempts} no_descriptor={stepAfter.MissingDescriptor - stepLookups.MissingDescriptor} unavailable={stepAfter.BitmapUnavailable - stepLookups.BitmapUnavailable}"));
+            }
             var wait = Stopwatch.StartNew();
             for (var attempt = 0;
                  attempt < 1500
