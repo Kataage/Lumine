@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Lumine.Image/Lumine.Image.csproj" />
+    <PackageReference Include="Blake3" />
     <Compile Include="../Lumine.Image.Smoke/ImageDerivativeSmoke.cs" Link="ImageDerivativeSmoke.cs" />
     <Compile Include="../Lumine.Image.Smoke/ThumbnailKeyContractSmoke.cs" Link="ThumbnailKeyContractSmoke.cs" />
   </ItemGroup>
