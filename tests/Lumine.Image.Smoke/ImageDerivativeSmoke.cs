@@ -281,8 +281,9 @@ internal static class ImageDerivativeSmoke
         await ExpectAsync<FullResolutionSourceChangedException>(() =>
             ImageDerivativeExporter.ExportWatermarkAsync(guarded, badWatermark,
                 new ImagePixelRegion(1, 1, 1, 1), [255, 255, 255, 255], 255, 64 * 64 * 4));
+        var afterBytes = await File.ReadAllBytesAsync(path);
         Require(!File.Exists(badMosaic) && !File.Exists(badWatermark)
-            && replacementBytes.SequenceEqual(await File.ReadAllBytesAsync(path)),
+            && replacementBytes.SequenceEqual(afterBytes),
             "A stale derivative request wrote output or changed the source.");
         Console.WriteLine("[detached-content] PASS same-stat mosaic/watermark rejection, unchanged verified export, exact digest and cancellation.");
     }
