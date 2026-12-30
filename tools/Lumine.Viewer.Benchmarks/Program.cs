@@ -115,6 +115,8 @@ internal static class Program
 
         var traceSettled = args.Contains("--settled-probe-direction", StringComparer.Ordinal)
             || args.Contains("--settled-dwell-ms", StringComparer.Ordinal);
+        var productBudget = args.Contains("--settled-product-budget", StringComparer.Ordinal);
+        if (productBudget && !traceSettled) throw new ArgumentException("Product budget is diagnostic-only.");
 
         var prefetchRowsText = ReadOption(args, "--prefetch-rows") ?? "1";
         if (!int.TryParse(
@@ -209,8 +211,10 @@ internal static class Program
                             TileHeight = 190,
                             TileSpacing = 8,
                             PrefetchRows = prefetchRows,
-                            DecodedBitmapEntryLimit = 64,
-                            DecodedBitmapByteLimit = 32L * 1024 * 1024
+                            DecodedBitmapEntryLimit = productBudget
+                                ? Lumine.Core.CoreResourcePolicy.Default.DecodedThumbnailEntryLimit : 64,
+                            DecodedBitmapByteLimit = productBudget
+                                ? Lumine.Core.CoreResourcePolicy.Default.DecodedThumbnailByteLimit : 32L * 1024 * 1024
                         });
 
                     var viewer = new ThumbnailViewerControl(
@@ -360,6 +364,7 @@ internal static class Program
                     await Task.Delay(settledDwell);
                     Dispatcher.UIThread.RunJobs();
                     afterSettledDwell = viewer.LookaheadDiagnostics;
+                    var dwellState = session.Diagnostics;
                     settledLastVisibleAssetIndex =
                         viewer.LastVisibleAssetIndex ?? -1;
                     settledForwardWheel = await MeasureSmallScrollAsync(
@@ -409,7 +414,7 @@ internal static class Program
                     if (traceSettled)
                     {
                         Console.WriteLine(FormattableString.Invariant(
-                            $"[settled-direction] intended={settledDirection} dwell_ms={settledDwell} scheduled_direction={afterSettledDwell.LastScheduledDirection} warm={settledForwardWheel.WarmBitmapHits} attempts={settledForwardWheel.WarmLookupAttempts} missing={settledForwardWheel.MissingOnFirstFrame} decoded_dwell={afterSettledDwell.BitmapsPredecoded - beforeSettledDwell.BitmapsPredecoded} no_descriptor={settledForwardWheel.WarmMissingDescriptors} unavailable={settledForwardWheel.WarmBitmapUnavailable}"));
+                            $"[settled-direction] budget={(productBudget ? "product" : "constrained")} attached={dwellState.AttachedTiles} entries={dwellState.DecodedBitmapEntries} bytes={dwellState.DecodedBitmapBytes} intended={settledDirection} dwell_ms={settledDwell} scheduled_direction={afterSettledDwell.LastScheduledDirection} warm={settledForwardWheel.WarmBitmapHits} attempts={settledForwardWheel.WarmLookupAttempts} missing={settledForwardWheel.MissingOnFirstFrame} decoded_dwell={afterSettledDwell.BitmapsPredecoded - beforeSettledDwell.BitmapsPredecoded} no_descriptor={settledForwardWheel.WarmMissingDescriptors} unavailable={settledForwardWheel.WarmBitmapUnavailable}"));
                     }
                     Observe(viewer);
                     requestsAfterSettledSmallScroll =

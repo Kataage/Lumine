@@ -1,8 +1,8 @@
-name: diagnostic-viewer-settled-direction
+name: diagnostic-viewer-product-budget
 
 on:
   push:
-    branches: [diagnostic/805-settled-direction-dec30]
+    branches: [diagnostic/805-product-budget-dec30]
 
 permissions:
   contents: read
@@ -10,7 +10,7 @@ permissions:
 jobs:
   windows-direction:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
@@ -21,24 +21,27 @@ jobs:
         run: |
           dotnet build tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj -c Release -warnaserror
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Measure direction after identical far seek and fixed dwell
+      - name: Measure constrained versus product cache policy after identical far seek
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $root = New-Item -ItemType Directory -Path artifacts/settled-direction
           $trials = @(
-            @(200,'forward'), @(200,'reverse'), @(800,'reverse'), @(800,'forward'),
-            @(800,'forward'), @(800,'reverse'), @(200,'reverse'), @(200,'forward'),
-            @(200,'forward'), @(200,'reverse'), @(800,'reverse'), @(800,'forward')
+            @(200,'forward','constrained'), @(200,'reverse','product'), @(800,'reverse','constrained'), @(800,'forward','product'),
+            @(800,'forward','constrained'), @(800,'reverse','product'), @(200,'reverse','constrained'), @(200,'forward','product'),
+            @(200,'forward','product'), @(200,'reverse','constrained'), @(800,'reverse','product'), @(800,'forward','constrained'),
+            @(800,'forward','product'), @(800,'reverse','constrained'), @(200,'reverse','product'), @(200,'forward','constrained')
           )
           $i = 0
           foreach ($trial in $trials) {
             $i++
             $dwell = [int]$trial[0]
             $direction = [string]$trial[1]
-            $stem = Join-Path $root.FullName "$i-$dwell-$direction"
-            Write-Host "Trial $i dwell=$dwell direction=$direction"
-            dotnet run --project tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj -c Release --no-build -- --count 10000 --prefetch-rows 2 --settled-dwell-ms $dwell --settled-probe-direction $direction --output "$stem.json" | Tee-Object -FilePath "$stem.txt"
+            $budget = [string]$trial[2]
+            $stem = Join-Path $root.FullName "$i-$dwell-$direction-$budget"
+            Write-Host "Trial $i dwell=$dwell direction=$direction budget=$budget"
+            $extra = @(); if ($budget -eq "product") { $extra = @("--settled-product-budget") }
+            dotnet run --project tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj -c Release --no-build -- --count 10000 --prefetch-rows 2 --settled-dwell-ms $dwell --settled-probe-direction $direction --output "$stem.json" @extra | Tee-Object -FilePath "$stem.txt"
             if ($LASTEXITCODE -ne 0) { throw "Diagnostic benchmark failed: $i" }
             $lines = Get-Content "$stem.txt"
             if (@($lines | Where-Object { $_ -match '^\[settled-direction\]' }).Count -ne 1 -or @($lines | Where-Object { $_ -match '^\[settled-step\]' }).Count -ne 3) { throw "Missing exact diagnostic observations: $i" }
@@ -47,7 +50,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: viewer-settled-direction-${{ github.run_id }}
+          name: viewer-product-budget-${{ github.run_id }}
           path: artifacts/settled-direction/
           if-no-files-found: warn
           retention-days: 14
