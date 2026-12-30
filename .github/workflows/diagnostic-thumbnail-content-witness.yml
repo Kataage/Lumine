@@ -1,0 +1,26 @@
+name: diagnostic-thumbnail-content-witness
+on:
+  push:
+    branches: [diagnostic/805-thumbnail-witness-smoke-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-thumbnail-witness:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict NativeAOT actual 20MB witness and full App build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'thumbnail-witness'
+          dotnet build src/Lumine.App/Lumine.App.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict App build failed.' }
+          dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o "$root/published" -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict NativeAOT build failed.' }
+          & "$root/published/Lumine.Image.NativeAot.Smoke.exe" --thumbnail-witness "$root/input"
+          if ($LASTEXITCODE -ne 0) { throw 'Thumbnail witness failed.' }

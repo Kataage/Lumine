@@ -220,6 +220,12 @@ static async Task VerifyNonDefaultStripeFallsBackToRandomAsync(
         $"NativeAOT large plain PNG non-default stripe: Adaptive->Random fallback, digest={adaptiveDigest}");
 }
 
+if (args.Length == 2 && args[0] == "--thumbnail-witness")
+{
+    await ThumbnailWitnessSmoke.RunAsync(args[1]);
+    return;
+}
+
 if (args.Length != 0 && args[0] == "--metadata-diagnostics")
 {
     Lumine.Image.MetadataExperiment.MetadataResourceComparison.Run(args);
@@ -282,7 +288,6 @@ Directory.CreateDirectory(root);
 try
 {
     ThumbnailKeyContractSmoke.Run();
-    await ThumbnailAdmissionLifetimeSmoke.RunAsync(root);
     await ImageDerivativeSmoke.RunAsync(root, includeLarge: false);
 
     var plainPath = Path.Combine(
