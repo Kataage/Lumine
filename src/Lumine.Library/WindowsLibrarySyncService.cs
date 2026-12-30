@@ -338,7 +338,7 @@ public sealed class WindowsLibrarySyncService
         IProgress<LibraryScanProgress>? progress,
         CancellationToken cancellationToken)
     {
-        var reconcile = await _reconciler.ReconcileAsync(
+        var reconcile = await _reconciler.ReconcileWithDeferredContentAsync(
             libraryId,
             progress,
             cancellationToken:

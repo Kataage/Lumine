@@ -780,6 +780,12 @@ public sealed class LibraryDatabase
                 CHECK(verified_content_identity IS NULL OR
                     (length(verified_content_identity)=71 AND substr(verified_content_identity,1,7)='sha256:'
                      AND substr(verified_content_identity,8) NOT GLOB '*[^0-9a-f]*'));
+            CREATE TABLE library_content_verification (
+                library_id INTEGER PRIMARY KEY,
+                generation INTEGER NOT NULL CHECK(generation > 0),
+                pending INTEGER NOT NULL CHECK(pending IN (0,1)),
+                FOREIGN KEY(library_id) REFERENCES libraries(id) ON DELETE CASCADE
+            );
             """)
     ];
 

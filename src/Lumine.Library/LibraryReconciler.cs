@@ -23,6 +23,18 @@ public sealed class LibraryReconciler
         int batchSize = 2048,
         CancellationToken cancellationToken = default)
     {
+        return RunReconcileAsync(libraryId, progress, batchSize, false, cancellationToken);
+    }
+
+    internal Task<LibraryReconcileResult> ReconcileWithDeferredContentAsync(
+        long libraryId, IProgress<LibraryScanProgress>? progress = null,
+        int batchSize = 2048, CancellationToken cancellationToken = default) =>
+        RunReconcileAsync(libraryId, progress, batchSize, true, cancellationToken);
+
+    private Task<LibraryReconcileResult> RunReconcileAsync(
+        long libraryId, IProgress<LibraryScanProgress>? progress, int batchSize,
+        bool deferContent, CancellationToken cancellationToken)
+    {
         if (batchSize is < 1 or > 4096)
         {
             throw new ArgumentOutOfRangeException(nameof(batchSize));
@@ -33,6 +45,7 @@ public sealed class LibraryReconciler
                 libraryId,
                 progress,
                 batchSize,
+                deferContent,
                 token),
             cancellationToken);
     }
@@ -41,8 +54,10 @@ public sealed class LibraryReconciler
         long libraryId,
         IProgress<LibraryScanProgress>? progress,
         int batchSize,
+        bool deferContent,
         CancellationToken cancellationToken)
     {
+        var pendingAtStart = await _repository.ReadContentVerificationGenerationAsync(libraryId, cancellationToken).ConfigureAwait(false);
         var library = await _repository.GetLibraryAsync(
             libraryId,
             cancellationToken).ConfigureAwait(false)
@@ -65,6 +80,7 @@ public sealed class LibraryReconciler
         var discovered = 0;
         var persisted = 0;
         var skipped = 0;
+        var deferred = 0;
         string? current = null;
 
         while (pendingDirectories.Count > 0)
@@ -130,9 +146,11 @@ public sealed class LibraryReconciler
                                 ingest,
                                 batch,
                                 failures,
+                                deferContent,
                                 cancellationToken).ConfigureAwait(false);
                             persisted += flush.Persisted;
                             skipped += flush.Skipped;
+                            deferred += flush.Deferred;
                             batch.Clear();
 
                             progress?.Report(
@@ -165,9 +183,11 @@ public sealed class LibraryReconciler
                 ingest,
                 batch,
                 failures,
+                deferContent,
                 cancellationToken).ConfigureAwait(false);
             persisted += flush.Persisted;
             skipped += flush.Skipped;
+            deferred += flush.Deferred;
             batch.Clear();
         }
 
@@ -177,6 +197,13 @@ public sealed class LibraryReconciler
 
         if (completed)
         {
+            // Persist the obligation before declaring enumeration complete.
+            // If the app exits or a later startup uses a journal checkpoint,
+            // an unfinished content pass is still discoverable.
+            if (deferred > 0)
+                await _repository.RequestContentVerificationAsync(libraryId, cancellationToken).ConfigureAwait(false);
+            else if (!deferContent && pendingAtStart is { } generationToComplete)
+                await _repository.CompleteContentVerificationAsync(libraryId, generationToComplete, cancellationToken).ConfigureAwait(false);
             deleted = await _repository.CompleteReconcileAsync(
                 libraryId,
                 generation,
@@ -210,15 +237,16 @@ public sealed class LibraryReconciler
             deleted,
             completed,
             finished,
-            failures);
+            failures) { DeferredContentVerifications = deferred };
     }
 
-    private async Task<(int Persisted, int Skipped)> FlushBatchAsync(
+    private async Task<(int Persisted, int Skipped, int Deferred)> FlushBatchAsync(
         long libraryId,
         string libraryRoot,
         LibraryIngestSession ingest,
         List<AssetUpsert> batch,
         List<LibraryScanFailure> failures,
+        bool deferContent,
         CancellationToken cancellationToken)
     {
         var pathKeys = batch
@@ -236,11 +264,12 @@ public sealed class LibraryReconciler
             var written = await ingest.WriteBatchAsync(
                 batch,
                 cancellationToken).ConfigureAwait(false);
-            return (written, 0);
+            return (written, 0, 0);
         }
 
         var prepared = new List<AssetUpsert>(batch.Count);
         var skipped = 0;
+        var deferred = 0;
 
         foreach (var item in batch)
         {
@@ -295,12 +324,16 @@ public sealed class LibraryReconciler
 
                 var metadataIdentityChanged = !string.Equals(
                     previous.SourceIdentity, currentIdentity.Value, StringComparison.Ordinal);
-                var verifiedIdentityChanged = !metadataIdentityChanged
-                    && !previous.GenerationOnly
-                    && previous.VerifiedContentIdentity is { } witness
-                    && !string.Equals(
-                        witness, FileSourceIdentityProbe.ReadContentHash(guard, cancellationToken).Value,
-                        StringComparison.Ordinal);
+                var verifiedIdentityChanged = false;
+                if (!metadataIdentityChanged && !previous.GenerationOnly && previous.VerifiedContentIdentity is { } witness)
+                {
+                    if (deferContent)
+                        deferred++;
+                    else
+                        verifiedIdentityChanged = !string.Equals(witness,
+                            FileSourceIdentityProbe.ReadContentHash(guard, cancellationToken).Value,
+                            StringComparison.Ordinal);
+                }
                 var info = new FileInfo(fullPath);
                 info.Refresh();
 
@@ -345,13 +378,13 @@ public sealed class LibraryReconciler
 
         if (prepared.Count == 0)
         {
-            return (0, skipped);
+            return (0, skipped, deferred);
         }
 
         var persisted = await ingest.WriteBatchAsync(
             prepared,
             cancellationToken).ConfigureAwait(false);
-        return (persisted, skipped);
+        return (persisted, skipped, deferred);
     }
 
     private static bool IsFilesystemFailure(Exception exception) =>

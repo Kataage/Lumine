@@ -23,7 +23,12 @@ public sealed record LibraryReconcileResult(
     long Deleted,
     bool Completed,
     DateTimeOffset FinishedAtUtc,
-    IReadOnlyList<LibraryScanFailure> FailureSamples);
+    IReadOnlyList<LibraryScanFailure> FailureSamples)
+{
+    // Enumeration can be complete while exact weak-source verification is
+    // still pending. This is not a claim that all witnessed content matched.
+    public int DeferredContentVerifications { get; init; }
+}
 
 public readonly record struct LibrarySyncDiagnostics(
     long EventsObserved,

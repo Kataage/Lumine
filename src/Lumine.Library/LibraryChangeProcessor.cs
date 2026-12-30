@@ -138,6 +138,21 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
         }
     }
 
+    internal async Task<bool> InvalidateContentWitnessAsync(ContentVerificationCandidate candidate,
+        long actualSize, long actualModified, CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeStarted) != 0, this);
+        await _mutationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var updated = await _repository.InvalidateContentWitnessAsync(_libraryId, candidate,
+                actualSize, actualModified, cancellationToken).ConfigureAwait(false);
+            if (updated) SignalCatalogChange();
+            return updated;
+        }
+        finally { _mutationGate.Release(); }
+    }
+
     public void Publish(IReadOnlyList<DirectoryChange> changes)
     {
         ArgumentNullException.ThrowIfNull(changes);
@@ -797,12 +812,9 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
 
         try
         {
-            var result = await _reconciler.ReconcileAsync(
-                _libraryId,
-                progress,
-                cancellationToken:
-                    cancellationToken)
-                .ConfigureAwait(false);
+            var result = manualRequest
+                ? await _reconciler.ReconcileAsync(_libraryId, progress, cancellationToken: cancellationToken).ConfigureAwait(false)
+                : await _reconciler.ReconcileWithDeferredContentAsync(_libraryId, progress, cancellationToken: cancellationToken).ConfigureAwait(false);
 
             if (!result.Completed)
             {
