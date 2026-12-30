@@ -11,6 +11,8 @@ internal sealed class ThumbnailGenerator
     private readonly ThumbnailCache _cache;
     private readonly ThumbnailStorageMode _storageMode;
     private readonly long _memoryByteLimit;
+    private readonly bool _allowColdWitnessOverlap;
+    private static int _coldWitnessLane;
     private readonly object _memoryGate = new();
     private readonly Dictionary<string, MemoryCacheEntry> _memoryCache =
         new(StringComparer.Ordinal);
@@ -40,12 +42,14 @@ internal sealed class ThumbnailGenerator
     public ThumbnailGenerator(
         ThumbnailCache cache,
         ThumbnailStorageMode storageMode,
-        long memoryByteLimit)
+        long memoryByteLimit,
+        bool allowColdWitnessOverlap = false)
     {
         _cache = cache ?? throw new ArgumentNullException(nameof(cache));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(memoryByteLimit);
         _storageMode = storageMode;
         _memoryByteLimit = memoryByteLimit;
+        _allowColdWitnessOverlap = allowColdWitnessOverlap && storageMode == ThumbnailStorageMode.MemoryOnly;
     }
 
     public ThumbnailMemoryCacheStats MemoryCacheStats
@@ -167,6 +171,23 @@ internal sealed class ThumbnailGenerator
                 phaseProbe: phaseProbe);
         }
 
+        // Only a genuinely cold, unwitnessed memory-only input is eligible.
+        // Persisted and already-witnessed inputs keep the proof-first cache path.
+        // One opportunistic lane across generators; no caller waits for it.
+        if (_allowColdWitnessOverlap && expectedMetadata is null
+            && source.FileSize >= 8L * 1024 * 1024
+            && Interlocked.CompareExchange(ref _coldWitnessLane, 1, 0) == 0)
+        {
+            try
+            {
+                return GenerateColdWithWitness(source, profile, phaseProbe, cancellationToken);
+            }
+            finally
+            {
+                Volatile.Write(ref _coldWitnessLane, 0);
+            }
+        }
+
         ImageSourceSnapshot snapshot;
         try
         {
@@ -215,6 +236,85 @@ internal sealed class ThumbnailGenerator
             snapshot,
             cancellationToken: cancellationToken,
             phaseProbe: phaseProbe);
+    }
+
+    private ThumbnailResult GenerateColdWithWitness(
+        ThumbnailSource source,
+        ThumbnailProfile profile,
+        ThumbnailGenerationPhaseProbe? phaseProbe,
+        CancellationToken cancellationToken)
+    {
+        using var snapshot = OpenSnapshot(source, expectedSourceIdentity: null,
+            phaseProbe, cancellationToken, verifyWeakContent: false);
+        var metadata = snapshot.Metadata;
+        var prepared = source.WithMetadata(metadata);
+        var initialKey = ThumbnailCache.GetCacheKey(prepared, profile);
+        if (!IsWeakMetadata(metadata))
+        {
+            RememberMetadata(source, metadata);
+            return GetOrCreateForPreparedSource(prepared, metadata, profile,
+                initialKey, snapshot, phaseProbe, cancellationToken);
+        }
+
+        // Do not cache or publish anything under the provisional key. It only
+        // serializes another overlapping cold attempt for this source/profile.
+        phaseProbe?.SetPhase(ThumbnailWorkPhase.KeyGate);
+        var keyGate = AcquireKeyGate(initialKey);
+        try
+        {
+            var waitStarted = Stopwatch.GetTimestamp();
+            keyGate.Semaphore.Wait(cancellationToken);
+            if (phaseProbe is not null)
+                phaseProbe.SourceKeyWaitMilliseconds += Stopwatch.GetElapsedTime(waitStarted).TotalMilliseconds;
+            try
+            {
+                // A concurrent ordinary cold worker may have established the
+                // exact witness while the guarded header was being read.
+                var remembered = ResolveRememberedMetadata(source, expected: null);
+                if (remembered is not null && remembered.VerifiedContentIdentity is not null)
+                {
+                    EnsureSameMetadata(source.SourcePath, metadata, remembered);
+                    var knownKey = ThumbnailCache.GetCacheKey(source.WithMetadata(remembered), profile);
+                    var hit = TryOpenValid(knownKey, cancellationToken);
+                    if (hit is not null)
+                    {
+                        Interlocked.Increment(ref _cacheHits);
+                        return hit with { SourceMetadata = remembered };
+                    }
+                }
+
+                Interlocked.Increment(ref _cacheMisses);
+                // The snapshot remains owned until both native evaluation and
+                // full-byte hashing have terminated; neither may outlive it.
+                var started = Stopwatch.GetTimestamp();
+                var witness = Task.Run(() => snapshot.GetVerifiedContentIdentity(cancellationToken), CancellationToken.None);
+                SourceTechnicalMetadata CompleteWitness()
+                {
+                    var exact = metadata with { VerifiedContentIdentity = witness.GetAwaiter().GetResult() };
+                    Interlocked.Add(ref _metadataBytesHashed, snapshot.FileSize);
+                    if (phaseProbe is not null)
+                        phaseProbe.SourceMetadataMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    RememberMetadata(source, exact);
+                    return exact;
+                }
+
+                try
+                {
+                    return Generate(prepared, metadata, profile, initialKey, snapshot,
+                        phaseProbe, cancellationToken, CompleteWitness);
+                }
+                finally
+                {
+                    // Always join even if native setup/evaluation fails. Preserve
+                    // the original failure rather than replacing it with a second.
+                    try { _ = witness.GetAwaiter().GetResult(); }
+                    catch (Exception) { }
+                }
+            }
+            finally { keyGate.Semaphore.Release(); }
+        }
+        finally { ReleaseKeyGate(initialKey, keyGate); }
     }
 
     private ThumbnailResult GetOrCreateForPreparedSource(
@@ -296,7 +396,8 @@ internal sealed class ThumbnailGenerator
         ThumbnailSource source,
         string? expectedSourceIdentity,
         ThumbnailGenerationPhaseProbe? phaseProbe,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool verifyWeakContent = true)
     {
         phaseProbe?.SetPhase(ThumbnailWorkPhase.SourceMetadata);
         Interlocked.Increment(ref _metadataProbes);
@@ -307,7 +408,7 @@ internal sealed class ThumbnailGenerator
             source.ModifiedAtUtcTicks,
             expectedSourceIdentity,
             cancellationToken,
-            verifyWeakContent: true);
+            verifyWeakContent: verifyWeakContent);
         if (phaseProbe is not null)
         {
             phaseProbe.SourceMetadataMilliseconds +=
@@ -356,7 +457,8 @@ internal sealed class ThumbnailGenerator
         string cacheKey,
         ImageSourceSnapshot snapshot,
         ThumbnailGenerationPhaseProbe? phaseProbe,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<SourceTechnicalMetadata>? completeWitness = null)
     {
         var temporaryPath =
             _storageMode == ThumbnailStorageMode.PersistentDisk
@@ -453,6 +555,13 @@ internal sealed class ThumbnailGenerator
 
                 var width = thumbnail.Width;
                 var height = thumbnail.Height;
+                if (completeWitness is not null)
+                {
+                    metadata = completeWitness();
+                    cacheKey = ThumbnailCache.GetCacheKey(source.WithMetadata(metadata), profile);
+                    // Never return an unwitnessed raster, even on this cold path.
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
                 StoreMemory(
                     cacheKey,
                     encoded,

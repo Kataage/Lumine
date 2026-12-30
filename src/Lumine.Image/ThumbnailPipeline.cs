@@ -85,7 +85,9 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
         _generator = new ThumbnailGenerator(
             cache,
             options.StorageMode,
-            options.EncodedMemoryByteLimit);
+            options.EncodedMemoryByteLimit,
+            allowColdWitnessOverlap: options.WorkerCount <= 2
+                && Environment.ProcessorCount > options.WorkerCount);
         _maintenance = options.StorageMode == ThumbnailStorageMode.PersistentDisk
             ? new ThumbnailCacheMaintenance(
                 cache,
