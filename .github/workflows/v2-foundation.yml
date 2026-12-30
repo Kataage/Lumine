@@ -11,6 +11,7 @@ on:
       - diagnostic/843-candidate-pagination-dec30
       - diagnostic/843-integrated-quality-dec30
       - diagnostic/843-blob-guard-product-dec30
+      - diagnostic/derivative-export-product-dec30
   pull_request:
     branches:
       - develop
