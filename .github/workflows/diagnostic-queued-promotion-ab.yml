@@ -1,0 +1,109 @@
+name: diagnostic-queued-promotion-ab
+on:
+  push:
+    branches: [diagnostic/805-queued-promotion-ab-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-queue-ab:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Build both immutable arms and run unchanged acceptance plus new exact regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "promotion-ab-$env:GITHUB_RUN_ID")
+          $tool = 'tools/Lumine.Viewer.Benchmarks'
+          $out = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'artifacts/promotion-ab')
+          foreach ($arm in @(@{Name='A';Sha='766ec3219b909b8689404672bd63c0dee5b0ce2c'},@{Name='B';Sha='af8311799f05cd652f43d5b3d23a4ca9ad78416f'})) {
+            $path = Join-Path $root.FullName $arm.Name
+            git worktree add --detach $path $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact worktree failed.' }
+            foreach ($file in @('Program.cs','QueuedPromotionProbe.cs')) {
+              Copy-Item "$tool/$file" (Join-Path $path "$tool/$file")
+              if ((Get-FileHash "$tool/$file").Hash -ne (Get-FileHash (Join-Path $path "$tool/$file")).Hash) { throw 'Witness mismatch.' }
+            }
+            # The adapter difference is necessary to exercise each exact API;
+            # the fixture, timing, source-identity and queue oracle are identical.
+            $provider = if ($arm.Name -eq 'A') { 'tests/research/queued-promotion-baseline/HeavyProvider.cs' } else { "$tool/HeavyProvider.cs" }
+            Copy-Item $provider (Join-Path $path "$tool/HeavyProvider.cs")
+            if ((Get-FileHash $provider).Hash -ne (Get-FileHash (Join-Path $path "$tool/HeavyProvider.cs")).Hash) { throw 'Provider mismatch.' }
+            Push-Location $path
+            try {
+              dotnet build "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Strict benchmark build failed.' }
+              dotnet build tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Strict Viewer build failed.' }
+              dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release --no-build
+              if ($LASTEXITCODE -ne 0) { throw 'Viewer smoke failed.' }
+              if ($arm.Name -eq 'B') {
+                dotnet build tests/Lumine.Image.Smoke/Lumine.Image.Smoke.csproj -c Release -warnaserror
+                if ($LASTEXITCODE -ne 0) { throw 'Strict Image build failed.' }
+                dotnet run --project tests/Lumine.Image.Smoke/Lumine.Image.Smoke.csproj -c Release --no-build
+                if ($LASTEXITCODE -ne 0) { throw 'Image smoke failed.' }
+                dotnet build tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release -warnaserror
+                if ($LASTEXITCODE -ne 0) { throw 'Strict App build failed.' }
+                dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-build -- "--visual-output=$(Join-Path $out.FullName 'visual')"
+                if ($LASTEXITCODE -ne 0) { throw 'App smoke failed.' }
+              }
+            } finally { Pop-Location }
+          }
+          Push-Location (Join-Path $root.FullName 'A')
+          try {
+            dotnet run --project "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release --no-build -- --queued-promotion-root (Join-Path $root.FullName 'fixtures') --queued-promotion-prepare 1
+            if ($LASTEXITCODE -ne 0) { throw 'Fixture preparation failed.' }
+          } finally { Pop-Location }
+      - name: Counterbalanced real 20 MB same-request native queue comparison
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "promotion-ab-$env:GITHUB_RUN_ID"
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts/promotion-ab'
+          $tool = 'tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj'
+          $i = 0
+          foreach ($arm in @('A','B','B','A')) {
+            $i++
+            Push-Location (Join-Path $root $arm)
+            try {
+              $json = Join-Path $out "$i-$arm.json"
+              dotnet run --project $tool -c Release --no-build -- --queued-promotion-root (Join-Path $root 'fixtures') --output $json
+              if ($LASTEXITCODE -ne 0) { throw 'Witness failed.' }
+              $trials = @(Get-Content $json -Raw | ConvertFrom-Json)
+              if ($trials.Count -ne 8) { throw 'Incomplete witness.' }
+              foreach ($trial in $trials) {
+                $target = @($trial.provider.Requests | Where-Object { $_.Id -eq $trial.target })
+                if ($target.Count -ne 1 -or $target[0].Status -ne 0 -or $null -eq $target[0].Phases) { throw 'Target duplicated, failed or evidence missing.' }
+                $t = $target[0]
+                $start = [double]$t.StartMs + [double]$t.Phases.QueueAdmissionMilliseconds + [double]$t.Phases.WorkerQueueMilliseconds
+                $overtakes = @($trial.provider.Requests | Where-Object {
+                  $_.Id -in $trial.postPromotionForegroundIds -and $_.Status -eq 0 -and
+                  ([double]$_.StartMs + [double]$_.Phases.QueueAdmissionMilliseconds + [double]$_.Phases.WorkerQueueMilliseconds) -lt $start
+                })
+                $all = @($trial.provider.Requests)
+                if (@($all | Where-Object { $_.Status -ne 0 }).Count -ne 0 -or $all.Count -ne ($trial.Workers + 9)) { throw 'Unexpected requests or failure.' }
+                if ($trial.eligible -and $arm -eq 'B' -and ($trial.after.BackgroundQueued -ne 0 -or $trial.after.ForegroundQueued -ne 1 -or $overtakes.Count -ne 0)) { throw 'Eligible exact queued priority upgrade failed.' }
+                Write-Host "[promotion-ab] round=$i arm=$arm trial=$($trial.trial) eligible=$($trial.eligible) before_bg=$($trial.before.BackgroundQueued) after_bg=$($trial.after.BackgroundQueued) after_fg=$($trial.after.ForegroundQueued) target_queue_ms=$($t.Phases.WorkerQueueMilliseconds) overtakes=$($overtakes.Count) drain_ms=$($trial.elapsedToDrainMs) requests=$($all.Count)"
+              }
+              if (@($trials | Where-Object eligible).Count -eq 0) { throw 'Inconclusive: no eligible exact queued target in a trial set.' }
+            } finally { Pop-Location }
+          }
+          Push-Location (Join-Path $root 'A')
+          try {
+            dotnet run --project $tool -c Release --no-build -- --queued-promotion-root (Join-Path $root 'fixtures') --queued-promotion-verify 1
+            if ($LASTEXITCODE -ne 0) { throw 'Original fixture integrity failed.' }
+          } finally { Pop-Location }
+      - name: Preserve measured queue evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: queued-promotion-ab-${{ github.run_id }}
+          path: artifacts/promotion-ab/*.json
+          if-no-files-found: warn
+          retention-days: 14
