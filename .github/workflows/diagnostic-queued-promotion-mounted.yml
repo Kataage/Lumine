@@ -1,0 +1,92 @@
+name: diagnostic-queued-promotion-mounted
+on:
+  push:
+    branches: [diagnostic/805-queued-promotion-mounted-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-mounted-ab:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Exact baseline and candidate with identical mounted heavy diagnostic
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "promotion-mounted-$env:GITHUB_RUN_ID")
+          $out = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'artifacts/mounted-ab')
+          $tool = 'tools/Lumine.Viewer.Benchmarks'
+          foreach ($arm in @(@{Name='A';Sha='766ec3219b909b8689404672bd63c0dee5b0ce2c'},@{Name='B';Sha='af8311799f05cd652f43d5b3d23a4ca9ad78416f'})) {
+            $path = Join-Path $root.FullName $arm.Name
+            git worktree add --detach $path $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact worktree failed.' }
+            $provider = if ($arm.Name -eq 'A') { 'tests/research/queued-promotion-baseline/HeavyProvider.cs' } else { "$tool/HeavyProvider.cs" }
+            Copy-Item $provider (Join-Path $path "$tool/HeavyProvider.cs")
+            if ((Get-FileHash $provider).Hash -ne (Get-FileHash (Join-Path $path "$tool/HeavyProvider.cs")).Hash) { throw 'Provider source mismatch.' }
+            foreach ($file in @('Program.cs','BurstDensityProbe.cs','FrozenBurstResidency.cs','LiveDensityProbe.cs')) {
+              Copy-Item "$tool/$file" (Join-Path $path "$tool/$file")
+              if ((Get-FileHash "$tool/$file").Hash -ne (Get-FileHash (Join-Path $path "$tool/$file")).Hash) { throw 'Mounted diagnostic source mismatch.' }
+            }
+            Push-Location $path
+            try {
+              dotnet build "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Strict mounted benchmark build failed.' }
+              dotnet build tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Strict Viewer smoke build failed.' }
+              dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release --no-build
+              if ($LASTEXITCODE -ne 0) { throw 'Viewer smoke failed.' }
+            } finally { Pop-Location }
+          }
+          Push-Location (Join-Path $root.FullName 'A')
+          try {
+            dotnet run --project "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release --no-build -- --live-density-root (Join-Path $root.FullName 'fixtures') --live-density-prepare-only 1
+            if ($LASTEXITCODE -ne 0) { throw '96 source fixtures failed.' }
+          } finally { Pop-Location }
+      - name: Counterbalanced fixed and density-change mounted routed inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "promotion-mounted-$env:GITHUB_RUN_ID"
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts/mounted-ab'
+          $tool = 'tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj'
+          $i = 0
+          foreach ($mode in @('fixed','switch','switch','fixed','fixed','switch')) {
+            $i++
+            $arms = if ($i % 2 -eq 1) { @('A','B') } else { @('B','A') }
+            foreach ($arm in $arms) {
+              Push-Location (Join-Path $root $arm)
+              try {
+                $json = Join-Path $out "$i-$mode-$arm.json"
+                $extra = @(); if ($mode -eq 'fixed') { $extra = @('--burst-density-start','immediate') }
+                Write-Host "[mounted-ab] pair=$i mode=$mode arm=$arm"
+                dotnet run --project $tool -c Release --no-build -- --burst-density-root (Join-Path $root 'fixtures') --burst-density-mode $mode --burst-density-trace 0 --output $json @extra
+                if ($LASTEXITCODE -ne 0) { throw 'Mounted input/raster diagnostic failed.' }
+                $d = Get-Content $json -Raw | ConvertFrom-Json
+                if (-not $d.drained -or -not $d.geometry_verified -or $d.ThumbnailRequestsFailed -ne 0 -or $d.TileLoadFailures -ne 0 -or $d.steps.Count -ne 28) { throw 'Mounted acceptance failed.' }
+                $frames = @($d.steps | ForEach-Object { $_.First } | Where-Object { $_ -and $_.ExpectedToken -eq $_.ObservedToken })
+                $cells = @($frames | ForEach-Object { $_.Cells })
+                $correct = @($cells | Where-Object { $_.State -eq 'correct' }).Count
+                $blank = @($cells | Where-Object { $_.State -eq 'blank' }).Count
+                $other = $cells.Count - $correct - $blank
+                Write-Host "[mounted-summary] pair=$i arm=$arm mode=$mode validated_frames=$($frames.Count) correct=$correct blank=$blank other=$other"
+              } finally { Pop-Location }
+            }
+          }
+          Push-Location (Join-Path $root 'A')
+          try {
+            dotnet run --project $tool -c Release --no-build -- --live-density-root (Join-Path $root 'fixtures') --live-density-verify-only 1
+            if ($LASTEXITCODE -ne 0) { throw 'Shared original source integrity failed.' }
+          } finally { Pop-Location }
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: promotion-mounted-ab-${{ github.run_id }}
+          path: artifacts/mounted-ab/
+          if-no-files-found: error
+          retention-days: 14
