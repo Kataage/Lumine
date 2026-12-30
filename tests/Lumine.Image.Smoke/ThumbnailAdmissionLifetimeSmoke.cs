@@ -91,10 +91,10 @@ internal static class ThumbnailAdmissionLifetimeSmoke
                 {
                     // The large, real image exercises retirement while a worker owns native work.
                     var start = Stopwatch.GetTimestamp();
-                    while (pipeline.QueueSnapshot.ActiveWorkers == 0)
+                    while (!pipeline.SnapshotActiveWork().Any(static item => item.Phase == ThumbnailWorkPhase.NativeEvaluation))
                     {
                         if (Stopwatch.GetElapsedTime(start) >= Timeout)
-                            throw new InvalidOperationException("No active worker observed before retirement.");
+                            throw new InvalidOperationException("No native evaluation observed before retirement.");
                         await Task.Delay(1).ConfigureAwait(false);
                     }
                     activeObserved++;
@@ -124,7 +124,7 @@ internal static class ThumbnailAdmissionLifetimeSmoke
             }
             if (activeObserved != activeTrials)
                 throw new InvalidOperationException("Active retirement coverage was lost.");
-            Console.WriteLine($"[thumbnail-admission-lifetime] PASS {mode}, workers={workers}, immediate={immediateTrials}, active={activeObserved}");
+            Console.WriteLine($"[thumbnail-admission-lifetime] PASS {mode}, workers={workers}, immediate={immediateTrials}, nativeActive={activeObserved}");
         }
 
         using var original = File.OpenRead(path);
