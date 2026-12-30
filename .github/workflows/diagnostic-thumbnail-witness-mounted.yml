@@ -1,7 +1,7 @@
-name: diagnostic-thumbnail-combined-mounted
+name: diagnostic-session-raster-mounted
 on:
   push:
-    branches: [diagnostic/805-thumbnail-combined-mounted-dec31]
+    branches: [diagnostic/805-session-raster-mounted-dec31]
 permissions:
   contents: read
 jobs:
@@ -24,7 +24,7 @@ jobs:
           $original = $PWD.Path
           New-Item -ItemType Directory $root | Out-Null
           New-Item -ItemType Directory artifacts/admission-mounted | Out-Null
-          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='a2802b7b256cb205d78ff696b11fba21d464a90c'},@{Name='C';Sha='bc26e45648bdf5925cc39812de72b6a7b5031097'})) {
+          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='361558ad3ad491cc96acf86d912c8ee50ee4b80d'},@{Name='C';Sha='b24a6d8effa90b0f89128fa244e869cc724ca1fc'})) {
             $path = Join-Path $root $arm.Name
             git worktree add --detach $path $arm.Sha
             if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact checkout failed.' }
@@ -84,8 +84,9 @@ jobs:
                 $blank = @($cells | Where-Object { $_.State -eq 'blank' }).Count
                 $other = $cells.Count - $correct - $blank
                 if ($frames.Count -ne 28 -or $cells.Count -ne 798 -or $other -ne 0) { throw 'Wrong raster or missing frames.' }
-                if ($arm -ne 'A' -and $d.provider.WorkerCount -le 2 -and [Environment]::ProcessorCount -gt $d.provider.WorkerCount -and $d.provider.Pipeline.ColdWitnessOverlaps -le 0) { throw 'Cold witness overlap not activated.' }
-                Write-Host "[admission-mounted] pair=$i cap=$($trial.Cap) mode=$($trial.Route) arm=$arm validated_frames=$($frames.Count) correct=$correct blank=$blank other=$other full_observed=$($d.provider.FullAdmissionObserved) workers=$($d.provider.WorkerCount) overlap=$($d.provider.Pipeline.ColdWitnessOverlaps)"
+                if ($arm -eq 'B' -and ($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits -le 0 -or $d.provider.Pipeline.MetadataBytesHashed -ne 0)) { throw 'Fresh weak session source path not exercised.' }
+                if ($arm -eq 'C' -and ($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits -le 0 -or $d.provider.Pipeline.MetadataBytesHashed -le 0)) { throw 'Durable proof-first control not exercised.' }
+                Write-Host "[admission-mounted] pair=$i cap=$($trial.Cap) mode=$($trial.Route) arm=$arm validated_frames=$($frames.Count) correct=$correct blank=$blank other=$other full_observed=$($d.provider.FullAdmissionObserved) workers=$($d.provider.WorkerCount) weak=$($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits) hashed_bytes=$($d.provider.Pipeline.MetadataBytesHashed)"
               } finally { Pop-Location }
             }
           }
