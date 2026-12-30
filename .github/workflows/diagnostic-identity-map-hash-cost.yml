@@ -1,0 +1,33 @@
+name: diagnostic-identity-map-hash-cost
+on:
+  push:
+    branches: [diagnostic/805-identity-map-hash-cost-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-native-hash-cost:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict native build and actual 20MB-class content hashing cost
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'identity-hash-cost'
+          New-Item -ItemType Directory $root | Out-Null
+          New-Item -ItemType Directory artifacts/identity-hash-cost | Out-Null
+          dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o "$root/published" -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
+          & "$root/published/Lumine.Image.NativeAot.Smoke.exe" --identity-hash-cost "$root/input" | Tee-Object -FilePath artifacts/identity-hash-cost/results.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Hash witness failed.' }
+          if (@(Get-Content artifacts/identity-hash-cost/results.txt | Where-Object { $_ -match '^\[identity-hash-cost\]' }).Count -ne 50) { throw 'Coverage missing.' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: identity-hash-cost-${{ github.run_id }}
+          path: artifacts/identity-hash-cost/
+          if-no-files-found: error

@@ -1,13 +1,14 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.IO.MemoryMappedFiles;
 using System.Security.Cryptography;
 using Lumine.Core;
 
 internal static class FileIdentityHashCostProbe
 {
     private const int Count = 16;
-    private static readonly int[] Modes = [0, 1, 128 * 1024, 512 * 1024, 1024 * 1024];
+    private static readonly int[] Modes = [0, 1, 128 * 1024, -1, -2];
     internal static async Task RunAsync(string root)
     {
         Directory.CreateDirectory(root);
@@ -53,7 +54,7 @@ internal static class FileIdentityHashCostProbe
                     }
                     else
                     {
-                        var actual=mode==1 ? Convert.ToHexString(SHA256.HashData(stream)) : PooledHash(stream,mode);
+                        var actual=mode==1 ? Convert.ToHexString(SHA256.HashData(stream)) : mode<0 ? MappedHash(stream,mode==-2) : PooledHash(stream,mode);
                         if(actual!=expected[i])throw new InvalidOperationException("Content hash differs.");
                         bytesRead+=stream.Length;
                     }
@@ -67,6 +68,36 @@ internal static class FileIdentityHashCostProbe
             if(Convert.ToHexString(SHA256.HashData(stream))!=expected[i])throw new InvalidOperationException("Original source changed.");
         }
     }
+    private static unsafe string MappedHash(FileStream stream,bool whole)
+    {
+        using var mapping=MemoryMappedFile.CreateFromFile(stream,null,0,MemoryMappedFileAccess.Read,
+            HandleInheritability.None,leaveOpen:true);
+        using var view=mapping.CreateViewAccessor(0,stream.Length,MemoryMappedFileAccess.Read);
+        byte* pointer=null;
+        view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
+        try
+        {
+            var start=pointer+view.PointerOffset;
+            Span<byte> digest=stackalloc byte[32];
+            if(whole)
+                SHA256.HashData(new ReadOnlySpan<byte>(start,checked((int)stream.Length)),digest);
+            else
+            {
+                using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                for(long offset=0;offset<stream.Length;)
+                {
+                    var count=(int)Math.Min(1024*1024,stream.Length-offset);
+                    hash.AppendData(new ReadOnlySpan<byte>(start+offset,count));
+                    offset+=count;
+                }
+                if(!hash.TryGetHashAndReset(digest,out var written)||written!=32)
+                    throw new InvalidOperationException("Unexpected mapped digest.");
+            }
+            return Convert.ToHexString(digest);
+        }
+        finally { view.SafeMemoryMappedViewHandle.ReleasePointer(); }
+    }
+
     private static string PooledHash(FileStream stream,int size)
     {
         var buffer=ArrayPool<byte>.Shared.Rent(size);
