@@ -1,0 +1,32 @@
+name: diagnostic-detached-content-smoke
+on:
+  push:
+    branches: [diagnostic/805-detached-content-smoke-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-image-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict managed and NativeAOT image smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet build tests/Lumine.Image.Smoke/Lumine.Image.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Managed build failed.' }
+          dotnet run --project tests/Lumine.Image.Smoke/Lumine.Image.Smoke.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw 'Managed image smoke failed.' }
+          $root = Join-Path $env:RUNNER_TEMP 'detached-content'
+          dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o "$root/published" -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict NativeAOT build failed.' }
+          foreach ($threshold in @('67108864','84934656')) {
+            $env:VIPS_DISC_THRESHOLD = $threshold
+            $env:LUMINE_EXPECT_DISC_THRESHOLD_BYTES = $threshold
+            & "$root/published/Lumine.Image.NativeAot.Smoke.exe"
+            if ($LASTEXITCODE -ne 0) { throw 'NativeAOT smoke failed.' }
+          }

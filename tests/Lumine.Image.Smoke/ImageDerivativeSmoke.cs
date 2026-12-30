@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using Lumine.Image;
+using Lumine.Core;
 using NetVips;
 
 internal static class ImageDerivativeSmoke
@@ -35,6 +36,11 @@ internal static class ImageDerivativeSmoke
         Require(preview.Width == 4 && preview.Height == 3 && preview.SourceWidth == width &&
             preview.SourceHeight == height && !string.IsNullOrWhiteSpace(preview.SourceIdentity),
             "Derivative preview dimensions or source identity mismatch.");
+        Require(FileSourceIdentityProbe.IsValid(preview.SourceIdentity)
+            && FileSourceIdentityProbe.GetKind(preview.SourceIdentity) != FileSourceIdentityKind.WindowsFileId,
+            "Derivative preview retained an unverified metadata-only token.");
+        source = source with { SourceIdentity = preview.SourceIdentity };
+        await VerifySameStatPreviewAsync(root);
         for (var y = 0; y < preview.Height; y++)
         for (var x = 0; x < preview.Width; x++)
         {
@@ -214,6 +220,71 @@ internal static class ImageDerivativeSmoke
         Require(before.SequenceEqual(after), "Large source changed during export.");
         Console.WriteLine(FormattableString.Invariant(
             $"[image-derivative-large] PASS synthetic_source_bytes={file.Length} width={width} height={height} mosaic_ms={watch.Elapsed.TotalMilliseconds:F1}"));
+    }
+
+    private static async Task VerifySameStatPreviewAsync(string root)
+    {
+        var path = Path.Combine(root, "same-stat-preview.png");
+        var replacement = Path.Combine(root, "same-stat-preview-new.png");
+        using (var blank = NetVips.Image.Black(64, 64, bands: 3))
+        using (var first = blank.NewFromImage([21, 41, 61]))
+        using (var second = blank.NewFromImage([201, 151, 101]))
+        using (var rgb1 = first.Copy(interpretation: Enums.Interpretation.Srgb))
+        using (var rgb2 = second.Copy(interpretation: Enums.Interpretation.Srgb))
+        {
+            rgb1.Pngsave(path, compression: 0, keep: Enums.ForeignKeep.None);
+            rgb2.Pngsave(replacement, compression: 0, keep: Enums.ForeignKeep.None);
+        }
+        var stamp = DateTime.UtcNow.AddMinutes(-5);
+        File.SetLastWriteTimeUtc(path, stamp);
+        var stat = new FileInfo(path);
+        var source = new FullResolutionSource(path, stat.Length, stat.LastWriteTimeUtc.Ticks);
+        var oldBytes = await File.ReadAllBytesAsync(path);
+        var replacementBytes = await File.ReadAllBytesAsync(replacement);
+        Require(oldBytes.Length == replacementBytes.Length && !oldBytes.SequenceEqual(replacementBytes),
+            "Same-stat variant bytes are not different with equal length.");
+        var preview = await ImageDerivativeExporter.LoadPreviewAsync(source, 32, 64 * 64 * 4);
+        Require(FileSourceIdentityProbe.GetKind(preview.SourceIdentity) != FileSourceIdentityKind.WindowsFileId,
+            "Preview identity was only the weak metadata tuple.");
+        var guarded = source with { SourceIdentity = preview.SourceIdentity };
+        var current = Path.Combine(root, "same-stat-unchanged-export.png");
+        await ImageDerivativeExporter.ExportMosaicAsync(guarded, current,
+            [new ImagePixelRegion(1, 1, 8, 8)], 4, 64 * 64 * 4);
+        Require(File.Exists(current), "Unchanged verified preview did not export.");
+        using (var stream = File.OpenRead(path))
+        {
+            stream.Position = 7;
+            var content = FileSourceIdentityProbe.ReadContentHash(stream);
+            Require(stream.Position == 7 && content.UsedFullHash && content.BytesHashed == stat.Length &&
+                content.Value == "sha256:" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(oldBytes)),
+                "Explicit digest did not preserve stream position and exact bytes.");
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            try
+            {
+                _ = FileSourceIdentityProbe.ReadContentHash(stream, cancelled.Token);
+                throw new InvalidOperationException("Content digest ignored cancellation.");
+            }
+            catch (OperationCanceledException) { }
+            Require(stream.Position == 7, "Cancelled digest changed the source stream position.");
+        }
+        await File.WriteAllBytesAsync(path, replacementBytes);
+        File.SetLastWriteTimeUtc(path, stamp);
+        var changed = new FileInfo(path);
+        Require(changed.Length == stat.Length && changed.LastWriteTimeUtc.Ticks == stat.LastWriteTimeUtc.Ticks,
+            "Same-stat preview mutation changed its metadata.");
+        var badMosaic = Path.Combine(root, "same-stat-rejected-mosaic.png");
+        var badWatermark = Path.Combine(root, "same-stat-rejected-watermark.png");
+        await ExpectAsync<FullResolutionSourceChangedException>(() =>
+            ImageDerivativeExporter.ExportMosaicAsync(guarded, badMosaic,
+                [new ImagePixelRegion(1, 1, 8, 8)], 4, 64 * 64 * 4));
+        await ExpectAsync<FullResolutionSourceChangedException>(() =>
+            ImageDerivativeExporter.ExportWatermarkAsync(guarded, badWatermark,
+                new ImagePixelRegion(1, 1, 1, 1), [255, 255, 255, 255], 255, 64 * 64 * 4));
+        Require(!File.Exists(badMosaic) && !File.Exists(badWatermark)
+            && replacementBytes.SequenceEqual(await File.ReadAllBytesAsync(path)),
+            "A stale derivative request wrote output or changed the source.");
+        Console.WriteLine("[detached-content] PASS same-stat mosaic/watermark rejection, unchanged verified export, exact digest and cancellation.");
     }
 
     private static async Task ExpectAsync<TException>(Func<Task> action) where TException : Exception

@@ -1449,6 +1449,15 @@ try
 
     identitySnapshot.Dispose();
 
+    // The detached probe binds exact content (or journal evidence), rather
+    // than claiming that the FILE_ID_INFO/timestamp tuple identifies bytes.
+    var verifiedInfo = await FullResolutionDecoder.ProbeAsync(
+        new FullResolutionSource(identityPath, identityStat.Length,
+            identityStat.LastWriteTimeUtc.Ticks, identityMetadata.SourceIdentity));
+    Require(FileSourceIdentityProbe.IsValid(verifiedInfo.VerifiedContentIdentity)
+        && FileSourceIdentityProbe.GetKind(verifiedInfo.VerifiedContentIdentity!) != FileSourceIdentityKind.WindowsFileId,
+        "Detached probe did not establish verified source content.");
+
     FileSourceIdentity? fileIdIdentityBefore = null;
     if (OperatingSystem.IsWindows())
     {
@@ -1488,6 +1497,7 @@ try
             == identityStat.LastWriteTimeUtc.Ticks,
         "Same-stat replacement fixture did not preserve size/mtime.");
 
+    FileSourceIdentity? fileIdIdentityAfter = null;
     if (OperatingSystem.IsWindows())
     {
         using var replacedStream = new FileStream(
@@ -1495,17 +1505,14 @@ try
             FileMode.Open,
             FileAccess.Read,
             FileShare.Read);
-        var fileIdIdentityAfter =
+        fileIdIdentityAfter =
             FileSourceIdentityProbe.ReadWindowsFileIdIdentity(
                 replacedStream);
         Require(
             fileIdIdentityBefore is not null
             && fileIdIdentityAfter is not null
-            && !string.Equals(
-                fileIdIdentityBefore.Value,
-                fileIdIdentityAfter.Value,
-                StringComparison.Ordinal),
-            "Windows file-id fallback did not detect same-size/mtime source replacement.");
+            && FileSourceIdentityProbe.IsValid(fileIdIdentityAfter.Value),
+            "Windows metadata-only file identity unavailable after in-place overwrite.");
     }
 
     try
@@ -1517,12 +1524,26 @@ try
                 identityStat.LastWriteTimeUtc.Ticks,
                 identityMetadata.SourceIdentity),
             32L * 1024 * 1024,
-            _ => { });
+            _ => { },
+            expectedInfo: verifiedInfo);
         throw new InvalidOperationException(
-            "Same-size/mtime source replacement was not rejected by content identity.");
+            "Same-size/mtime source replacement was not rejected by verified content identity.");
     }
     catch (FullResolutionSourceChangedException)
     {
+    }
+
+    if (OperatingSystem.IsWindows())
+    {
+        // Unlike in-place overwrite, replacing the directory entry with an
+        // already-existing different file must change the file-object identity.
+        File.Move(identityReplacementPath, identityPath, overwrite: true);
+        File.SetLastWriteTimeUtc(identityPath, identityTimestamp);
+        using var moved = new FileStream(identityPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var afterMove = FileSourceIdentityProbe.ReadWindowsFileIdIdentity(moved);
+        Require(fileIdIdentityAfter is not null && afterMove is not null
+            && !string.Equals(fileIdIdentityAfter.Value, afterMove.Value, StringComparison.Ordinal),
+            "Windows file-id fallback did not detect a distinct file-object replacement.");
     }
 
     var concurrentSource = SourceFor(45, 1, concurrentPath);
