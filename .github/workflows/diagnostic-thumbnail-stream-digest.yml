@@ -1,0 +1,33 @@
+name: diagnostic-thumbnail-stream-digest
+on:
+  push:
+    branches: [diagnostic/805-thumbnail-stream-digest-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-thumbnail-stream-digest:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict NativeAOT full-byte digest and identical encoded thumbnails
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP 'stream-digest'
+          New-Item -ItemType Directory $root | Out-Null
+          New-Item -ItemType Directory artifacts/stream-digest | Out-Null
+          dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o "$root/published" -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
+          & "$root/published/Lumine.Image.NativeAot.Smoke.exe" --thumbnail-stream-digest "$root/input" | Tee-Object -FilePath artifacts/stream-digest/results.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Stream digest benchmark failed.' }
+          if (@(Get-Content artifacts/stream-digest/results.txt | Where-Object { $_ -match '^\[stream-digest-cost\]' }).Count -ne 32) { throw 'Coverage missing.' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: stream-digest-${{ github.run_id }}
+          path: artifacts/stream-digest/
+          if-no-files-found: error
