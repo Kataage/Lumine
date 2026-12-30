@@ -1,0 +1,38 @@
+name: diagnostic-cancelled-admission-livefast-lifecycle
+on:
+  push:
+    branches: [diagnostic/805-cancelled-admission-livefast-lifecycle-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-native-queue-lifecycle:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict NativeAOT candidate and deterministic permit contract
+        run: dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o artifacts/queue-lifecycle -warnaserror
+      - name: Repeat admission and actual shared/reserved lane, borrow, dispose races
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'queue-lifecycle-files'
+          New-Item -ItemType Directory artifacts/queue-evidence | Out-Null
+          $exe = './artifacts/queue-lifecycle/Lumine.Image.NativeAot.Smoke.exe'
+          & $exe --cancelled-admission-probe prepare $root
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture preparation failed.' }
+          & $exe --cancelled-admission-probe probe $root | Tee-Object -FilePath artifacts/queue-evidence/admission.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Exact admission repeat failed.' }
+          & $exe --queue-lifecycle-probe $root | Tee-Object -FilePath artifacts/queue-evidence/lifecycle.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Lifecycle race failed.' }
+          $raw = Get-Content artifacts/queue-evidence/lifecycle.txt -Raw
+          if ($raw -notmatch '\[thumbnail-admission-contract\].*PASS' -or $raw -notmatch '\[queue-race-borrow\].*PASS' -or $raw -notmatch '\[queue-race-dispose\].*PASS') { throw 'Missing lifecycle witness.' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: cancelled-admission-lifecycle-${{ github.run_id }}
+          path: artifacts/queue-evidence/
+          if-no-files-found: error
