@@ -145,15 +145,50 @@ internal static class ImageDerivativeDialogSmoke
             await WaitAsync(() => imageMark.GetVisualDescendants().OfType<Avalonia.Controls.Image>().Any(i => i.Source is not null));
             await imageMark.LoadLogoAsync(sourcePath);
             await WaitAsync(() => Save(imageMark).IsEnabled);
+            var markCanvas = imageMark.GetVisualDescendants().OfType<Canvas>()
+                .Single(x => AutomationProperties.GetName(x) == "書き出しプレビュー");
+            var positionX = imageMark.GetVisualDescendants().OfType<Slider>()
+                .Single(x => AutomationProperties.GetName(x) == "透かしの横位置");
+            var positionY = imageMark.GetVisualDescendants().OfType<Slider>()
+                .Single(x => AutomationProperties.GetName(x) == "透かしの縦位置");
+            var logo = DerivativeExportLayout.Fit(new DerivativeWatermarkRaster(width, height, pixels), 40, height);
+            var initial = DerivativeExportLayout.Place(width, height, logo.Width, logo.Height, positionX.Value, positionY.Value);
+            var outside = markCanvas.TranslatePoint(new Point(2, 2), imageMark)
+                ?? throw new InvalidOperationException("Watermark preview is not mounted.");
+            imageMark.MouseDown(outside, MouseButton.Left);
+            imageMark.MouseMove(outside + new Vector(10, 10));
+            imageMark.MouseUp(outside + new Vector(10, 10), MouseButton.Left);
+            Require(positionX.Value == 95 && positionY.Value == 95, "Outside drag moved the watermark.");
+
+            var markStart = markCanvas.TranslatePoint(new Point(
+                (initial.X + initial.Width / 2.0) * markCanvas.Width / width,
+                (initial.Y + initial.Height / 2.0) * markCanvas.Height / height), imageMark)
+                ?? throw new InvalidOperationException("Watermark preview is not mounted.");
+            var markEnd = markStart + new Vector(-0.45 * (width - logo.Width) * markCanvas.Width / width,
+                -0.45 * (height - logo.Height) * markCanvas.Height / height);
+            imageMark.MouseDown(markStart, MouseButton.Left);
+            imageMark.MouseMove(markEnd);
+            imageMark.MouseUp(markEnd, MouseButton.Left);
+            Require(Math.Abs(positionX.Value - 50) < 0.2 && Math.Abs(positionY.Value - 50) < 0.2,
+                "Direct watermark drag did not update both precise position sliders.");
+            await WaitAsync(() => Save(imageMark).IsEnabled);
+            var expectedImage = (byte[])pixels.Clone();
+            var finalPlacement = DerivativeExportLayout.Place(width, height, logo.Width, logo.Height,
+                positionX.Value, positionY.Value);
+            ImageDerivativePixels.ApplyWatermark(expectedImage, width, height, logo.Rgba, finalPlacement, (byte)Math.Round(255 * 70.0 / 100));
             Save(imageMark).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var logoPath = await AwaitDialogAsync(imageResult);
             Require(logoPath is not null && logoPath != textPath && Path.GetDirectoryName(logoPath) == watermarkFolder,
                 "Image watermark overwrote text watermark or used the wrong destination.");
             using (var image = NetVips.Image.NewFromFile(logoPath!))
-                Require(!image.WriteToMemory<byte>().SequenceEqual(pixels), "Image watermark made no change.");
+            {
+                var output = image.WriteToMemory<byte>();
+                Require(!output.SequenceEqual(pixels), "Image watermark made no change.");
+                Require(output.SequenceEqual(expectedImage), "Dragged watermark export differs from exact source position / opacity.");
+            }
             var after = await File.ReadAllBytesAsync(sourcePath);
             Require(original.SequenceEqual(after), "Dialog changed the original image.");
-            Console.WriteLine("[derivative-dialog] PASS actual mounted drag, numeric mask, strength, text/image watermark, independent destinations, collision-safe save");
+            Console.WriteLine("[derivative-dialog] PASS actual mounted mask and watermark drag, numeric mask, strength, text/image watermark, independent destinations, collision-safe save");
         }
         finally { owner.Close(); }
     }
