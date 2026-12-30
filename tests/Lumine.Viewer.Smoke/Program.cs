@@ -2037,6 +2037,31 @@ internal static class Program
             && exhausted.OppositeBitmapRows == 0,
             "Directional viewport lookahead regressed: normal forward/reverse, narrow cache, List, far-seek, opt-out or native memory budget.");
 
+        var programmaticGrid = ThumbnailViewerControl.ResolveDirectionalLookaheadForSmoke(
+            false, 2, 4, 7, 28, new ViewerOptions(), true, isFarProgrammaticSeek: true);
+        var programmaticList = ThumbnailViewerControl.ResolveDirectionalLookaheadForSmoke(
+            true, 2, 9, 1, 12, new ViewerOptions(), true, isFarProgrammaticSeek: true);
+        var limitedProgrammatic = ThumbnailViewerControl.ResolveDirectionalLookaheadForSmoke(
+            false, 2, 4, 7, 28, new ViewerOptions
+            {
+                DecodedBitmapEntryLimit = 64,
+                DecodedBitmapByteLimit = 32L * 1024 * 1024
+            }, true, isFarProgrammaticSeek: true);
+        var noProgrammaticJump = ThumbnailViewerControl.ResolveDirectionalLookaheadForSmoke(
+            false, 2, 4, 7, 28, new ViewerOptions(), true);
+        var nearbyProgrammatic = ThumbnailViewerControl.ResolveDirectionalLookaheadForSmoke(
+            false, 2, 5, 7, 35, new ViewerOptions(), false, isFarProgrammaticSeek: true);
+        var oneProgrammatic = ThumbnailViewerControl.ResolveDirectionalLookaheadForSmoke(
+            false, 1, 4, 7, 28, new ViewerOptions(), true, isFarProgrammaticSeek: true);
+        Require(programmaticGrid == (2, 2, 2, 2)
+            && programmaticList == (3, 3, 3, 3)
+            && limitedProgrammatic == (2, 2, 2, 1)
+            && noProgrammaticJump == (2, 2, 2, 1)
+            && nearbyProgrammatic == normalGrid
+            && oneProgrammatic == (1, 1, 1, 1),
+            "Explicit far-seek symmetric bitmap admission escaped source, resource or ordinary-navigation bounds.");
+        Console.WriteLine("[viewer-805-far-symmetric] PASS explicit far-seek spare-capacity and constrained/ordinary controls.");
+
         // A 50px List notch (List row height ~68px) often makes the
         // second adjacent row visible before lookahead can run again.
         // Warm two contiguous List rows on BOTH sides only with a

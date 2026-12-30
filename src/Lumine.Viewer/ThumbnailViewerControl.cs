@@ -2333,7 +2333,8 @@ public sealed class ThumbnailViewerControl : UserControl
                 columns,
                 session.Diagnostics.AttachedTiles,
                 session.Options,
-                isFarSeek: delay > session.Options.PrefetchDelay);
+                isFarSeek: delay > session.Options.PrefetchDelay,
+                isFarProgrammaticSeek: farSeekTargetIndex >= 0);
             var beforeRows = direction < 0
                 ? plan.PreferredSourceRows
                 : plan.OppositeSourceRows;
@@ -2814,7 +2815,8 @@ public sealed class ThumbnailViewerControl : UserControl
             int columns,
             int attachedTiles,
             ViewerOptions options,
-            bool isFarSeek)
+            bool isFarSeek,
+            bool isFarProgrammaticSeek = false)
     {
         if (configuredRows <= 0
             || visibleRows <= 0
@@ -2887,6 +2889,16 @@ public sealed class ThumbnailViewerControl : UserControl
                 reverseGoal,
                 Math.Max(1, availableRows / 4))
             : 0;
+        // A settled explicit jump has no reliable next wheel direction.
+        // Its already scheduled source range is symmetric; decode the
+        // opposite side only if both complete ranges plus one spare row
+        // fit the existing conservative cache bound. Never change ordinary
+        // wheel, constrained-cache, disabled, or one-row behavior.
+        if (isFarSeek && isFarProgrammaticSeek && configuredRows >= 2
+            && availableRows >= minimumForward + oppositeSourceRows + 1)
+        {
+            reverseRows = oppositeSourceRows;
+        }
         var forwardRows = availableRows - reverseRows;
         if (!adaptive)
         {
