@@ -101,9 +101,9 @@ internal static class AuthenticV17MigrationProbe
         }
         var reopenedRepo=new LibraryRepository(new LibraryDatabase(path));
         var libraryId=long.Parse(await Scalar(updated,"SELECT id FROM libraries"),CultureInfo.InvariantCulture);
-        var asset=await reopenedRepo.GetAssetAsync(libraryId,"a.png")??throw new InvalidOperationException("Migrated asset missing.");
-        Require(asset.Width==1 && asset.Height==1 && asset.SourceIdentity is not null,"Technical evidence missing.");
-        Require(await reopenedRepo.GetUserMetadataAsync(libraryId,asset.Id) is {Rating:5,Favorite:true,Notes:"日本語 preserve"},"User evidence missing.");
+        var migratedAsset=await reopenedRepo.GetAssetAsync(libraryId,"a.png")??throw new InvalidOperationException("Migrated asset missing.");
+        Require(migratedAsset.Width==1 && migratedAsset.Height==1 && migratedAsset.SourceIdentity is not null,"Technical evidence missing.");
+        Require(await reopenedRepo.GetUserMetadataAsync(libraryId,migratedAsset.Id) is {Rating:5,Favorite:true,Notes:"日本語 preserve"},"User evidence missing.");
         Require((await reopenedRepo.LoadSimilaritySnapshotAsync(libraryId)).Ready==2,"Similarity evidence missing.");
         Require((await reopenedRepo.ListSavedSearchesAsync(libraryId)).Single().Name=="旧版検索","Saved search missing.");
         Console.WriteLine($"[authentic-v17] PASS real old binary -> v18, {before.Length} old tables exact rows and new schema; idempotence/foreign keys/integrity/actual repository projections");

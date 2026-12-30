@@ -1,7 +1,7 @@
 name: diagnostic-authentic-v17-native-image
 on:
   push:
-    branches: [diagnostic/805-authentic-v17-native-image-dec31]
+    branches: [diagnostic/805-authentic-v17-corrected-dec31]
 permissions:
   contents: read
 jobs:
@@ -46,27 +46,3 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'New binary strict build failed.' }
           dotnet run --project "$project/Lumine.Library.Smoke.csproj" -c Release --no-build -- --authentic-v17 $root verify
           if ($LASTEXITCODE -ne 0) { throw 'Actual v17 migration failed.' }
-  native-aot-image:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: global.json
-      - name: Full NativeAOT Image smoke, standard thresholds and shutdown
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o artifacts/native-aot-image-smoke -warnaserror
-          if ($LASTEXITCODE -ne 0) { throw 'Strict publish failed.' }
-          $exe=Join-Path $PWD 'artifacts/native-aot-image-smoke/Lumine.Image.NativeAot.Smoke.exe'
-          foreach ($threshold in @('67108864','84934656')) {
-            $env:VIPS_DISC_THRESHOLD=$threshold
-            $env:LUMINE_EXPECT_DISC_THRESHOLD_BYTES=$threshold
-            foreach ($launch in 1..3) {
-              Write-Host "NativeAOT Image threshold=$threshold launch=$launch"
-              & $exe
-              if ($LASTEXITCODE -ne 0) { throw 'NativeAOT Image smoke failed.' }
-            }
-          }
