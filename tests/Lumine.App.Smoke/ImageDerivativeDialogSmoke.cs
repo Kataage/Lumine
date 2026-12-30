@@ -14,6 +14,19 @@ internal static class ImageDerivativeDialogSmoke
 {
     internal static async Task RunAsync(string root, string? visualOutputDirectory)
     {
+        var previous = 0.0;
+        for (var block = 2; block <= 512; block++)
+        {
+            var position = ImageDerivativeDialog.BlockPositionFromSize(block);
+            Require(ImageDerivativeDialog.BlockSizeFromPosition(position) == block
+                && position >= previous, "Mosaic slider lost an exact source-pixel size or monotonicity.");
+            previous = position;
+        }
+        Require(ImageDerivativeDialog.BlockSizeFromPosition(0) == 2
+            && ImageDerivativeDialog.BlockSizeFromPosition(8) == 512
+            && ImageDerivativeDialog.BlockPositionFromSize(32) == 4,
+            "Mosaic slider endpoints or fine adjustment balance changed.");
+
         var folder = Directory.CreateDirectory(Path.Combine(root, "derivative-dialog")).FullName;
         var mosaicFolder = Directory.CreateDirectory(Path.Combine(folder, "mosaic")).FullName;
         var watermarkFolder = Directory.CreateDirectory(Path.Combine(folder, "watermark")).FullName;
@@ -51,7 +64,14 @@ internal static class ImageDerivativeDialogSmoke
             Numeric(mosaic, "範囲のY座標").Value = 12;
             Numeric(mosaic, "範囲の幅").Value = 12;
             Numeric(mosaic, "範囲の高さ").Value = 12;
-            Numeric(mosaic, "モザイクの粗さ（ピクセル）").Value = 4;
+            var strength = mosaic.GetVisualDescendants().OfType<Slider>()
+                .Single(x => AutomationProperties.GetName(x) == "モザイクの粗さ");
+            var exactStrength = Numeric(mosaic, "モザイクの粗さ（ピクセル）");
+            strength.Value = ImageDerivativeDialog.BlockPositionFromSize(16);
+            Require(exactStrength.Value == 16, "Mosaic slider did not update the exact pixel size.");
+            exactStrength.Value = 4;
+            Require(Math.Abs(strength.Value - ImageDerivativeDialog.BlockPositionFromSize(4)) < 0.0001,
+                "Mosaic exact pixel size did not update slider position.");
             FindButton(mosaic, "数値指定の範囲を追加").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await WaitAsync(() => Save(mosaic).IsEnabled);
             // The drag path must use real mounted canvas coordinates.
@@ -77,6 +97,26 @@ internal static class ImageDerivativeDialogSmoke
                 Require(output[(40 * width + 40) * 4] == 42, "Mosaic drag did not reach export.");
                 Require(output[0] == pixels[0] && output[1] == pixels[1], "Mosaic changed outside source.");
             }
+
+            var largePath = Path.Combine(folder, "large-preview.png");
+            using (var largeImage = NetVips.Image.Black(2048, 1024, bands: 3))
+                largeImage.Pngsave(largePath);
+            var largeInfo = new FileInfo(largePath);
+            var large = new ImageDerivativeDialog(ImageDerivativeKind.Mosaic,
+                new FullResolutionSource(largePath, largeInfo.Length, largeInfo.LastWriteTimeUtc.Ticks),
+                "large-preview.png", mosaicFolder, 16 * 1024 * 1024, _ => Task.CompletedTask, _ => Task.FromResult(true));
+            var largeResult = large.ShowAsync(owner);
+            MountForTest(large);
+            await WaitAsync(() => large.GetVisualDescendants().OfType<Avalonia.Controls.Image>().Any(i => i.Source is not null));
+            Numeric(large, "モザイクの粗さ（ピクセル）").Value = 2;
+            var hint = large.GetVisualDescendants().OfType<TextBlock>()
+                .Single(x => AutomationProperties.GetName(x) == "モザイクの縮小プレビュー注意");
+            Require(hint.IsVisible, "Fine mosaic below preview resolution did not disclose the limitation.");
+            Numeric(large, "モザイクの粗さ（ピクセル）").Value = 16;
+            Require(!hint.IsVisible, "Representable mosaic strength retained a misleading preview warning.");
+            large.GetVisualDescendants().OfType<Button>()
+                .Single(x => x.Content is string text && text == "閉じる").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(await AwaitDialogAsync(largeResult) is null, "Closing preview unexpectedly exported a file.");
 
             var watermark = new ImageDerivativeDialog(ImageDerivativeKind.Watermark, source, "source.png",
                 watermarkFolder, 16 * 1024 * 1024, _ => Task.CompletedTask, _ => Task.FromResult(true));

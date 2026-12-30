@@ -39,8 +39,16 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
     private readonly NumericUpDown _y = Number(0, 0, 1, "範囲のY座標");
     private readonly NumericUpDown _w = Number(1, 1, 1, "範囲の幅");
     private readonly NumericUpDown _h = Number(1, 1, 1, "範囲の高さ");
-    private readonly Slider _block = Slider(2, 512, 32, "モザイクの粗さ");
+    private readonly Slider _block = CreateMosaicBlockSlider();
+    private int _blockSize = 32;
     private readonly NumericUpDown _blockNumber = Number(32, 2, 512, "モザイクの粗さ（ピクセル）");
+    private readonly TextBlock _blockPreviewHint = new()
+    {
+        Text = "この粗さは縮小プレビューでは見えにくくなります。元の解像度で指定どおり保存します。",
+        Foreground = LumineDesign.Warning,
+        TextWrapping = TextWrapping.Wrap,
+        IsVisible = false
+    };
     private readonly TextBox _text = LumineDesign.ConfigureTextBox(new TextBox { PlaceholderText = "例：SAMPLE", MaxLength = 128 });
     private readonly ComboBox _color = LumineDesign.ConfigureComboBox(new ComboBox { ItemsSource = new[] { "白（黒い影）", "黒（白い影）" }, SelectedIndex = 0 });
     private readonly Slider _size = Slider(5, 100, 25, "透かしの大きさ");
@@ -274,9 +282,19 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
         var clear = Secondary("すべて解除", "すべてのマスクを解除");
         clear.Click += (_, _) => { _regions.Clear(); RefreshRegions(); };
         buttons.Children.Add(undo); buttons.Children.Add(clear); _controls.Children.Add(buttons);
-        _controls.Children.Add(SectionTitle("モザイクの粗さ"));
-        _controls.Children.Add(_block); _controls.Children.Add(_blockNumber);
-        _controls.Children.Add(new TextBlock { Text = "数値は元画像のブロックサイズ（px）。大きいほど粗くなります。縮小プレビューと出力の見え方には差があります。細かすぎるモザイクでは形が残ることがあります。", TextWrapping = TextWrapping.Wrap, Foreground = LumineDesign.MutedForeground });
+        _controls.Children.Add(SectionTitle("モザイクの粗さ（元画像 px）"));
+        var limits = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
+        var fine = new TextBlock { Text = "細かい", Foreground = LumineDesign.MutedForeground };
+        var coarse = new TextBlock { Text = "粗い", Foreground = LumineDesign.MutedForeground, HorizontalAlignment = HorizontalAlignment.Right };
+        Grid.SetColumn(coarse, 1); limits.Children.Add(fine); limits.Children.Add(coarse);
+        var strength = new StackPanel { Spacing = 4 };
+        strength.Children.Add(limits);
+        strength.Children.Add(_block);
+        strength.Children.Add(_blockNumber);
+        _controls.Children.Add(strength);
+        AutomationProperties.SetName(_blockPreviewHint, "モザイクの縮小プレビュー注意");
+        _controls.Children.Add(_blockPreviewHint);
+        _controls.Children.Add(new TextBlock { Text = "大きいほど粗くなります。数値欄で2～512 pxを正確に指定できます。細かすぎるモザイクでは形が残ることがあります。", TextWrapping = TextWrapping.Wrap, Foreground = LumineDesign.MutedForeground });
         _block.ValueChanged += (_, _) => SyncBlock(true);
         _blockNumber.ValueChanged += (_, _) => SyncBlock(false);
         RefreshRegions();
@@ -307,11 +325,39 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
         _syncingBlock = true;
         try
         {
-            if (fromSlider) _blockNumber.Value = (decimal)Math.Round(_block.Value);
-            else if (_blockNumber.Value is { } value) _block.Value = (double)value;
+            if (fromSlider)
+            {
+                _blockSize = BlockSizeFromPosition(_block.Value);
+                _blockNumber.Value = _blockSize;
+            }
+            else if (_blockNumber.Value is { } value)
+            {
+                _blockSize = Math.Clamp((int)Math.Round(value), 2, 512);
+                _block.Value = BlockPositionFromSize(_blockSize);
+                _blockNumber.Value = _blockSize;
+            }
+
+            AutomationProperties.SetHelpText(_block, $"元画像のブロックサイズ {_blockSize} px。数値欄で正確に指定できます。");
         }
         finally { _syncingBlock = false; }
+        UpdateBlockPreviewHint();
         QueuePreview();
+    }
+
+    // Allocate equal slider travel to each doubling, so common small
+    // block sizes remain easy to select without sacrificing the exact
+    // 2–512 source-pixel numeric control.
+    internal static int BlockSizeFromPosition(double position) =>
+        Math.Clamp((int)Math.Round(Math.Pow(2, 1 + Math.Clamp(position, 0, 8))), 2, 512);
+
+    internal static double BlockPositionFromSize(int size) =>
+        Math.Log2(Math.Clamp(size, 2, 512)) - 1;
+
+    private void UpdateBlockPreviewHint()
+    {
+        if (_kind != ImageDerivativeKind.Mosaic) return;
+        _blockPreviewHint.IsVisible = _preview is not null
+            && Math.Round((double)_blockSize * _preview.Width / _preview.SourceWidth) < 2;
     }
 
     private void BeginDrag(object? sender, PointerPressedEventArgs e)
@@ -453,11 +499,12 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
             var bytes = (byte[])_preview.Rgba.Clone();
             if (_kind == ImageDerivativeKind.Mosaic)
             {
+                UpdateBlockPreviewHint();
                 if (_regions.Count > 0)
                 {
                     var regions = _regions.Select(r => DerivativeExportLayout.MapRegion(r,
                         _preview.SourceWidth, _preview.SourceHeight, _preview.Width, _preview.Height)).ToArray();
-                    var block = (int)Math.Round(_block.Value * _preview.Width / _preview.SourceWidth);
+                    var block = (int)Math.Round((double)_blockSize * _preview.Width / _preview.SourceWidth);
                     // A source block smaller than two preview pixels is
                     // below preview resolution. Do not exaggerate it.
                     if (block >= 2)
@@ -567,7 +614,7 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
             if (_kind == ImageDerivativeKind.Mosaic)
             {
                 result = await ImageDerivativeExporter.ExportMosaicAsync(_source, destination, _regions,
-                    (int)Math.Round(_block.Value), _maxDecodedBytes, _work.Token);
+                    _blockSize, _maxDecodedBytes, _work.Token);
             }
             else
             {
@@ -633,6 +680,18 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
         var control = new NumericUpDown { Value = value, Minimum = min, Maximum = max, Increment = 1, FormatString = "0" };
         AutomationProperties.SetName(control, accessible); return control;
     }
+    private static Slider CreateMosaicBlockSlider()
+    {
+        var slider = new Slider
+        {
+            Minimum = 0, Maximum = 8, Value = BlockPositionFromSize(32),
+            SmallChange = 0.125, LargeChange = 1, TickFrequency = 0.125
+        };
+        AutomationProperties.SetName(slider, "モザイクの粗さ");
+        AutomationProperties.SetHelpText(slider, "元画像のブロックサイズ 32 px。数値欄で正確に指定できます。");
+        return slider;
+    }
+
     private static Slider Slider(double min, double max, double value, string accessible)
     {
         var slider = new Slider { Minimum = min, Maximum = max, Value = value, TickFrequency = 1, IsSnapToTickEnabled = true };
