@@ -1,0 +1,85 @@
+name: diagnostic-avalonia-12-2-2
+
+on:
+  push:
+    branches: [diagnostic/avalonia-12-2-2-dec30]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-dependency-ab:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict builds of pinned old and new versions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "avalonia-ab-$env:GITHUB_RUN_ID"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $evidence = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'artifacts/avalonia-ab')
+          foreach ($arm in @(@{Name='A';Sha='766ec3219b909b8689404672bd63c0dee5b0ce2c'}, @{Name='B';Sha='a249993b13082dfb918dad8a32b651dff087a2d7'})) {
+            $path = Join-Path $root $arm.Name
+            git worktree add --detach $path $arm.Sha
+            if ($LASTEXITCODE -ne 0) { throw 'Worktree creation failed.' }
+            Push-Location $path
+            try {
+              if ((git rev-parse HEAD) -ne $arm.Sha) { throw 'Wrong source revision.' }
+              Write-Host "Arm=$($arm.Name) revision=$($arm.Sha)"
+              dotnet restore Lumine.sln -warnaserror
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              dotnet build Lumine.sln -c Release --no-restore -warnaserror
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally { Pop-Location }
+          }
+      - name: Mounted App and Viewer smoke on each version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "avalonia-ab-$env:GITHUB_RUN_ID"
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'artifacts/avalonia-ab'
+          foreach ($arm in @('A','B')) {
+            Push-Location (Join-Path $root $arm)
+            try {
+              Write-Host "AppSmoke arm=$arm"
+              dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-build -- "--visual-output=$(Join-Path $evidence "visual-$arm")"
+              if ($LASTEXITCODE -ne 0) { throw "App smoke failed: $arm" }
+              Write-Host "ViewerSmoke arm=$arm"
+              dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release --no-build
+              if ($LASTEXITCODE -ne 0) { throw "Viewer smoke failed: $arm" }
+            } finally { Pop-Location }
+          }
+      - name: Counterbalanced unchanged Viewer 10k benchmark
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "avalonia-ab-$env:GITHUB_RUN_ID"
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'artifacts/avalonia-ab'
+          $i = 0
+          foreach ($arm in @('A','B','B','A','B','A','A','B')) {
+            $i++
+            Push-Location (Join-Path $root $arm)
+            try {
+              Write-Host "Trial=$i arm=$arm"
+              dotnet run --project tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj -c Release --no-build -- --count 10000 --prefetch-rows 2 --output (Join-Path $evidence "$i-$arm.json")
+              if ($LASTEXITCODE -ne 0) { throw "Benchmark failed: $arm/$i" }
+              $j = Get-Content (Join-Path $evidence "$i-$arm.json") -Raw | ConvertFrom-Json
+              $m = $j.metadata
+              Write-Host "[avalonia-ab] trial=$i arm=$arm missing=$($m.small_scroll_settled_forward_missing_on_first_frame) warm=$($m.small_scroll_settled_forward_warm_bitmap_hits) attempts=$($m.small_scroll_settled_forward_warm_lookup_attempts) wait_ms=$($m.small_scroll_settled_forward_max_ui_ready_wait_ms) requests=$($m.thumbnail_requests) decoded_peak=$($m.max_decoded_bitmap_bytes)"
+            } finally { Pop-Location }
+          }
+      - name: Preserve A/B numeric and synthetic visual evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: avalonia-ab-${{ github.run_id }}
+          path: artifacts/avalonia-ab/
+          if-no-files-found: warn
+          retention-days: 14
