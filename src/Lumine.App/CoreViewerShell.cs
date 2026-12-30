@@ -8,6 +8,7 @@ using Avalonia.Media.Transformation;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Lumine.Core;
+using Lumine.Image;
 using Lumine.Library;
 using Lumine.Viewer;
 
@@ -28,6 +29,8 @@ internal sealed class CoreViewerShell : UserControl
     private readonly Func<Task>? _afterBulkMutation;
     private readonly Action<string>? _entryRequested;
     private readonly Func<CoreViewerShell, Task>? _editSavedSearchOverrides;
+    private readonly Func<ViewerAsset, ImageDerivativeKind, Task>? _exportDerivative;
+    private bool _derivativeDialogOpen;
     private readonly Border _selectionBar;
     private readonly WrapPanel _bulkActions;
     private Button? _lineageAction;
@@ -81,7 +84,8 @@ internal sealed class CoreViewerShell : UserControl
         BrowsePreferences? preferences = null,
         Func<Task>? afterBulkMutation = null,
         Action<string>? entryRequested = null,
-        Func<CoreViewerShell, Task>? editSavedSearchOverrides = null)
+        Func<CoreViewerShell, Task>? editSavedSearchOverrides = null,
+        Func<ViewerAsset, ImageDerivativeKind, Task>? exportDerivative = null)
     {
         ArgumentNullException.ThrowIfNull(runtime);
 
@@ -89,6 +93,7 @@ internal sealed class CoreViewerShell : UserControl
         _afterBulkMutation = afterBulkMutation;
         _entryRequested = entryRequested;
         _editSavedSearchOverrides = editSavedSearchOverrides;
+        _exportDerivative = exportDerivative;
 
         preferences ??=
             new BrowsePreferences(
@@ -121,7 +126,8 @@ internal sealed class CoreViewerShell : UserControl
                 ShowCreatePublicationDialogAsync,
                 ShowAddToExistingWorkDialogAsync,
                 ShowAddToExistingGenerationGroupDialogAsync,
-                DeleteRelationFromInspectorAsync);
+                DeleteRelationFromInspectorAsync,
+                _exportDerivative is null ? null : ShowDerivativeForAssetAsync);
         _contextDetail.PinToggleRequested +=
             (_, _) =>
             {
@@ -1408,6 +1414,18 @@ internal sealed class CoreViewerShell : UserControl
                 }));
         menu.Items.Add(new Separator());
 
+        if (_exportDerivative is not null)
+        {
+            var displayedSession = _runtime.ViewerSession;
+            var export = new MenuItem { Header = "加工して新規保存" };
+            export.Items.Add(CreateContextMenuItem("モザイクをかける…",
+                () => ShowDerivativeAsync(request.Index, displayedSession, ImageDerivativeKind.Mosaic)));
+            export.Items.Add(CreateContextMenuItem("透かしを追加…",
+                () => ShowDerivativeAsync(request.Index, displayedSession, ImageDerivativeKind.Watermark)));
+            menu.Items.Add(export);
+            menu.Items.Add(new Separator());
+        }
+
         var similaritySession=_runtime.ViewerSession;
         menu.Items.Add(CreateContextMenuItem("類似画像を探す…",
             ()=>ShowSimilaritySearchAsync(request.Index,similaritySession)));
@@ -1564,6 +1582,23 @@ internal sealed class CoreViewerShell : UserControl
             stamp is null||stamp.Revision!=asset.SourceRevision)return;
         _runtime.TryStartSimilarityBackground(new(stamp.CatalogIdentity,stamp.LibraryId,stamp.AssetId,stamp.Revision),
             capturedVersion);
+    }
+
+    private async Task ShowDerivativeAsync(long index, ViewerSession displayedSession, ImageDerivativeKind kind)
+    {
+        if (_detached || _derivativeDialogOpen || _exportDerivative is null ||
+            !ReferenceEquals(displayedSession, _runtime.ViewerSession)) return;
+        var asset = await displayedSession.GetAssetAsync(index);
+        if (_detached || !ReferenceEquals(displayedSession, _runtime.ViewerSession)) return;
+        await ShowDerivativeForAssetAsync(asset, kind);
+    }
+
+    private async Task ShowDerivativeForAssetAsync(ViewerAsset asset, ImageDerivativeKind kind)
+    {
+        if (_detached || _derivativeDialogOpen || _exportDerivative is null) return;
+        _derivativeDialogOpen = true;
+        try { await _exportDerivative(asset, kind); }
+        finally { _derivativeDialogOpen = false; }
     }
 
     private async Task ShowSimilaritySearchAsync(long index,ViewerSession displayedSession)

@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Lumine.Image/Lumine.Image.csproj" />
+    <Compile Include="../Lumine.Image.Smoke/ImageDerivativeSmoke.cs" Link="ImageDerivativeSmoke.cs" />
   </ItemGroup>
   <ItemGroup>
     <None Include="../fixtures/heif/libheif-example.heic"

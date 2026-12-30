@@ -60,6 +60,8 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
     private readonly SemaphoreSlim _generationReuseGate = new(1, 1);
     private readonly CancellationTokenSource _generationReuseShutdown = new();
     private long _generationLastInput = Environment.TickCount64;
+    private int _derivativeInteractions;
+
 
     private CoreViewerRuntime(
         string libraryRoot,
@@ -187,7 +189,8 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
 
     private bool CanRunGenerationIngestion()
     {
-        if (Volatile.Read(ref _disposeStarted) != 0 || _queryGate.CurrentCount == 0 ||
+        if (Volatile.Read(ref _disposeStarted) != 0 || Volatile.Read(ref _derivativeInteractions) != 0
+            || _queryGate.CurrentCount == 0 ||
             _generationReuseGate.CurrentCount == 0 ||
             Environment.TickCount64 - Interlocked.Read(ref _generationLastInput) < 750)
             return false;
@@ -671,6 +674,46 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
         throw new ImageSourceChangedException(
             ResolveLibrarySourcePath(asset.RelativePath),
             "Source changed repeatedly before EXIF metadata could be persisted.");
+    }
+
+    // User-owned image processing is foreground work. During the modal,
+    // existing background workers yield at their normal bounded slice
+    // boundary; the viewer never waits on their work slot.
+    internal IDisposable BeginDerivativeInteraction()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeStarted) != 0, this);
+        Interlocked.Increment(ref _derivativeInteractions);
+        MarkGenerationForegroundActivity();
+        return new DerivativeInteractionLease(this);
+    }
+
+    private sealed class DerivativeInteractionLease(CoreViewerRuntime owner) : IDisposable
+    {
+        private CoreViewerRuntime? _owner = owner;
+        public void Dispose()
+        {
+            var current = Interlocked.Exchange(ref _owner, null);
+            if (current is null) return;
+            current.MarkGenerationForegroundActivity();
+            Interlocked.Decrement(ref current._derivativeInteractions);
+        }
+    }
+
+    internal async Task<FullResolutionSource?> GetDerivativeSourceAsync(
+        ViewerAsset asset, CancellationToken cancellationToken = default)
+    {
+        if (Volatile.Read(ref _disposeStarted) != 0) return null;
+        MarkGenerationForegroundActivity();
+        var library = await LibraryService.GetLibraryAsync(Library.Id, cancellationToken).ConfigureAwait(false);
+        var current = await LibraryService.GetAssetAsync(Library.Id, asset.RelativePath, cancellationToken).ConfigureAwait(false);
+        if (Volatile.Read(ref _disposeStarted) != 0 || library is null ||
+            !string.Equals(library.RootPath, Library.RootPath, StringComparison.OrdinalIgnoreCase) ||
+            current is null || current.Id != asset.Id || current.SourceRevision != asset.SourceRevision ||
+            current.FileSize != asset.FileSize || current.ModifiedAtUtc.UtcDateTime.Ticks != asset.ModifiedAtUtcTicks)
+            return null;
+        return new FullResolutionSource(ResolveLibrarySourcePath(current.RelativePath), current.FileSize,
+            current.ModifiedAtUtc.UtcDateTime.Ticks,
+            FileSourceIdentityProbe.IsValid(current.SourceIdentity) ? current.SourceIdentity : null);
     }
 
     private string ResolveLibrarySourcePath(

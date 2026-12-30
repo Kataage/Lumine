@@ -2,6 +2,8 @@ using Lumine.App;
 using Lumine.Core;
 using Lumine.Core.GenerationMetadata;
 using Lumine.Library;
+using Lumine.Image;
+using Lumine.Image.GenerationMetadata;
 
 internal static class GenerationMetadataCoordinatorSmoke
 {
@@ -186,6 +188,36 @@ internal static class GenerationMetadataCoordinatorSmoke
             Require((await reuseService.CopyEditingImageAsync(reuseRequest, editingCopy)).Status
                 == GenerationReuseActionStatus.Ready && File.ReadAllBytes(editingCopy).SequenceEqual(png),
                 "editing copy byte-for-byte, Japanese path");
+            // Same actual Japanese Forge PNG: the established editing copy
+            // preserves all original bytes, while explicit processed copies
+            // are flattened images without the original generation metadata.
+            var originalPath = Path.Combine(root, "recognized.png");
+            var derivativeSource = new FullResolutionSource(originalPath, selectedAsset.FileSize,
+                selectedAsset.ModifiedAtUtc.UtcDateTime.Ticks, selectedAsset.SourceIdentity);
+            var mosaicFolder = Directory.CreateDirectory(Path.Combine(root, "mosaic-output")).FullName;
+            var watermarkFolder = Directory.CreateDirectory(Path.Combine(root, "watermark-output")).FullName;
+            var mosaic = await ImageDerivativeExporter.ExportMosaicAsync(derivativeSource,
+                Path.Combine(mosaicFolder, "recognized-mosaic.png"), [new ImagePixelRegion(0, 0, 4, 4)], 2, 4096);
+            var watermark = await ImageDerivativeExporter.ExportWatermarkAsync(derivativeSource,
+                Path.Combine(watermarkFolder, "recognized-watermark.png"), new ImagePixelRegion(0, 0, 1, 1),
+                [255, 255, 255, 180], 255, 4096);
+            foreach (var derivative in new[] { mosaic, watermark })
+            {
+                var derivativeInfo = new FileInfo(derivative);
+                using var opened = new FileStream(derivative, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var identity = FileSourceIdentityProbe.ReadFast(opened);
+                Require(identity is not null, "derivative fast identity unavailable");
+                var stamp = new SourceStamp(library.Id, selectedAsset.Id, selectedAsset.SourceRevision,
+                    derivativeInfo.Length, derivativeInfo.LastWriteTimeUtc.Ticks, identity!.Value);
+                var read = GenerationMetadataReader.Read(derivative, stamp);
+                Require(read.Outcome == MetadataReadOutcome.Ready && read.Document is { } parsed
+                    && parsed.RawText.Count == 0 && parsed.RawExif.Count == 0 && parsed.Stages.Count == 0,
+                    "processed PNG retained original generation metadata");
+            }
+            Require(File.ReadAllBytes(originalPath).SequenceEqual(png) && File.ReadAllBytes(editingCopy).SequenceEqual(png),
+                "processed output altered the original or editing copy");
+            Console.WriteLine("[image-derivative-metadata] PASS actual Japanese Forge source and byte-exact editing copy preserved, both derivatives stripped");
+
             File.WriteAllText(editingCopy, "preserve");
             Require((await reuseService.CopyEditingImageAsync(reuseRequest, editingCopy)).Status
                 == GenerationReuseActionStatus.DestinationExists && File.ReadAllText(editingCopy) == "preserve",

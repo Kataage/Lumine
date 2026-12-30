@@ -281,6 +281,8 @@ Directory.CreateDirectory(root);
 
 try
 {
+    await ImageDerivativeSmoke.RunAsync(root, includeLarge: false);
+
     var plainPath = Path.Combine(
         root,
         "plain-alpha.png");

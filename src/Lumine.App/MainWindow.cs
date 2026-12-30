@@ -13,6 +13,7 @@ using Avalonia.VisualTree;
 using Lumine.Core;
 using Lumine.Image;
 using Lumine.Library;
+using Lumine.Viewer;
 
 namespace Lumine.App;
 
@@ -3772,7 +3773,38 @@ public sealed class MainWindow : Window, IAsyncDisposable
             _browsePreferences,
             RefreshAfterBulkMutationAsync,
             OnBulkEntryRequested,
-            EditSavedSearchOverridesAsync);
+            EditSavedSearchOverridesAsync,
+            _host is null ? null : (asset, kind) => ShowDerivativeDialogAsync(runtime, asset, kind));
+
+    private async Task ShowDerivativeDialogAsync(
+        CoreViewerRuntime runtime, ViewerAsset asset, ImageDerivativeKind kind)
+    {
+        if (_host is null || _closeStarted || !ReferenceEquals(runtime, _runtime)) return;
+        var source = await runtime.GetDerivativeSourceAsync(asset);
+        if (source is null || _closeStarted || !ReferenceEquals(runtime, _runtime))
+        {
+            ReportNavigationError("画像の状態が変わりました。表示を更新してください。");
+            return;
+        }
+
+        async Task<bool> IsCurrentAsync(CancellationToken token)
+        {
+            if (_closeStarted || !ReferenceEquals(runtime, _runtime)) return false;
+            var current = await runtime.GetDerivativeSourceAsync(asset, token);
+            return current is not null && !_closeStarted && ReferenceEquals(runtime, _runtime);
+        }
+
+        using var interaction = runtime.BeginDerivativeInteraction();
+        var dialog = new ImageDerivativeDialog(kind, source, asset.DisplayName,
+            _host.Settings.GetDerivativeExportFolder(kind), _resourcePolicy.DetailOriginalByteLimit,
+            path => SaveDerivativeExportFolderAsync(kind, path), IsCurrentAsync);
+        var exported = await dialog.ShowAsync(this);
+        if (exported is not null)
+        {
+            _status.Foreground = LumineDesign.MutedForeground;
+            _status.Text = "新規保存しました：" + Path.GetFileName(exported);
+        }
+    }
 
     private async Task RefreshAfterBulkMutationAsync()
     {

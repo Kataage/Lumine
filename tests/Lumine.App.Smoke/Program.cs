@@ -1908,6 +1908,12 @@ try
     await using var headless = HeadlessUnitTestSession.StartNew(
         typeof(AppAdapterSmokeApplication));
 
+    await headless.Dispatch(async () =>
+    {
+        await ImageDerivativeDialogSmoke.RunAsync(root, visualOutputDirectory);
+        return 0;
+    }, CancellationToken.None);
+
     await headless.Dispatch(
         async () =>
         {

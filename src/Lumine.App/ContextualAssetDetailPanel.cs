@@ -9,6 +9,7 @@ using Avalonia.Rendering.Composition;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Lumine.Core;
+using Lumine.Image;
 using Lumine.Library;
 using Lumine.Viewer;
 
@@ -103,6 +104,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
     private readonly Button _reset;
     private readonly Button _retry;
     private readonly Button _focused;
+    private readonly Button? _exportButton;
     private readonly Button _pin;
     private Button[] _ratingButtons = [];
     private Button[] _colorButtons = [];
@@ -145,7 +147,8 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         Func<Task>? createPublicationRequested = null,
         Func<Task>? addToWorkRequested = null,
         Func<Task>? addToGroupRequested = null,
-        Func<AssetRelationInfo, Task>? deleteRelationRequested = null)
+        Func<AssetRelationInfo, Task>? deleteRelationRequested = null,
+        Func<ViewerAsset, ImageDerivativeKind, Task>? exportDerivative = null)
     {
         _runtime = runtime
             ?? throw new ArgumentNullException(nameof(runtime));
@@ -517,6 +520,38 @@ internal sealed class ContextualAssetDetailPanel : UserControl
             };
         _summaryDetails.Children.Add(_title);
         _summaryDetails.Children.Add(_summary);
+        if (exportDerivative is not null)
+        {
+            _exportButton = LumineDesign.ConfigureTertiaryButton(new Button
+            {
+                Content = "加工して保存…",
+                IsEnabled = false,
+                HorizontalAlignment = HorizontalAlignment.Left
+            });
+            AutomationProperties.SetName(_exportButton, "選択画像を加工して新規保存");
+            var menu = new MenuFlyout();
+            foreach (var kind in new[] { ImageDerivativeKind.Mosaic, ImageDerivativeKind.Watermark })
+            {
+                var item = new MenuItem { Header = kind == ImageDerivativeKind.Mosaic ? "モザイクをかける…" : "透かしを追加…" };
+                item.Click += async (_, _) =>
+                {
+                    var selected = _currentAsset;
+                    if (selected is null) return;
+                    try { await exportDerivative(selected, kind); }
+                    catch (OperationCanceledException) { }
+                    catch (Exception exception)
+                    {
+                        System.Diagnostics.Trace.TraceError(exception.ToString());
+                        _saveStatus.Foreground = LumineDesign.Warning;
+                        _saveStatus.Text = "加工画面を開けませんでした。";
+                    }
+                };
+                menu.Items.Add(item);
+            }
+            _exportButton.Flyout = menu;
+            _summaryDetails.Children.Add(_exportButton);
+        }
+
         _summaryLayout.Children.Add(_previewSurface);
         Grid.SetRow(_summaryDetails, 1);
         _summaryLayout.Children.Add(_summaryDetails);
@@ -1734,6 +1769,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
                 : "「情報」タブを開くとEXIF情報を読み込みます。";
         _exifRetry.IsVisible = false;
         _focused.IsEnabled = true;
+        if (_exportButton is not null) _exportButton.IsEnabled = true;
         _previewStatus.Text = "プレビューを読み込んでいます…";
         _previewStatus.IsVisible = true;
 
@@ -2027,6 +2063,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
                 warning: false));
         _saveStatus.Text = "—";
         _focused.IsEnabled = false;
+        if (_exportButton is not null) _exportButton.IsEnabled = false;
         _previewStatus.Text = string.Empty;
         _previewStatus.IsVisible = false;
         SelectTab(0);

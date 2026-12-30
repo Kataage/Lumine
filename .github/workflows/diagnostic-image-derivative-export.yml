@@ -1,0 +1,64 @@
+name: diagnostic-image-derivative-export
+
+on:
+  push:
+    branches: [diagnostic/derivative-export-wip-dec30]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: derivative-export-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-derivative:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict restore and release build
+        shell: pwsh
+        run: |
+          dotnet restore Lumine.sln -warnaserror
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build Lumine.sln -c Release --no-restore -warnaserror
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exact derivative pixels and 20 MB synthetic source, existing Image smoke
+        shell: pwsh
+        run: |
+          dotnet run --project tests/Lumine.Image.Smoke/Lumine.Image.Smoke.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Mounted derivative interaction, outputs, settings and existing App smoke
+        id: app_smoke
+        shell: pwsh
+        run: |
+          dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-build -- --visual-output=artifacts/derivative-visual-evidence
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($file in @('derivative-mosaic.png', 'derivative-watermark.png')) {
+            if (-not (Test-Path (Join-Path 'artifacts/derivative-visual-evidence' $file))) { throw "Missing visual proof: $file" }
+          }
+      - name: Preserve synthetic visual evidence
+        if: ${{ always() && (steps.app_smoke.outcome == 'success' || steps.app_smoke.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: derivative-visual-evidence-${{ github.run_id }}
+          path: artifacts/derivative-visual-evidence/derivative-*.png
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Publish and execute exact NativeAOT image derivative tests
+        shell: pwsh
+        run: |
+          dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true --no-restore -o artifacts/native-aot-image-smoke -warnaserror
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:VIPS_DISC_THRESHOLD = "67108864"
+          $env:LUMINE_EXPECT_DISC_THRESHOLD_BYTES = "67108864"
+          $lines = @(& "artifacts/native-aot-image-smoke/Lumine.Image.NativeAot.Smoke.exe" 2>&1)
+          $code = $LASTEXITCODE
+          $lines | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0 -or @($lines | Where-Object { "$_" -match '^\[image-derivative\] PASS' }).Count -ne 1) { throw 'NativeAOT image derivative test did not complete.' }
+      - name: Publish the exact product with NativeAOT warnings treated as errors
+        run: dotnet publish src/Lumine.App/Lumine.App.csproj -c Release -r win-x64 --self-contained true --no-restore -o artifacts/native-aot -warnaserror

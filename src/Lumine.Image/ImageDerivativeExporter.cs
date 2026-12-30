@@ -95,7 +95,7 @@ public static class ImageDerivativeExporter
         using var image = NetVips.Image.NewFromFile(prepared.Snapshot.SourcePath,
             access: Enums.Access.Sequential, failOn: Enums.FailOn.Error);
         if (image.Contains("n-pages") &&
-            image.Get("n-pages") is int pages && pages != 1)
+            (image.Get("n-pages") is not int pages || pages != 1))
             throw new NotSupportedException("Derivative export requires a single-frame image.");
         if (image.Format != Enums.BandFormat.Uchar)
             throw new NotSupportedException("Derivative export requires eight-bit image samples.");
