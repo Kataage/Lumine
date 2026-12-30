@@ -106,7 +106,10 @@ public sealed class ImageSourceSnapshot : IDisposable
             FileMode.Open,
             FileAccess.Read,
             FileShare.Read,
-            bufferSize: 128 * 1024,
+            // Guard reads only the format signature and small BMP headers in
+            // the common fast-identity path. Full SHA-256 fallback reads
+            // its own 128 KiB chunks, which bypass this small stream buffer.
+            bufferSize: 4096,
             FileOptions.SequentialScan);
 
         try
