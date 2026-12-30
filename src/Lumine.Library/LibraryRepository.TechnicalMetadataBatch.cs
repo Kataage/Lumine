@@ -112,6 +112,7 @@ public sealed partial class LibraryRepository
                     nameof(items));
             }
 
+            _ = NormalizeVerifiedContentIdentity(metadata);
             prepared[index] = (item with { Metadata = metadata with { } },
                 FileSourceIdentityProbe.Normalize(metadata.SourceIdentity));
         }

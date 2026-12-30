@@ -143,7 +143,8 @@ public sealed partial class LibraryRepository
                 a.width, a.height, a.format,
                 tm.source_identity,
                 tm.raw_width, tm.raw_height, tm.has_alpha,
-                a.observed_generation
+                a.observed_generation,
+                tm.verified_content_identity
             FROM assets AS a
             LEFT JOIN asset_technical_metadata AS tm
               ON tm.asset_id = a.id
@@ -233,6 +234,7 @@ public sealed partial class LibraryRepository
                 nameof(metadata));
         }
 
+        _ = NormalizeVerifiedContentIdentity(metadata);
         var normalizedIdentity =
             FileSourceIdentityProbe.Normalize(metadata.SourceIdentity);
         var nowTicks = DateTimeOffset.UtcNow.UtcDateTime.Ticks;
@@ -296,6 +298,7 @@ public sealed partial class LibraryRepository
         CancellationToken cancellationToken,
         SqliteTransaction? batchTransaction = null)
     {
+        var verifiedContentIdentity = NormalizeVerifiedContentIdentity(metadata);
         var beginStarted = timingObserver is null
             ? 0L : Stopwatch.GetTimestamp();
         using var ownedTransaction = batchTransaction is null
@@ -326,7 +329,9 @@ public sealed partial class LibraryRepository
                   FROM asset_technical_metadata AS tm
                   WHERE tm.asset_id = assets.id
                     AND tm.source_revision = assets.source_revision
-                    AND tm.source_identity <> $source_identity
+                    AND (tm.source_identity <> $source_identity
+                        OR (tm.verified_content_identity IS NOT NULL AND $verified IS NOT NULL
+                            AND tm.verified_content_identity <> $verified))
               );
             """;
         updateAsset.Parameters.AddWithValue("$width", metadata.Width);
@@ -341,6 +346,7 @@ public sealed partial class LibraryRepository
         updateAsset.Parameters.AddWithValue(
             "$source_identity",
             normalizedIdentity);
+        updateAsset.Parameters.AddWithValue("$verified", (object?)verifiedContentIdentity ?? DBNull.Value);
 
         if (await updateAsset.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
         {
@@ -363,13 +369,18 @@ public sealed partial class LibraryRepository
                 asset_id, source_revision,
                 source_identity,
                 raw_width, raw_height, has_alpha,
-                updated_at_utc_ticks)
+                updated_at_utc_ticks, verified_content_identity)
             VALUES(
                 $asset_id, $source_revision,
                 $source_identity,
                 $raw_width, $raw_height, $has_alpha,
-                $updated)
+                $updated, $verified)
             ON CONFLICT(asset_id) DO UPDATE SET
+                verified_content_identity = CASE
+                    WHEN asset_technical_metadata.source_revision = excluded.source_revision
+                     AND asset_technical_metadata.source_identity = excluded.source_identity
+                    THEN COALESCE(excluded.verified_content_identity, asset_technical_metadata.verified_content_identity)
+                    ELSE excluded.verified_content_identity END,
                 source_revision = excluded.source_revision,
                 source_identity = excluded.source_identity,
                 raw_width = excluded.raw_width,
@@ -386,6 +397,7 @@ public sealed partial class LibraryRepository
         upsertMetadata.Parameters.AddWithValue("$raw_height", metadata.RawHeight);
         upsertMetadata.Parameters.AddWithValue("$has_alpha", metadata.HasAlpha ? 1 : 0);
         upsertMetadata.Parameters.AddWithValue("$updated", nowTicks);
+        upsertMetadata.Parameters.AddWithValue("$verified", (object?)verifiedContentIdentity ?? DBNull.Value);
         await upsertMetadata.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         var upsertTicks = timingObserver is null
             ? 0L : Stopwatch.GetElapsedTime(upsertStarted).Ticks;
@@ -405,6 +417,17 @@ public sealed partial class LibraryRepository
                 Stopwatch.GetElapsedTime(commitStarted).Ticks));
         }
         return true;
+    }
+
+    private static string? NormalizeVerifiedContentIdentity(AssetTechnicalMetadata metadata)
+    {
+        if (metadata.VerifiedContentIdentity is not { } witness)
+            return null;
+        if (!FileSourceIdentityProbe.IsValid(witness)
+            || FileSourceIdentityProbe.GetKind(witness) != FileSourceIdentityKind.Sha256
+            || FileSourceIdentityProbe.GetKind(metadata.SourceIdentity) != FileSourceIdentityKind.WindowsFileId)
+            throw new ArgumentException("A supplemental content witness requires a SHA-256 digest and a Windows file-ID source token.", nameof(metadata));
+        return FileSourceIdentityProbe.Normalize(witness);
     }
 
     private static bool IsRecoverableNestedTransactionState(
@@ -471,7 +494,8 @@ public sealed partial class LibraryRepository
                     a.file_size,
                     a.modified_at_utc_ticks,
                     COALESCE(tm.source_identity, gm.source_identity),
-                    CASE WHEN tm.asset_id IS NULL THEN 1 ELSE 0 END
+                    CASE WHEN tm.asset_id IS NULL THEN 1 ELSE 0 END,
+                    tm.verified_content_identity
                 FROM assets AS a
                 LEFT JOIN asset_technical_metadata AS tm
                   ON tm.asset_id = a.id
@@ -715,7 +739,8 @@ public sealed partial class LibraryRepository
                   a.source_revision,
                   a.width, a.height, a.format,
                   tm.source_identity,
-                  tm.raw_width, tm.raw_height, tm.has_alpha
+                  tm.raw_width, tm.raw_height, tm.has_alpha,
+                  tm.verified_content_identity
               FROM assets AS a
               LEFT JOIN asset_technical_metadata AS tm
                 ON tm.asset_id = a.id
@@ -732,7 +757,8 @@ public sealed partial class LibraryRepository
                   a.source_revision,
                   a.width, a.height, a.format,
                   tm.source_identity,
-                  tm.raw_width, tm.raw_height, tm.has_alpha
+                  tm.raw_width, tm.raw_height, tm.has_alpha,
+                  tm.verified_content_identity
               FROM assets AS a
               LEFT JOIN asset_technical_metadata AS tm
                 ON tm.asset_id = a.id
@@ -1644,7 +1670,7 @@ public sealed partial class LibraryRepository
             reader.IsDBNull(7) ? null : reader.GetString(7));
 
     private static AssetInfo ReadAsset(SqliteDataReader reader) =>
-        new(
+        new AssetInfo(
             reader.GetInt64(0),
             reader.GetInt64(1),
             reader.IsDBNull(2) ? null : reader.GetInt64(2),
@@ -1660,7 +1686,11 @@ public sealed partial class LibraryRepository
             reader.IsDBNull(12) ? null : reader.GetString(12),
             reader.IsDBNull(13) ? null : reader.GetInt32(13),
             reader.IsDBNull(14) ? null : reader.GetInt32(14),
-            reader.IsDBNull(15) ? null : reader.GetInt32(15) != 0);
+            reader.IsDBNull(15) ? null : reader.GetInt32(15) != 0)
+        {
+            VerifiedContentIdentity = reader.IsDBNull(reader.FieldCount - 1)
+                ? null : reader.GetString(reader.FieldCount - 1)
+        };
 
     private static DateTimeOffset FromTicks(long ticks) =>
         new(new DateTime(ticks, DateTimeKind.Utc));

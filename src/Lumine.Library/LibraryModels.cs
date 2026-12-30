@@ -39,7 +39,10 @@ public sealed record AssetInfo(
     int? Rating = null,
     bool Favorite = false,
     string? StatusLabel = null,
-    string? ColorLabel = null);
+    string? ColorLabel = null)
+{
+    public string? VerifiedContentIdentity { get; init; }
+}
 
 public sealed record AssetTechnicalMetadata(
     int Width,
@@ -48,7 +51,10 @@ public sealed record AssetTechnicalMetadata(
     int RawHeight,
     bool HasAlpha,
     string Format,
-    string SourceIdentity);
+    string SourceIdentity)
+{
+    public string? VerifiedContentIdentity { get; init; }
+}
 
 public sealed record AssetExifMetadata(
     long AssetId,
@@ -237,4 +243,7 @@ internal sealed record TrackedSourceIdentity(
     long FileSize,
     long ModifiedAtUtcTicks,
     string SourceIdentity,
-    bool GenerationOnly = false);
+    bool GenerationOnly = false)
+{
+    public string? VerifiedContentIdentity { get; init; }
+}

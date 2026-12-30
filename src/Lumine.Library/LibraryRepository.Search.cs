@@ -803,7 +803,8 @@ public sealed partial class LibraryRepository
                 um.rating,
                 COALESCE(um.favorite, 0),
                 um.status_label,
-                um.color_label
+                um.color_label,
+                tm.verified_content_identity
             FROM assets AS a
             LEFT JOIN asset_technical_metadata AS tm
               ON tm.asset_id = a.id
@@ -927,7 +928,8 @@ public sealed partial class LibraryRepository
                 um.rating,
                 COALESCE(um.favorite, 0),
                 um.status_label,
-                um.color_label
+                um.color_label,
+                tm.verified_content_identity
             FROM assets AS a
             LEFT JOIN asset_technical_metadata AS tm
               ON tm.asset_id = a.id

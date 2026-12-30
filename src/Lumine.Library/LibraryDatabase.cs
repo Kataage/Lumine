@@ -769,6 +769,17 @@ public sealed class LibraryDatabase
                    OR (status=2 AND typeof(fingerprint)='blob' AND length(fingerprint)=48)),
                 FOREIGN KEY(asset_id) REFERENCES asset_similarity_signature(asset_id) ON DELETE CASCADE
             );
+            """),
+        new(
+            18,
+            "technical-content-witness",
+            """
+            -- Separate optional SHA-256 witness for the weak Windows file-ID
+            -- source token. No eager backfill, no user or derived data deletion.
+            ALTER TABLE asset_technical_metadata ADD COLUMN verified_content_identity TEXT NULL
+                CHECK(verified_content_identity IS NULL OR
+                    (length(verified_content_identity)=71 AND substr(verified_content_identity,1,7)='sha256:'
+                     AND substr(verified_content_identity,8) NOT GLOB '*[^0-9a-f]*'));
             """)
     ];
 
