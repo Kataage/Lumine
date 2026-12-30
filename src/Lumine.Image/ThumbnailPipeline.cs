@@ -158,11 +158,29 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
         }
     }
 
-    public async Task<ThumbnailResult> RequestAsync(
+    public Task<ThumbnailResult> RequestAsync(
         ThumbnailSource source,
         ThumbnailProfile profile,
         ThumbnailPriority priority = ThumbnailPriority.Foreground,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        RequestCoreAsync(source, profile, priority, default, cancellationToken);
+
+    // This is a priority upgrade for the existing request, not a second
+    // request or a cancellation signal for a native decode already running.
+    public Task<ThumbnailResult> RequestPromotableBackgroundAsync(
+        ThumbnailSource source,
+        ThumbnailProfile profile,
+        CancellationToken foregroundPromotionToken,
+        CancellationToken cancellationToken = default) =>
+        RequestCoreAsync(source, profile, ThumbnailPriority.Background,
+            foregroundPromotionToken, cancellationToken);
+
+    private async Task<ThumbnailResult> RequestCoreAsync(
+        ThumbnailSource source,
+        ThumbnailProfile profile,
+        ThumbnailPriority priority,
+        CancellationToken foregroundPromotionToken,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ThrowIfDisposed();
@@ -223,8 +241,21 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
                 completion,
                 CancellationToken: cancellationToken,
                 QueueAdmissionMilliseconds: admissionMilliseconds,
-                QueuedAtTimestamp: Stopwatch.GetTimestamp());
+                QueuedAtTimestamp: Stopwatch.GetTimestamp(),
+                ForegroundPromotionToken: foregroundPromotionToken);
 
+        // Register before enqueue, then check the signal inside the queue
+        // lock. A promotion racing either side of publication is not lost.
+        // No callback or registration is allocated for ordinary requests.
+        using var promotionRegistration = foregroundPromotionToken.CanBeCanceled
+            ? foregroundPromotionToken.UnsafeRegister(
+                static state =>
+                {
+                    var registration = (ForegroundPromotionRegistration)state!;
+                    registration.Pipeline.PromoteQueuedBackground(registration.Completion);
+                },
+                new ForegroundPromotionRegistration(this, completion))
+            : default;
         CancellationTokenSource? loanToPreempt = null;
         lock (_queueGate)
         {
@@ -234,7 +265,8 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
                 throw new ObjectDisposedException(nameof(ThumbnailPipeline));
             }
 
-            switch (priority)
+            item = item.WithForegroundPromotion();
+            switch (item.Priority)
             {
                 case ThumbnailPriority.Interactive:
                     _interactive.Enqueue(item);
@@ -289,6 +321,48 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
         }
 
         return await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private void PromoteQueuedBackground(
+        TaskCompletionSource<ThumbnailResult> completion)
+    {
+        lock (_queueGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            PromoteQueuedBackgroundCore(_background, _foreground, completion);
+        }
+    }
+
+    // Called under the queue lock. Bounded single pass, preserving the
+    // order of every other queued item. Both priorities share the SAME
+    // admission and queued-item permits, so no permit changes are needed.
+    internal static void PromoteQueuedBackgroundCore(
+        Queue<WorkItem> background,
+        Queue<WorkItem> foreground,
+        TaskCompletionSource<ThumbnailResult> completion)
+    {
+        var count = background.Count;
+        for (var index = 0; index < count; index++)
+        {
+            var pending = background.Dequeue();
+            if (ReferenceEquals(pending.Completion, completion))
+            {
+                pending = pending.WithForegroundPromotion();
+            }
+
+            if (pending.Priority == ThumbnailPriority.Foreground)
+            {
+                foreground.Enqueue(pending);
+            }
+            else
+            {
+                background.Enqueue(pending);
+            }
+        }
     }
 
     public async ValueTask DisposeAsync()
@@ -540,11 +614,14 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
                 {
                     if (!_disposed)
                     {
-                        var pending = item with
+                        // A signal received while this loan was running
+                        // does not preempt it. If Interactive independently
+                        // interrupts the loan, retain its upgraded priority.
+                        var pending = item.WithForegroundPromotion() with
                         {
                             QueuedAtTimestamp = Stopwatch.GetTimestamp()
                         };
-                        if (item.Priority == ThumbnailPriority.Foreground)
+                        if (pending.Priority == ThumbnailPriority.Foreground)
                         {
                             _foreground.Enqueue(pending);
                         }
@@ -700,12 +777,25 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
         ThumbnailGenerationPhaseProbe Probe,
         bool Borrowed);
 
-    private sealed record WorkItem(
+    private sealed record ForegroundPromotionRegistration(
+        ThumbnailPipeline Pipeline,
+        TaskCompletionSource<ThumbnailResult> Completion);
+
+    internal sealed record WorkItem(
         ThumbnailSource Source,
         ThumbnailProfile Profile,
         ThumbnailPriority Priority,
         TaskCompletionSource<ThumbnailResult> Completion,
         double QueueAdmissionMilliseconds,
         long QueuedAtTimestamp,
-        CancellationToken CancellationToken);
+        CancellationToken ForegroundPromotionToken,
+        CancellationToken CancellationToken)
+    {
+        public WorkItem WithForegroundPromotion() =>
+            Priority == ThumbnailPriority.Background
+            && ForegroundPromotionToken.IsCancellationRequested
+            && !CancellationToken.IsCancellationRequested
+                ? this with { Priority = ThumbnailPriority.Foreground }
+                : this;
+    }
 }

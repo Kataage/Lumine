@@ -813,6 +813,7 @@ try
             == FullResolutionAccessPolicy.Adaptive,
         "Production full-resolution access policy is not Adaptive.");
     VerifyThumbnailPriorityScheduler();
+    ThumbnailPromotionSmoke.Run();
     VerifyUnreadableOrientationIsUnsafe();
     await ImageDerivativeSmoke.RunAsync(root);
     await VerifyRecommendedAccessPolicyAsync(

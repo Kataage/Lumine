@@ -275,11 +275,9 @@ public sealed class ViewerSession : IAsyncDisposable
                         cancellationToken);
                 }
 
-                // Reuse a source that has already entered the native
-                // pipeline. If it is STILL waiting for a speculative
-                // admission slot, promote that same request to Foreground
-                // instead of letting the visible tile wait behind other
-                // Background requests. No duplicate source generation.
+                // Upgrade the same request while waiting for Viewer
+                // admission or, for a capable provider, in its native
+                // queue. Already-running native work stays untouched.
                 if (priority == ViewerThumbnailPriority.Foreground
                     && existing.Priority == ViewerThumbnailPriority.Background)
                 {
@@ -601,9 +599,9 @@ public sealed class ViewerSession : IAsyncDisposable
                 // even when the Cold library contains expensive images.
                 // Cancellation remains linked to the owning lookahead,
                 // and the released permit cannot strand a shutdown.
-                // Foreground promotion cancels ONLY the Background
-                // semaphore wait, never an already admitted native
-                // source request or the original shared request token.
+                // Foreground promotion cancels the Background semaphore
+                // wait and signals capable providers to promote queued
+                // work. It never cancels the shared source request.
                 using var slotWaitCancellation =
                     CancellationTokenSource.CreateLinkedTokenSource(
                         cancellationToken, backgroundPromotionToken);
@@ -619,6 +617,15 @@ public sealed class ViewerSession : IAsyncDisposable
                 {
                     priority = ViewerThumbnailPriority.Foreground;
                 }
+            }
+
+            if (priority == ViewerThumbnailPriority.Background
+                && _thumbnails is IPromotableViewerThumbnailProvider promotable)
+            {
+                return await promotable.RequestPromotableBackgroundAsync(
+                    asset,
+                    backgroundPromotionToken,
+                    cancellationToken).ConfigureAwait(false);
             }
 
             return await _thumbnails.RequestAsync(
