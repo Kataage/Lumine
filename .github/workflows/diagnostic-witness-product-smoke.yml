@@ -1,0 +1,33 @@
+name: diagnostic-witness-product-smoke
+on:
+  push:
+    branches: [diagnostic/805-witness-product-smoke-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-witness-product-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict managed Image and App smoke, offline and UI regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          dotnet build tests/Lumine.Image.Smoke/Lumine.Image.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Image build failed.' }
+          dotnet run --project tests/Lumine.Image.Smoke/Lumine.Image.Smoke.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw 'Image smoke failed.' }
+          dotnet build tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'App build failed.' }
+          dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-build -- --visual-output=artifacts/visual-regression
+          if ($LASTEXITCODE -ne 0) { throw 'App smoke failed.' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: witness-product-visual-${{ github.run_id }}
+          path: artifacts/visual-regression/**
+          if-no-files-found: warn
