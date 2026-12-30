@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 
 namespace Lumine.Image;
 
@@ -40,6 +41,8 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task[] _workers;
     private int _activeWorkItems;
+    private int _admissionsInFlight;
+    private TaskCompletionSource? _admissionsDrained;
     private bool _disposed;
 
     public ThumbnailPipeline(
@@ -204,123 +207,129 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        ThrowIfDisposed();
-
-        using var enqueueCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            _shutdown.Token);
-
-        var admissionSlots =
-            priority == ThumbnailPriority.Interactive
-                ? _interactiveQueueSlots
-                : _queueSlots;
-
-        var admissionStarted = Stopwatch.GetTimestamp();
+        BeginAdmissionOperation();
         try
         {
-            await admissionSlots
-                .WaitAsync(enqueueCancellation.Token)
-                .ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (
-            _shutdown.IsCancellationRequested
-            && !cancellationToken.IsCancellationRequested)
-        {
-            throw new ObjectDisposedException(nameof(ThumbnailPipeline));
-        }
+            using var enqueueCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                _shutdown.Token);
 
-        var admissionMilliseconds =
-            Stopwatch.GetElapsedTime(admissionStarted).TotalMilliseconds;
-        var completion = new TaskCompletionSource<ThumbnailResult>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        var item =
-            new WorkItem(
-                source,
-                profile,
-                priority,
-                completion,
-                CancellationToken: cancellationToken,
-                QueueAdmissionMilliseconds: admissionMilliseconds,
-                QueuedAtTimestamp: Stopwatch.GetTimestamp(),
-                ForegroundPromotionToken: foregroundPromotionToken);
+            var admissionSlots =
+                priority == ThumbnailPriority.Interactive
+                    ? _interactiveQueueSlots
+                    : _queueSlots;
 
-        // Register before enqueue, then check the signal inside the queue
-        // lock. A promotion racing either side of publication is not lost.
-        // No callback or registration is allocated for ordinary requests.
-        using var promotionRegistration = foregroundPromotionToken.CanBeCanceled
-            ? foregroundPromotionToken.UnsafeRegister(
-                static state =>
-                {
-                    var registration = (ForegroundPromotionRegistration)state!;
-                    registration.Pipeline.PromoteQueuedBackground(registration.Completion);
-                },
-                new ForegroundPromotionRegistration(this, completion))
-            : default;
-        CancellationTokenSource? loanToPreempt = null;
-        lock (_queueGate)
-        {
-            if (_disposed)
+            var admissionStarted = Stopwatch.GetTimestamp();
+            try
             {
-                admissionSlots.Release();
+                await admissionSlots
+                    .WaitAsync(enqueueCancellation.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (
+                _shutdown.IsCancellationRequested
+                && !cancellationToken.IsCancellationRequested)
+            {
                 throw new ObjectDisposedException(nameof(ThumbnailPipeline));
             }
 
-            item = item.WithForegroundPromotion();
-            switch (item.Priority)
+            var admissionMilliseconds =
+                Stopwatch.GetElapsedTime(admissionStarted).TotalMilliseconds;
+            var completion = new TaskCompletionSource<ThumbnailResult>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var item =
+                new WorkItem(
+                    source,
+                    profile,
+                    priority,
+                    completion,
+                    CancellationToken: cancellationToken,
+                    QueueAdmissionMilliseconds: admissionMilliseconds,
+                    QueuedAtTimestamp: Stopwatch.GetTimestamp(),
+                    ForegroundPromotionToken: foregroundPromotionToken);
+
+            // Register before enqueue, then check the signal inside the queue
+            // lock. A promotion racing either side of publication is not lost.
+            // No callback or registration is allocated for ordinary requests.
+            using var promotionRegistration = foregroundPromotionToken.CanBeCanceled
+                ? foregroundPromotionToken.UnsafeRegister(
+                    static state =>
+                    {
+                        var registration = (ForegroundPromotionRegistration)state!;
+                        registration.Pipeline.PromoteQueuedBackground(registration.Completion);
+                    },
+                    new ForegroundPromotionRegistration(this, completion))
+                : default;
+            CancellationTokenSource? loanToPreempt = null;
+            lock (_queueGate)
             {
-                case ThumbnailPriority.Interactive:
-                    _interactive.Enqueue(item);
-                    break;
-                case ThumbnailPriority.Foreground:
-                    _foreground.Enqueue(item);
-                    break;
-                case ThumbnailPriority.Background:
-                    _background.Enqueue(item);
-                    break;
-                default:
+                if (_disposed)
+                {
                     admissionSlots.Release();
-                    throw new ArgumentOutOfRangeException(
-                        nameof(priority),
-                        priority,
-                        "Unknown thumbnail priority.");
+                    throw new ObjectDisposedException(nameof(ThumbnailPipeline));
+                }
+
+                item = item.WithForegroundPromotion();
+                switch (item.Priority)
+                {
+                    case ThumbnailPriority.Interactive:
+                        _interactive.Enqueue(item);
+                        break;
+                    case ThumbnailPriority.Foreground:
+                        _foreground.Enqueue(item);
+                        break;
+                    case ThumbnailPriority.Background:
+                        _background.Enqueue(item);
+                        break;
+                    default:
+                        admissionSlots.Release();
+                        throw new ArgumentOutOfRangeException(
+                            nameof(priority),
+                            priority,
+                            "Unknown thumbnail priority.");
+                }
+
+                if (priority == ThumbnailPriority.Interactive)
+                {
+                    loanToPreempt = _interactiveLoanCancellation;
+                }
             }
 
-            if (priority == ThumbnailPriority.Interactive)
+            // Native libvips kill callbacks must run outside the queue lock.
+            if (loanToPreempt is not null)
             {
-                loanToPreempt = _interactiveLoanCancellation;
+                try
+                {
+                    loanToPreempt.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The borrowed operation finished concurrently.
+                }
+                catch (AggregateException)
+                {
+                    // An external native SetKill callback can fail; do not
+                    // strand the queued Interactive request or its permit.
+                    // The borrowed worker still owns its completion/cleanup.
+                }
             }
-        }
 
-        // Native libvips kill callbacks must run outside the queue lock.
-        if (loanToPreempt is not null)
+            if (priority == ThumbnailPriority.Interactive
+                && ReservedInteractiveWorkers > 0)
+            {
+                _interactiveQueuedItems.Release();
+            }
+            else
+            {
+                _queuedItems.Release();
+            }
+
+            return await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
         {
-            try
-            {
-                loanToPreempt.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-                // The borrowed operation finished concurrently.
-            }
-            catch (AggregateException)
-            {
-                // An external native SetKill callback can fail; do not
-                // strand the queued Interactive request or its permit.
-                // The borrowed worker still owns its completion/cleanup.
-            }
+            EndAdmissionOperation();
         }
-
-        if (priority == ThumbnailPriority.Interactive
-            && ReservedInteractiveWorkers > 0)
-        {
-            _interactiveQueuedItems.Release();
-        }
-        else
-        {
-            _queuedItems.Release();
-        }
-
-        return await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private void PromoteQueuedBackground(
@@ -369,6 +378,7 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
     {
         List<WorkItem>? abandoned = null;
         var ownsShutdown = false;
+        Task admissionDrain = Task.CompletedTask;
 
         lock (_queueGate)
         {
@@ -376,6 +386,11 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
             {
                 _disposed = true;
                 ownsShutdown = true;
+                if (Volatile.Read(ref _admissionsInFlight) != 0)
+                {
+                    _admissionsDrained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    admissionDrain = _admissionsDrained.Task;
+                }
                 abandoned = new List<WorkItem>(
                     _interactive.Count
                     + _foreground.Count
@@ -404,6 +419,7 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
             return;
         }
 
+        Exception? failure = null;
         try
         {
             if (_maintenance is not null)
@@ -411,47 +427,103 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
                 await _maintenance.StopBackgroundAsync()
                     .ConfigureAwait(false);
             }
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
+        }
 
+        try
+        {
             _shutdown.Cancel();
+        }
+        catch (Exception exception)
+        {
+            failure = CombineShutdownErrors(failure, exception);
+        }
 
-            foreach (var item in abandoned!)
-            {
-                ReleaseAdmissionSlot(
-                    item.Priority);
-                item.Completion.TrySetException(
-                    new ObjectDisposedException(nameof(ThumbnailPipeline)));
-            }
-
+        foreach (var item in abandoned!)
+        {
             try
             {
-                await Task.WhenAll(_workers).ConfigureAwait(false);
+                ReleaseAdmissionSlot(item.Priority);
             }
-            catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+            catch (Exception exception)
             {
+                failure = CombineShutdownErrors(failure, exception);
             }
+            item.Completion.TrySetException(
+                new ObjectDisposedException(nameof(ThumbnailPipeline)));
+        }
 
+        try
+        {
+            await Task.WhenAll(_workers).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            failure = CombineShutdownErrors(failure, exception);
+        }
+
+        // Workers are not the only users of admission and queue semaphores.
+        // An admitted caller can still be publishing, releasing its slot,
+        // or disposing its linked token after shutdown drained the queues.
+        // Do not retire these objects until those callers have unwound.
+        await admissionDrain.ConfigureAwait(false);
+
+        try
+        {
             if (_maintenance is not null)
             {
                 await _maintenance.FinalizeAsync()
                     .ConfigureAwait(false);
             }
-
-            _shutdown.Dispose();
-            _queuedItems.Dispose();
-            _interactiveQueuedItems.Dispose();
-            _queueSlots.Dispose();
-            _interactiveQueueSlots.Dispose();
-            _disposeCompletion.TrySetResult();
         }
         catch (Exception exception)
         {
-            _shutdown.Dispose();
-            _queuedItems.Dispose();
-            _interactiveQueuedItems.Dispose();
-            _queueSlots.Dispose();
-            _interactiveQueueSlots.Dispose();
-            _disposeCompletion.TrySetException(exception);
-            throw;
+            failure = CombineShutdownErrors(failure, exception);
+        }
+
+        _shutdown.Dispose();
+        _queuedItems.Dispose();
+        _interactiveQueuedItems.Dispose();
+        _queueSlots.Dispose();
+        _interactiveQueueSlots.Dispose();
+
+        if (failure is not null)
+        {
+            _disposeCompletion.TrySetException(failure);
+            ExceptionDispatchInfo.Capture(failure).Throw();
+        }
+
+        _disposeCompletion.TrySetResult();
+    }
+
+    private static Exception CombineShutdownErrors(Exception? first, Exception next) =>
+        first is null ? next : new AggregateException(first, next);
+
+    private void BeginAdmissionOperation()
+    {
+        lock (_queueGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            Interlocked.Increment(ref _admissionsInFlight);
+        }
+    }
+
+    private void EndAdmissionOperation()
+    {
+        // Memory-only immediate hits never enter this cold/admission scope.
+        // Only the last departing caller needs to rendezvous with disposal.
+        if (Interlocked.Decrement(ref _admissionsInFlight) == 0 && Volatile.Read(ref _disposed))
+        {
+            lock (_queueGate)
+            {
+                _admissionsDrained?.TrySetResult();
+            }
         }
     }
 
