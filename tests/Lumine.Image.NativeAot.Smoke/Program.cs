@@ -282,6 +282,7 @@ Directory.CreateDirectory(root);
 try
 {
     ThumbnailKeyContractSmoke.Run();
+    await ThumbnailAdmissionLifetimeSmoke.RunAsync(root);
     await ImageDerivativeSmoke.RunAsync(root, includeLarge: false);
 
     var plainPath = Path.Combine(
