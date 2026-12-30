@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [ABBA]
+        order: [BAAB]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
