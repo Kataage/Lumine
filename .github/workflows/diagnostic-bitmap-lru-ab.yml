@@ -1,0 +1,67 @@
+name: diagnostic-bitmap-lru-ab
+on:
+  push:
+    branches: [diagnostic/805-bitmap-lru-ab-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-cache-ab:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict exact baseline and candidate with identical new and existing tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "bitmap-lru-$env:GITHUB_RUN_ID")
+          $out = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'artifacts/bitmap-lru')
+          $tool = 'tests/Lumine.Viewer.Smoke'
+          foreach ($arm in @(@{Name='A';Sha='f3176d73e63daa930f1c303102fe06c24b596970'},@{Name='B';Sha='3ed3cef94fbdbf30ae26e8aa23287ff7ffdd779d'})) {
+            $path = Join-Path $root.FullName $arm.Name
+            git worktree add --detach $path $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact cache worktree failed.' }
+            foreach ($file in @('Program.cs','BitmapCacheWitness.cs')) {
+              Copy-Item "$tool/$file" (Join-Path $path "$tool/$file")
+              if ((Get-FileHash "$tool/$file").Hash -ne (Get-FileHash (Join-Path $path "$tool/$file")).Hash) { throw 'Test source mismatch.' }
+            }
+            Push-Location $path
+            try {
+              dotnet build "$tool/Lumine.Viewer.Smoke.csproj" -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
+              dotnet run --project "$tool/Lumine.Viewer.Smoke.csproj" -c Release --no-build
+              if ($LASTEXITCODE -ne 0) { throw 'Existing Viewer and exact LRU order smoke failed.' }
+            } finally { Pop-Location }
+          }
+      - name: Counterbalanced LRU admission at identical capacities with pinned leases
+        shell: pwsh
+        env:
+          LUMINE_BITMAP_CACHE_WITNESS: lru
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "bitmap-lru-$env:GITHUB_RUN_ID"
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts/bitmap-lru'
+          $i = 0
+          foreach ($arm in @('A','B','B','A')) {
+            $i++
+            Push-Location (Join-Path $root $arm)
+            try {
+              Write-Host "[bitmap-lru-ab] round=$i arm=$arm"
+              $log = Join-Path $out "$i-$arm.txt"
+              dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release --no-build | Tee-Object -FilePath $log
+              if ($LASTEXITCODE -ne 0) { throw 'LRU probe failed.' }
+              if (@(Get-Content $log | Where-Object { $_ -match '^\[bitmap-lru\]' }).Count -ne 2) { throw 'Missing both capacities.' }
+            } finally { Pop-Location }
+          }
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: bitmap-lru-ab-${{ github.run_id }}
+          path: artifacts/bitmap-lru/
+          if-no-files-found: error
+          retention-days: 14
