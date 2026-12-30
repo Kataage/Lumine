@@ -71,7 +71,10 @@ internal static class QueuedPromotionProbe
 
             await Task.WhenAll(tasks);
             var elapsed = Stopwatch.GetElapsedTime(promotedAt).TotalMilliseconds;
-            if (background.Result.CacheIdentity != foreground.Result.CacheIdentity)
+            if (background.Result.CacheKey != foreground.Result.CacheKey
+                || background.Result.EncodedBytes is not { } originalBytes
+                || foreground.Result.EncodedBytes is not { } sharedBytes
+                || !originalBytes.AsSpan().SequenceEqual(sharedBytes))
                 throw new InvalidOperationException("Coalesced foreground did not share exact result identity.");
             var state = session.Diagnostics;
             if (state.ThumbnailRequestsFailed != 0 || state.InFlightThumbnailRequests != 0)
