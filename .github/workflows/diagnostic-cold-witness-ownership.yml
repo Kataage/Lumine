@@ -1,0 +1,49 @@
+name: diagnostic-cold-witness-ownership
+on:
+  push:
+    branches: [diagnostic/805-cold-witness-ownership-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-ownership:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: 0d5e4b05fc1ef0a7bd1c23ad35c6cf8c067bd31c
+          path: prior
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict NativeAOT duplicate and active cancellation ownership
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'cold-ownership'
+          New-Item -ItemType Directory $root | Out-Null
+          $project='tests/Lumine.Image.NativeAot.Smoke'
+          Copy-Item "$project/ColdWitnessOwnershipProbe.cs" "prior/$project/ColdWitnessOwnershipProbe.cs"
+          $anchor='if (args.Length != 0 && args[0] == "--metadata-diagnostics")'
+          $route=@'
+          if (args.Length == 3 && args[0] == "--cold-witness-ownership")
+          {
+              await ColdWitnessOwnershipProbe.RunAsync(args[1], args[2] == "fixed");
+              return;
+          }
+
+          '@
+          $baseProgram=Get-Content "prior/$project/Program.cs" -Raw
+          if (!$baseProgram.Contains($anchor)) { throw 'Prior route missing.' }
+          $baseProgram.Replace($anchor,$route+$anchor) | Set-Content "prior/$project/Program.cs" -NoNewline
+          Push-Location prior
+          dotnet publish "$project/Lumine.Image.NativeAot.Smoke.csproj" -c Release -r win-x64 --self-contained true -o "$root/A" -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Prior publish failed.' }
+          Pop-Location
+          dotnet publish "$project/Lumine.Image.NativeAot.Smoke.csproj" -c Release -r win-x64 --self-contained true -o "$root/B" -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Fixed publish failed.' }
+          & "$root/A/Lumine.Image.NativeAot.Smoke.exe" --cold-witness-ownership "$root/input-A" prior
+          if ($LASTEXITCODE -ne 0) { throw 'Prior diagnostic failed.' }
+          & "$root/B/Lumine.Image.NativeAot.Smoke.exe" --cold-witness-ownership "$root/input-B" fixed
+          if ($LASTEXITCODE -ne 0) { throw 'Fixed generation gate contract failed.' }
