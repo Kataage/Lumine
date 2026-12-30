@@ -1,0 +1,70 @@
+name: diagnostic-persistent-mounted
+on:
+  push:
+    branches: [diagnostic/805-persistent-mounted-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-persistent-mounted:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Build unchanged product path and persistent fixture harness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tool = 'tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj'
+          dotnet build $tool -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict diagnostic build failed' }
+          $root = Join-Path $env:RUNNER_TEMP 'persistent-mounted-fixtures'
+          dotnet run --project $tool -c Release --no-build -- --live-density-root $root --live-density-prepare-only 1
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture creation failed.' }
+      - name: Counterbalanced known-metadata persistent cold, half and fully warm UI trials
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'persistent-mounted-fixtures'
+          $out = New-Item -ItemType Directory -Path (Join-Path $PWD 'artifacts/persistent-mounted')
+          $tool = 'tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj'
+          $trials = @(
+            @{Route='fixed';Cache='cold'}, @{Route='fixed';Cache='half'},
+            @{Route='fixed';Cache='half'}, @{Route='fixed';Cache='cold'},
+            @{Route='fixed';Cache='all'}, @{Route='fixed';Cache='half'},
+            @{Route='fixed';Cache='cold'}, @{Route='fixed';Cache='half'},
+            @{Route='fixed';Cache='half'}, @{Route='fixed';Cache='cold'},
+            @{Route='fixed';Cache='half'}, @{Route='fixed';Cache='all'},
+            @{Route='switch';Cache='cold'}, @{Route='switch';Cache='half'},
+            @{Route='switch';Cache='half'}, @{Route='switch';Cache='cold'}
+          )
+          $i = 0
+          foreach ($trial in $trials) {
+            $i++
+            $env:LUMINE_DIAGNOSTIC_PERSISTENT_MODE = $trial.Cache
+            $json = Join-Path $out.FullName "$i-$($trial.Route)-$($trial.Cache).json"
+            $extra = @(); if ($trial.Route -eq 'fixed') { $extra = @('--burst-density-start','immediate') }
+            dotnet run --project $tool -c Release --no-build -- --burst-density-root $root --burst-density-mode $trial.Route --burst-density-trace 0 --output $json @extra
+            if ($LASTEXITCODE -ne 0) { throw 'Mounted diagnostic failed.' }
+            $d = Get-Content $json -Raw | ConvertFrom-Json
+            if (-not $d.drained -or -not $d.geometry_verified -or $d.ThumbnailRequestsFailed -ne 0 -or $d.TileLoadFailures -ne 0 -or $d.steps.Count -ne 28 -or $d.provider.PersistentMode -ne $trial.Cache) { throw 'Mounted acceptance failed.' }
+            $frames = @($d.steps | ForEach-Object { $_.First } | Where-Object { $_ -and $_.ExpectedToken -eq $_.ObservedToken })
+            $cells = @($frames | ForEach-Object { $_.Cells })
+            $correct = @($cells | Where-Object { $_.State -eq 'correct' }).Count
+            $blank = @($cells | Where-Object { $_.State -eq 'blank' }).Count
+            $other = $cells.Count - $correct - $blank
+            $evenBlank = @($cells | Where-Object { $_.State -eq 'blank' -and $_.ExpectedId % 2 -eq 0 }).Count
+            if ($frames.Count -ne 28 -or $cells.Count -ne 798 -or $other -ne 0) { throw 'Wrong raster or missing validated frames.' }
+            Write-Host "[persistent-mounted] trial=$i route=$($trial.Route) cache=$($trial.Cache) validated_frames=$($frames.Count) correct=$correct blank=$blank even_blank=$evenBlank other=$other source_opens=$($d.provider.Pipeline.SourceOpens) hits=$($d.provider.Pipeline.CacheHits)"
+          }
+          Remove-Item Env:LUMINE_DIAGNOSTIC_PERSISTENT_MODE
+          dotnet run --project $tool -c Release --no-build -- --live-density-root $root --live-density-verify-only 1
+          if ($LASTEXITCODE -ne 0) { throw 'Original integrity failed.' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: persistent-mounted-${{ github.run_id }}
+          path: artifacts/persistent-mounted/
+          if-no-files-found: error
