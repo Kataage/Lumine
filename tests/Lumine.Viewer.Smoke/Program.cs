@@ -751,12 +751,15 @@ internal static class Program
         using (await cache.AcquireAsync(Thumb("release-f"))) { }
         Require(!cache.TryAcquireExisting(Thumb("release-a"), out _),
             "Final release did not make B newer than A.");
-        foreach (var key in new[] { "release-b", "release-e", "release-f" })
+        void RequireResident(string key)
         {
             Require(cache.TryAcquireExisting(Thumb(key), out var resident)
                 && resident is not null, "Exact LRU resident set differs.");
             resident!.Dispose();
         }
+        RequireResident("release-b");
+        RequireResident("release-e");
+        RequireResident("release-f");
         Require(cache.Diagnostics.EntryCount == 3
             && cache.Diagnostics.EstimatedBytes == 12,
             "LRU refactor exceeded the existing entry/byte budget.");
