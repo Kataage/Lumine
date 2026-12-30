@@ -1,0 +1,24 @@
+name: diagnostic-offline-same-stat-reconcile
+on:
+  push:
+    branches: [diagnostic/805-offline-same-stat-reconcile-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-offline-reconcile:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict build and actual sparse 20MB overwrite, offline reconcile and watcher event
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'offline-same-stat'
+          dotnet build tests/Lumine.Filesystem.Smoke/Lumine.Filesystem.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
+          dotnet run --project tests/Lumine.Filesystem.Smoke/Lumine.Filesystem.Smoke.csproj -c Release --no-build -- --offline-same-stat $root
+          if ($LASTEXITCODE -ne 0) { throw 'Offline same-stat witness failed.' }

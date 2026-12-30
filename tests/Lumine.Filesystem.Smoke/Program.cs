@@ -125,6 +125,12 @@ static void VerifyNativeBufferParser()
     }
 }
 
+if (args.Length == 2 && args[0] == "--offline-same-stat")
+{
+    await OfflineSameStatProbe.RunAsync(args[1]);
+    return;
+}
+
 if (!OperatingSystem.IsWindows())
 {
     Console.WriteLine("Filesystem sync smoke skipped: Windows-only.");
