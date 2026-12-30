@@ -318,9 +318,35 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
                         // permit is released before waiting for space.
                         while (true)
                         {
-                            var attempt = await DecodeOnceAsync(
-                                key, decodeBitmap, operationToken)
+                            operationToken.ThrowIfCancellationRequested();
+                            await DecodeGate.WaitAsync(operationToken)
                                 .ConfigureAwait(false);
+                            var decodeRegistered = false;
+
+                            AcquireAttempt attempt;
+                            try
+                            {
+                                lock (_gate)
+                                {
+                                    ObjectDisposedException.ThrowIf(_disposed, this);
+                                    var active = Interlocked.Increment(ref _activeDecodes);
+                                    UpdatePeakConcurrentDecodes(active);
+                                    decodeRegistered = true;
+                                }
+
+                                attempt = await Task.Run(
+                                    () => TryAcquire(key, decodeBitmap, operationToken),
+                                    operationToken).ConfigureAwait(false);
+                            }
+                            finally
+                            {
+                                if (decodeRegistered)
+                                {
+                                    Interlocked.Decrement(ref _activeDecodes);
+                                }
+
+                                DecodeGate.Release();
+                            }
                             if (attempt.Lease is not null)
                             {
                                 return attempt.Lease;
@@ -358,40 +384,6 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
         finally
         {
             CompleteOperation();
-        }
-    }
-
-    private async Task<AcquireAttempt> DecodeOnceAsync(
-        string key,
-        Func<CancellationToken, Bitmap> decodeBitmap,
-        CancellationToken operationToken)
-    {
-        operationToken.ThrowIfCancellationRequested();
-        await DecodeGate.WaitAsync(operationToken).ConfigureAwait(false);
-        var decodeRegistered = false;
-
-        try
-        {
-            lock (_gate)
-            {
-                ObjectDisposedException.ThrowIf(_disposed, this);
-                var active = Interlocked.Increment(ref _activeDecodes);
-                UpdatePeakConcurrentDecodes(active);
-                decodeRegistered = true;
-            }
-
-            return await Task.Run(
-                () => TryAcquire(key, decodeBitmap, operationToken),
-                operationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            if (decodeRegistered)
-            {
-                Interlocked.Decrement(ref _activeDecodes);
-            }
-
-            DecodeGate.Release();
         }
     }
 
