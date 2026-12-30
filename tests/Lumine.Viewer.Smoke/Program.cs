@@ -83,6 +83,7 @@ internal static class Program
                 async () =>
                 {
                     await VerifyDecodedCacheAsync(tempRoot, thumbnailPath);
+                    await BitmapSingleFlightSmoke.RunAsync(tempRoot, thumbnailPath);
                     await VerifyBoundedViewportDecodingAsync(tempRoot, thumbnailPath);
                     await VerifyDecodedCacheAsyncShutdown(
                         thumbnailPath);
