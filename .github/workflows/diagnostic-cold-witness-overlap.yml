@@ -1,0 +1,67 @@
+name: diagnostic-cold-witness-combined
+on:
+  push:
+    branches: [diagnostic/805-cold-witness-combined-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-cold-witness-overlap:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: bc26e45648bdf5925cc39812de72b6a7b5031097
+          path: baseline
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict actual ThumbnailPipeline A/B
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'cold-overlap'
+          New-Item -ItemType Directory $root | Out-Null
+          New-Item -ItemType Directory artifacts/cold-overlap | Out-Null
+          $project='tests/Lumine.Image.NativeAot.Smoke'
+          $code=Get-Content "$project/ColdWitnessOverlapProbe.cs" -Raw
+          $code | Set-Content "baseline/$project/ColdWitnessOverlapProbe.cs" -NoNewline
+          $anchor='if (args.Length != 0 && args[0] == "--metadata-diagnostics")'
+          $route=@'
+          if (args.Length == 3 && args[0] == "--cold-witness-overlap")
+          {
+              await ColdWitnessOverlapProbe.RunAsync(args[1], int.Parse(args[2],System.Globalization.CultureInfo.InvariantCulture));
+              return;
+          }
+
+          '@
+          $baseProgram=Get-Content "baseline/$project/Program.cs" -Raw
+          if (!$baseProgram.Contains($anchor)) { throw 'Baseline route missing.' }
+          $baseProgram.Replace($anchor,$route+$anchor) | Set-Content "baseline/$project/Program.cs" -NoNewline
+          dotnet publish "$project/Lumine.Image.NativeAot.Smoke.csproj" -c Release -r win-x64 --self-contained true -o "$root/B" -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed.' }
+          Push-Location baseline
+          dotnet publish "$project/Lumine.Image.NativeAot.Smoke.csproj" -c Release -r win-x64 --self-contained true -o "$root/A" -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline build failed.' }
+          Pop-Location
+          $order=@('A','B','B','A','B','A','A','B')
+          $digests=@()
+          for ($i=0;$i -lt $order.Count;$i++) {
+            $arm=$order[$i]
+            $mode=if ($arm -eq 'A') {'6'} else {'8'}
+            $fixture="$root/input-$i"
+            $result="artifacts/cold-overlap/trial-$i-$arm.txt"
+            & "$root/$arm/Lumine.Image.NativeAot.Smoke.exe" --cold-witness-overlap $fixture $mode | Tee-Object -FilePath $result
+            if ($LASTEXITCODE -ne 0) { throw "Trial $i $arm failed." }
+            if (@(Get-Content $result | Where-Object { $_ -match '^\[cold-overlap-product\]' }).Count -ne 9) { throw 'Missing cold overlap coverage.' }
+            $digests+=@(Get-Content $result | Where-Object { $_ -match '^\[cold-overlap-raster\]' })
+            Remove-Item -Recurse -Force $fixture
+          }
+          if ($digests.Count -ne 8 -or @($digests | Select-Object -Unique).Count -ne 1) { throw 'A/B raster evidence differs.' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: cold-witness-overlap-${{ github.run_id }}
+          path: artifacts/cold-overlap/
+          if-no-files-found: error
