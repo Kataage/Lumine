@@ -1,0 +1,35 @@
+name: diagnostic-admission-narrow-active
+on:
+  push:
+    branches: [diagnostic/805-admission-narrow-active-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-native-active-retirement:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict native build and repeated actual active retirement
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'narrow-active'
+          New-Item -ItemType Directory $root | Out-Null
+          New-Item -ItemType Directory artifacts/admission-narrow-active | Out-Null
+          dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o "$root/published" -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
+          for ($i=1; $i -le 4; $i++) {
+            & "$root/published/Lumine.Image.NativeAot.Smoke.exe" --admission-lifetime-active "$root/run-$i" | Tee-Object -FilePath "artifacts/admission-narrow-active/$i.txt"
+            if ($LASTEXITCODE -ne 0) { throw 'Active retirement regression failed.' }
+            if (@(Get-Content "artifacts/admission-narrow-active/$i.txt" | Where-Object { $_ -match '^\[thumbnail-admission-lifetime\] PASS' }).Count -ne 4) { throw 'Coverage missing.' }
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: admission-narrow-active-${{ github.run_id }}
+          path: artifacts/admission-narrow-active/
+          if-no-files-found: error
