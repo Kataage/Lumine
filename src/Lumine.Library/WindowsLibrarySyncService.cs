@@ -18,6 +18,9 @@ public sealed class WindowsLibrarySyncSession : IAsyncDisposable
     private readonly TaskCompletionSource _disposeCompletion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _disposeStarted;
+    private readonly object _verificationGate=new();
+    private DeferredContentVerifier? _contentVerifier;
+    private readonly bool _initialContentVerificationPending;
 
     internal WindowsLibrarySyncSession(
         long libraryId,
@@ -26,7 +29,8 @@ public sealed class WindowsLibrarySyncSession : IAsyncDisposable
         WindowsDirectoryChangeWatcher watcher,
         string rootPath,
         LibrarySyncBootstrapMode bootstrapMode,
-        UsnCatchUpResult? catchUp)
+        UsnCatchUpResult? catchUp,
+        bool contentVerificationPending = false)
     {
         _libraryId = libraryId;
         _repository = repository;
@@ -35,6 +39,7 @@ public sealed class WindowsLibrarySyncSession : IAsyncDisposable
         _rootPath = rootPath;
         BootstrapMode = bootstrapMode;
         CatchUp = catchUp;
+        _initialContentVerificationPending = contentVerificationPending;
         _watcherMonitor = MonitorWatcherAsync();
     }
 
@@ -45,6 +50,30 @@ public sealed class WindowsLibrarySyncSession : IAsyncDisposable
     public LibrarySyncDiagnostics Diagnostics => _processor.Diagnostics;
 
     public Task Completion => _watcherMonitor;
+
+    public ContentVerificationSnapshot ContentVerification
+    {
+        get
+        {
+            lock (_verificationGate)
+                return _contentVerifier?.Snapshot ?? new(_initialContentVerificationPending
+                    ? ContentVerificationState.Waiting : ContentVerificationState.Idle);
+        }
+    }
+
+    // The attached app supplies its existing foreground activity and shared
+    // background slot. The sync session owns cancellation and retirement.
+    public bool TryStartContentVerification(Func<bool> foregroundQuiet, Func<IDisposable?> tryEnter)
+    {
+        ArgumentNullException.ThrowIfNull(foregroundQuiet);
+        ArgumentNullException.ThrowIfNull(tryEnter);
+        lock (_verificationGate)
+        {
+            if (Volatile.Read(ref _disposeStarted)!=0 || _contentVerifier is not null) return false;
+            _contentVerifier=new DeferredContentVerifier(_libraryId,_rootPath,_repository,_processor,foregroundQuiet,tryEnter);
+            return true;
+        }
+    }
 
     // Changes are a scope-wide invalidation hint, not a path list or a
     // transaction fence. Existing source-stamp guards still protect writes.
@@ -84,6 +113,17 @@ public sealed class WindowsLibrarySyncSession : IAsyncDisposable
             var checkpoint = WindowsUsnJournal.Query(_rootPath);
             ShutdownProgress?.Invoke("Final USN checkpoint query completed");
             Exception? shutdownFailure = null;
+            DeferredContentVerifier? verifier;
+            lock (_verificationGate) { verifier=_contentVerifier; _contentVerifier=null; }
+            try
+            {
+                if (verifier is not null)
+                {
+                    ShutdownProgress?.Invoke("Stopping deferred content verification");
+                    await verifier.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+            catch (Exception exception) { shutdownFailure=exception; }
 
             try
             {
@@ -93,7 +133,7 @@ public sealed class WindowsLibrarySyncSession : IAsyncDisposable
             }
             catch (Exception exception)
             {
-                shutdownFailure = exception;
+                shutdownFailure ??= exception;
             }
 
             try
@@ -315,7 +355,10 @@ public sealed class WindowsLibrarySyncService
             reportBootstrapStage?.Invoke("Starting buffered filesystem events");
             _ = router.Activate(processor);
 
-            reportBootstrapStage?.Invoke("Library sync ready");
+            var contentVerificationPending = await _repository.ReadContentVerificationGenerationAsync(
+                libraryId, cancellationToken).ConfigureAwait(false) is not null;
+            reportBootstrapStage?.Invoke(contentVerificationPending
+                ? "Library sync ready; deferred content verification pending" : "Library sync ready");
             return new WindowsLibrarySyncSession(
                 libraryId,
                 _repository,
@@ -323,7 +366,8 @@ public sealed class WindowsLibrarySyncService
                 watcher,
                 library.RootPath,
                 bootstrapMode,
-                catchUp);
+                catchUp,
+                contentVerificationPending);
         }
         catch
         {

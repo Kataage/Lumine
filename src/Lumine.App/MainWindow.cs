@@ -4907,8 +4907,9 @@ public sealed class MainWindow : Window, IAsyncDisposable
             }
             else
             {
-                var openedStatus =
-                    $"{_runtime.AssetCount:N0}件の画像を表示しています。";
+                var openedStatus = _runtime.SyncSession.ContentVerification.State == ContentVerificationState.Waiting
+                    ? $"{_runtime.AssetCount:N0}件の画像を表示しています。バックグラウンドで内容を確認します。"
+                    : $"{_runtime.AssetCount:N0}件の画像を表示しています。";
                 _status.Text =
                     openedStatus;
                 _ = ClearTransientStatusAsync(
@@ -4918,6 +4919,10 @@ public sealed class MainWindow : Window, IAsyncDisposable
             _host?.Log.Write(
                 "library",
                 $"Opened {_runtime.LibraryRoot} with {_runtime.AssetCount:N0} assets.");
+
+            // Independent of the optional generation-metadata feature.
+            // The session joins its cancellable worker before retiring storage.
+            _runtime.TryStartContentVerification();
 
             // Default-on for the attached library only, after Viewer setup.
             // Controlled acceptance arms manage their own start explicitly.

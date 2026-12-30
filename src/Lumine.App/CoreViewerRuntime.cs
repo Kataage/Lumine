@@ -95,6 +95,13 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
         DetailSession = detailSession;
     }
 
+    internal bool TryStartContentVerification()
+    {
+        if (Volatile.Read(ref _disposeStarted) != 0) return false;
+        MarkGenerationForegroundActivity();
+        return _syncSession.TryStartContentVerification(CanRunGenerationIngestion, BackgroundLibraryWorkSlot.Shared.TryEnter);
+    }
+
     // Call only after a successfully opened runtime has been attached to its owner.
     // Default activation is selected by the attached MainWindow owner.
     internal bool TryStartGenerationIngestion(bool includeSearchProjection=true)
