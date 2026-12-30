@@ -1,0 +1,72 @@
+name: diagnostic-png-metadata-identity
+on:
+  push:
+    branches: [diagnostic/805-png-metadata-identity-ab-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-native-snapshot-guard:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: NativeAOT exact paired builds and real snapshot witnesses
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'snapshot-guard-ab'
+          $project = 'tests/Lumine.Image.NativeAot.Smoke'
+          $original = $PWD.Path
+          New-Item -ItemType Directory $root | Out-Null
+          New-Item -ItemType Directory artifacts/snapshot-guard | Out-Null
+          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='80c6080a8b7c88f141213573f423e9eff2292316'})) {
+            $checkout = Join-Path $root $arm.Name
+            git worktree add --detach $checkout $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $checkout rev-parse HEAD) -ne $arm.Sha) { throw 'Exact checkout failed.' }
+            foreach ($file in @('Program.cs','SnapshotGuardProbe.cs','OrientationMetadataProbe.cs')) {
+              Copy-Item "$original/$project/$file" "$checkout/$project/$file"
+              if ((Get-FileHash "$original/$project/$file").Hash -ne (Get-FileHash "$checkout/$project/$file").Hash) { throw 'Harness differs.' }
+            }
+            Push-Location $checkout
+            dotnet publish "$project/Lumine.Image.NativeAot.Smoke.csproj" -c Release -r win-x64 --self-contained true -o "$root/$($arm.Name)-published" -warnaserror
+            if ($LASTEXITCODE -ne 0) { throw 'Strict publish failed.' }
+            Pop-Location
+          }
+          & "$root/A-published/Lumine.Image.NativeAot.Smoke.exe" --snapshot-guard-probe prepare "$root/input"
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture preparation failed.' }
+          & "$root/A-published/Lumine.Image.NativeAot.Smoke.exe" --orientation-metadata-probe prepare "$root/orientation"
+          if ($LASTEXITCODE -ne 0) { throw 'Orientation fixture preparation failed.' }
+          $i = 0
+          $digests = @()
+          $orientationDigests = @()
+          foreach ($arm in @('A','B','B','A')) {
+            $i++
+            $log = "artifacts/snapshot-guard/$i-$arm.txt"
+            Write-Host "[snapshot-guard-ab] sample=$i arm=$arm"
+            & "$root/$arm-published/Lumine.Image.NativeAot.Smoke.exe" --snapshot-guard-probe probe "$root/input" | Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { throw 'Snapshot witness failed.' }
+            $raw = Get-Content $log -Raw
+            if ($raw -notmatch '\[snapshot-guard\] source lock, wrong identity, stale length, cancellation PASS') { throw 'Missing guard witness.' }
+            if ($raw -notmatch '\[snapshot-guard-parity\] digest=([a-f0-9]{64}) files=5 fast=5') { throw 'Missing exact five-file fast-identity witness.' }
+            $digests += $Matches[1]
+            $orientationLog = "artifacts/snapshot-guard/$i-$arm-orientation.txt"
+            & "$root/$arm-published/Lumine.Image.NativeAot.Smoke.exe" --orientation-metadata-probe probe "$root/orientation" | Tee-Object -FilePath $orientationLog
+            if ($LASTEXITCODE -ne 0) { throw 'Orientation witness failed.' }
+            $orientationRaw = Get-Content $orientationLog -Raw
+            if ($orientationRaw -notmatch '\[orientation-parity\] digest=([a-f0-9]{64}) cases=17 tagged=8 untagged_png=5') { throw 'Missing exact orientation parity.' }
+            $orientationDigests += $Matches[1]
+          }
+          if (($digests | Sort-Object -Unique).Count -ne 1) { throw 'Exact source or metadata parity failed.' }
+          if (($orientationDigests | Sort-Object -Unique).Count -ne 1) { throw 'Orientation metadata or actual thumbnail output changed.' }
+          Write-Host '[png-metadata-identity-ab] exact source, orientation metadata and actual encoded bytes parity across A/B/B/A PASS'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: png-metadata-identity-ab-${{ github.run_id }}
+          path: artifacts/snapshot-guard/
+          if-no-files-found: error
