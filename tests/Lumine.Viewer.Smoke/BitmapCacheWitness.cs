@@ -134,9 +134,10 @@ internal static class BitmapCacheWitness
                 "Cache limits, decode count or pinned leases changed.");
             var oldest = new ViewerThumbnail("unused", Key(Pins), 1, 1);
             var newest = new ViewerThumbnail("unused", Key(capacity + Misses - 1), 1, 1);
-            Require(!cache.TryAcquireExisting(oldest, out _)
-                && cache.TryAcquireExisting(newest, out var recent) && recent is not null,
-                "LRU residency changed.");
+            Require(!cache.TryAcquireExisting(oldest, out _),
+                "Oldest unleased entry was not evicted.");
+            Require(cache.TryAcquireExisting(newest, out var recent) && recent is not null,
+                "Newest resident entry was lost.");
             recent!.Dispose();
             Console.WriteLine(FormattableString.Invariant(
                 $"[bitmap-lru] capacity={capacity} pins={Pins} misses={Misses} total_ms={total:F3} allocated={allocated} calls={calls} entries={cache.Diagnostics.EntryCount}"));
