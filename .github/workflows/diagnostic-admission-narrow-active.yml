@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
-      - name: Strict native build and repeated actual active retirement
+      - name: Strict native build and repeated observed native evaluation retirement
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
