@@ -72,6 +72,7 @@ internal static class Program
             await VerifyBackgroundForegroundCoalescingAsync(thumbnailPath);
             await VerifyColdForegroundWorkerReservationAsync(thumbnailPath);
             await VerifyPendingBackgroundForegroundPromotionAsync(thumbnailPath);
+            await VerifyAdmittedBackgroundForegroundPromotionAsync(thumbnailPath);
             await VerifyInteractivePromotionAsync(thumbnailPath);
             await VerifyRequestCoalescingAndCancellationAsync(thumbnailPath);
             await VerifyViewerSessionShutdownAsync(thumbnailPath);
@@ -1025,6 +1026,44 @@ internal static class Program
         Require(
             provider.ActiveBackground == 0,
             "Foreground promotion left stale source slots occupied.");
+    }
+
+    private static async Task VerifyAdmittedBackgroundForegroundPromotionAsync(
+        string thumbnailPath)
+    {
+        var provider = new PromotionSignalThumbnailProvider(thumbnailPath);
+        await using var session = new ViewerSession(
+            new DirectFixtureAssetProvider(100), provider,
+            new ViewerOptions { BackgroundSourceRequestLimit = 1, PrefetchRows = 0 });
+        using var lookahead = new CancellationTokenSource();
+        var asset = await session.GetAssetAsync(7);
+        var background = session.GetThumbnailAsync(
+            asset, ViewerThumbnailPriority.Background, lookahead.Token).AsTask();
+        await provider.Admitted.WaitAsync(TimeSpan.FromSeconds(2));
+        Require(!provider.Promoted.IsCompleted, "Unrequested promotion signal.");
+        var foreground = session.GetThumbnailAsync(
+            asset, ViewerThumbnailPriority.Foreground).AsTask();
+        await provider.Promoted.WaitAsync(TimeSpan.FromSeconds(2));
+        lookahead.Cancel();
+        try
+        {
+            _ = await background.WaitAsync(TimeSpan.FromSeconds(2));
+            throw new InvalidOperationException("Cancelled lookahead waiter returned a result.");
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        Require(provider.Requests == 1 && !provider.SourceCancelled,
+            "Foreground promotion cancelled or restarted the admitted shared source.");
+        provider.Release();
+        var result = await foreground.WaitAsync(TimeSpan.FromSeconds(2));
+        Require(result.CacheKey == $"promotable-{asset.Id}"
+            && session.Diagnostics.ThumbnailRequests == 1
+            && session.Diagnostics.ThumbnailRequestsCancelled == 0
+            && session.Diagnostics.ThumbnailRequestsCoalesced == 1
+            && session.Diagnostics.InFlightThumbnailRequests == 0,
+            "The remaining foreground waiter lost its source or left queued state.");
+        Console.WriteLine("[viewer-admitted-promotion] one source, separate promotion signal, canceled lookahead PASS");
     }
 
     private static async Task VerifyInteractivePromotionAsync(
@@ -5361,6 +5400,44 @@ internal sealed class BackgroundCapacityThumbnailProvider(
 
         return new ViewerThumbnail(
             $"capacity-{asset.Id}", path, 1, 1);
+    }
+}
+
+internal sealed class PromotionSignalThumbnailProvider(
+    string path) : IPromotableViewerThumbnailProvider
+{
+    private readonly TaskCompletionSource _admitted =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _promoted =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _release =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _requests;
+    private int _sourceCancelled;
+
+    public Task Admitted => _admitted.Task;
+    public Task Promoted => _promoted.Task;
+    public int Requests => Volatile.Read(ref _requests);
+    public bool SourceCancelled => Volatile.Read(ref _sourceCancelled) != 0;
+    public void Release() => _release.TrySetResult();
+
+    public ValueTask<ViewerThumbnail> RequestAsync(
+        ViewerAsset asset, ViewerThumbnailPriority priority,
+        CancellationToken cancellationToken = default) =>
+        throw new InvalidOperationException("Expected one promotable admitted background request.");
+
+    public async ValueTask<ViewerThumbnail> RequestPromotableBackgroundAsync(
+        ViewerAsset asset, CancellationToken foregroundPromotionToken,
+        CancellationToken cancellationToken = default)
+    {
+        Interlocked.Increment(ref _requests);
+        using var promotion = foregroundPromotionToken.Register(
+            () => _promoted.TrySetResult());
+        using var cancellation = cancellationToken.Register(
+            () => Interlocked.Exchange(ref _sourceCancelled, 1));
+        _admitted.TrySetResult();
+        await _release.Task.WaitAsync(cancellationToken);
+        return new ViewerThumbnail($"promotable-{asset.Id}", path, 1, 1);
     }
 }
 

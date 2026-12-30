@@ -305,7 +305,7 @@ internal sealed class LibraryViewerQueryPageSource : IViewerPageSource, IDisposa
         };
 }
 
-internal sealed class ImageViewerThumbnailProvider : IViewerThumbnailProvider
+internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailProvider
 {
     private readonly ThumbnailPipeline _pipeline;
     private readonly string _libraryRoot;
@@ -348,10 +348,24 @@ internal sealed class ImageViewerThumbnailProvider : IViewerThumbnailProvider
             + Path.DirectorySeparatorChar;
     }
 
-    public async ValueTask<ViewerThumbnail> RequestAsync(
+    public ValueTask<ViewerThumbnail> RequestAsync(
         ViewerAsset asset,
         ViewerThumbnailPriority priority,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        RequestCoreAsync(asset, priority, default, cancellationToken);
+
+    public ValueTask<ViewerThumbnail> RequestPromotableBackgroundAsync(
+        ViewerAsset asset,
+        CancellationToken foregroundPromotionToken,
+        CancellationToken cancellationToken = default) =>
+        RequestCoreAsync(asset, ViewerThumbnailPriority.Background,
+            foregroundPromotionToken, cancellationToken);
+
+    private async ValueTask<ViewerThumbnail> RequestCoreAsync(
+        ViewerAsset asset,
+        ViewerThumbnailPriority priority,
+        CancellationToken foregroundPromotionToken,
+        CancellationToken cancellationToken)
     {
         var relative = asset.RelativePath.Replace(
             '/',
@@ -388,6 +402,7 @@ internal sealed class ImageViewerThumbnailProvider : IViewerThumbnailProvider
                         priority,
                         "Unknown Viewer thumbnail priority.")
                 },
+                foregroundPromotionToken,
                 cancellationToken).ConfigureAwait(false);
 
         return new ViewerThumbnail(
@@ -715,6 +730,19 @@ internal static class ViewerImageMetadataBridge
                 metadata.Format,
                 metadata.SourceIdentity);
 
+    public static ValueTask<(ThumbnailResult Result, ViewerAsset Asset)>
+        RequestThumbnailWithRepairAsync(
+            ThumbnailPipeline pipeline,
+            LibraryService? library,
+            long libraryId,
+            ViewerAsset asset,
+            string sourcePath,
+            ThumbnailProfile profile,
+            ThumbnailPriority priority,
+            CancellationToken cancellationToken) =>
+        RequestThumbnailWithRepairAsync(pipeline, library, libraryId, asset,
+            sourcePath, profile, priority, default, cancellationToken);
+
     public static async ValueTask<(ThumbnailResult Result, ViewerAsset Asset)>
         RequestThumbnailWithRepairAsync(
             ThumbnailPipeline pipeline,
@@ -724,6 +752,7 @@ internal static class ViewerImageMetadataBridge
             string sourcePath,
             ThumbnailProfile profile,
             ThumbnailPriority priority,
+            CancellationToken foregroundPromotionToken,
             CancellationToken cancellationToken)
     {
         var current = asset;
@@ -732,11 +761,13 @@ internal static class ViewerImageMetadataBridge
         {
             try
             {
-                var result = await pipeline.RequestAsync(
-                    CreateThumbnailSource(current, sourcePath),
-                    profile,
-                    priority,
-                    cancellationToken).ConfigureAwait(false);
+                var source = CreateThumbnailSource(current, sourcePath);
+                var result = await (priority == ThumbnailPriority.Background
+                    && foregroundPromotionToken.CanBeCanceled
+                    ? pipeline.RequestPromotableBackgroundAsync(
+                        source, profile, foregroundPromotionToken, cancellationToken)
+                    : pipeline.RequestAsync(source, profile, priority, cancellationToken))
+                    .ConfigureAwait(false);
 
                 await PersistAsync(
                     library,

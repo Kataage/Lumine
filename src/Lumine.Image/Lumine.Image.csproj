@@ -7,6 +7,7 @@
   <ItemGroup>
     <!-- Regression harness exercises the exact production parser implementation. -->
     <InternalsVisibleTo Include="Lumine.Image.NativeAot.Smoke" />
+    <InternalsVisibleTo Include="Lumine.Image.Smoke" />
   </ItemGroup>
 
   <ItemGroup>

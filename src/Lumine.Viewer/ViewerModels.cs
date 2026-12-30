@@ -151,6 +151,17 @@ public interface IViewerThumbnailProvider
         CancellationToken cancellationToken = default);
 }
 
+// Optional capability for providers whose admitted Background work can
+// still be waiting in a lower-priority source queue. The promotion token is
+// a one-way priority signal, not cancellation of the shared source request.
+public interface IPromotableViewerThumbnailProvider : IViewerThumbnailProvider
+{
+    ValueTask<ViewerThumbnail> RequestPromotableBackgroundAsync(
+        ViewerAsset asset,
+        CancellationToken foregroundPromotionToken,
+        CancellationToken cancellationToken = default);
+}
+
 public sealed class ViewerOptions
 {
     public double TileWidth { get; init; } = 180;
