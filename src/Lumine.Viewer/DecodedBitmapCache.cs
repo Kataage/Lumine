@@ -43,13 +43,15 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
     private readonly object _gate = new();
     private readonly Dictionary<string, Entry> _entries =
         new(StringComparer.OrdinalIgnoreCase);
+    // Only unleased entries can be evicted. Release already refreshes
+    // recency, so the final lease release appends the entry as newest.
+    private readonly LinkedList<string> _evictable = new();
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Func<string, CancellationToken, Bitmap> _decodeBitmap;
     private readonly int _entryLimit;
     private readonly long _byteLimit;
     private readonly int _maxThumbnailDimension;
     private long _estimatedBytes;
-    private long _sequence;
     private TaskCompletionSource _capacityChanged = NewCapacitySignal();
     private TaskCompletionSource _operationsDrained =
         NewCompletedSignal();
@@ -214,9 +216,7 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
                 return false;
             }
 
-            existing.Leases++;
-            existing.LastAccess =
-                NextSequence();
+            AcquireLeaseLocked(existing);
             lease =
                 new DecodedBitmapLease(
                     this,
@@ -271,8 +271,7 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
 
                         if (_entries.TryGetValue(key, out var existing))
                         {
-                            existing.Leases++;
-                            existing.LastAccess = NextSequence();
+                            AcquireLeaseLocked(existing);
                             return new DecodedBitmapLease(
                                 this,
                                 key,
@@ -374,6 +373,7 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
                 var entry = pair.Value;
                 if (entry.Leases == 0)
                 {
+                    RemoveEvictableLocked(entry);
                     _entries.Remove(pair.Key);
                     _estimatedBytes -= entry.EstimatedBytes;
                     disposeNow.Add(entry.Bitmap);
@@ -423,16 +423,23 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
             if (entry.Leases > 0)
             {
                 entry.Leases--;
-                entry.LastAccess = NextSequence();
 
                 if (entry.Leases == 0)
                 {
+                    // Match the original release-time recency, rather than
+                    // the time a frequently used bitmap was first leased.
+                    if (!_disposed && !entry.DisposeWhenReleased)
+                    {
+                        _evictable.AddLast(entry.EvictionNode);
+                    }
+
                     SignalCapacityChangedLocked();
                 }
             }
 
             if (entry.Leases == 0 && (_disposed || entry.DisposeWhenReleased))
             {
+                RemoveEvictableLocked(entry);
                 _entries.Remove(key);
                 _estimatedBytes -= entry.EstimatedBytes;
                 dispose = entry.Bitmap;
@@ -455,8 +462,7 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
 
             if (_entries.TryGetValue(key, out var existing))
             {
-                existing.Leases++;
-                existing.LastAccess = NextSequence();
+                AcquireLeaseLocked(existing);
                 return new AcquireAttempt(
                     new DecodedBitmapLease(
                         this,
@@ -485,8 +491,7 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
 
                 if (_entries.TryGetValue(key, out var raced))
                 {
-                    raced.Leases++;
-                    raced.LastAccess = NextSequence();
+                    AcquireLeaseLocked(raced);
                     return new AcquireAttempt(
                         new DecodedBitmapLease(
                             this,
@@ -516,9 +521,9 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
                 }
 
                 var entry = new Entry(
+                    key,
                     bitmap,
-                    estimatedBytes,
-                    NextSequence())
+                    estimatedBytes)
                 {
                     Leases = 1
                 };
@@ -543,29 +548,30 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
         }
     }
 
+    private void AcquireLeaseLocked(Entry entry)
+    {
+        if (entry.Leases == 0)
+        {
+            RemoveEvictableLocked(entry);
+        }
+
+        entry.Leases++;
+    }
+
+    private void RemoveEvictableLocked(Entry entry)
+    {
+        if (entry.EvictionNode.List is not null)
+        {
+            _evictable.Remove(entry.EvictionNode);
+        }
+    }
+
     private void EvictForLocked(long incomingBytes)
     {
         while (_entries.Count >= _entryLimit
                || _estimatedBytes + incomingBytes > _byteLimit)
         {
-            KeyValuePair<string, Entry>? candidate = null;
-
-            foreach (var pair in _entries)
-            {
-                if (pair.Value.Leases != 0)
-                {
-                    continue;
-                }
-
-                if (candidate is null
-                    || pair.Value.LastAccess
-                        < candidate.Value.Value.LastAccess)
-                {
-                    candidate = pair;
-                }
-            }
-
-            if (candidate is not { } selected)
+            if (_evictable.First is not { } oldest)
             {
                 // All resident entries are leased. The caller will capture
                 // the capacity-change signal and wait instead of treating
@@ -573,9 +579,11 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
                 return;
             }
 
-            _entries.Remove(selected.Key);
-            _estimatedBytes -= selected.Value.EstimatedBytes;
-            selected.Value.Bitmap.Dispose();
+            var selected = _entries[oldest.Value];
+            _evictable.RemoveFirst();
+            _entries.Remove(oldest.Value);
+            _estimatedBytes -= selected.EstimatedBytes;
+            selected.Bitmap.Dispose();
         }
     }
 
@@ -740,22 +748,20 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
         }
     }
 
-    private long NextSequence() => ++_sequence;
-
     private readonly record struct AcquireAttempt(
         DecodedBitmapLease? Lease,
         Task? CapacityChanged);
 
     private sealed class Entry(
+        string key,
         Bitmap bitmap,
-        long estimatedBytes,
-        long lastAccess)
+        long estimatedBytes)
     {
         public Bitmap Bitmap { get; } = bitmap;
 
         public long EstimatedBytes { get; } = estimatedBytes;
 
-        public long LastAccess { get; set; } = lastAccess;
+        public LinkedListNode<string> EvictionNode { get; } = new(key);
 
         public int Leases { get; set; }
 

@@ -83,6 +83,7 @@ internal static class Program
                 async () =>
                 {
                     await VerifyDecodedCacheAsync(tempRoot, thumbnailPath);
+                    await VerifyDecodedCacheReleaseOrderAsync(thumbnailPath);
                     await VerifyBoundedViewportDecodingAsync(tempRoot, thumbnailPath);
                     await VerifyDecodedCacheAsyncShutdown(
                         thumbnailPath);
@@ -717,6 +718,49 @@ internal static class Program
             pressureCache.Diagnostics.EntryCount == 0
             && pressureCache.Diagnostics.EstimatedBytes == 0,
             "Disposed pressure cache retained leased bitmap state after release.");
+    }
+
+    private static async Task VerifyDecodedCacheReleaseOrderAsync(
+        string thumbnailPath)
+    {
+        var bytes = await File.ReadAllBytesAsync(thumbnailPath);
+        ViewerThumbnail Thumb(string key) =>
+            new(key, string.Empty, 1, 1, EncodedBytes: bytes);
+
+        using var cache = new DecodedBitmapCache(3, 12);
+        using var pinnedA = await cache.AcquireAsync(Thumb("release-a"));
+        using var pinnedB = await cache.AcquireAsync(Thumb("release-b"));
+        using (await cache.AcquireAsync(Thumb("release-c"))) { }
+        pinnedA.Dispose();
+        using (await cache.AcquireAsync(Thumb("release-d"))) { }
+        Require(!cache.TryAcquireExisting(Thumb("release-c"), out _),
+            "Release-time recency did not evict the older unleased C.");
+
+        // Acquisition of an existing case-insensitive identity and its
+        // release both make it newer than D, without decoding again.
+        Require(cache.TryAcquireExisting(Thumb("RELEASE-A"), out var touched)
+            && touched is not null, "Case-insensitive warm A disappeared.");
+        touched!.Dispose();
+        using (await cache.AcquireAsync(Thumb("release-e"))) { }
+        Require(!cache.TryAcquireExisting(Thumb("release-d"), out _),
+            "Warm release failed to retain the exact newer entry.");
+        Require(pinnedB.Bitmap.PixelSize.Width == 1,
+            "LRU eviction invalidated the still-leased entry B.");
+        pinnedB.Dispose();
+
+        using (await cache.AcquireAsync(Thumb("release-f"))) { }
+        Require(!cache.TryAcquireExisting(Thumb("release-a"), out _),
+            "Final release did not make B newer than A.");
+        foreach (var key in new[] { "release-b", "release-e", "release-f" })
+        {
+            Require(cache.TryAcquireExisting(Thumb(key), out var resident)
+                && resident is not null, "Exact LRU resident set differs.");
+            resident!.Dispose();
+        }
+        Require(cache.Diagnostics.EntryCount == 3
+            && cache.Diagnostics.EstimatedBytes == 12,
+            "LRU refactor exceeded the existing entry/byte budget.");
+        Console.WriteLine("[bitmap-lru-order] pinned release order, case-insensitive touch and exact eviction PASS");
     }
 
     private static async Task VerifyBoundedViewportDecodingAsync(
