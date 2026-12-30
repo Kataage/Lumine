@@ -49,15 +49,16 @@ internal sealed class DeferredContentVerifier : IAsyncDisposable
             while(true)
             {
                 token.ThrowIfCancellationRequested();
+                var observedRequest = _processor.ContentVerificationVersion;
                 var pending=await _repository.ReadContentVerificationGenerationAsync(_libraryId,token).ConfigureAwait(false);
                 if(pending is null || pending==blockedGeneration)
                 {
                     if(pending is null && Snapshot.State!=ContentVerificationState.Completed)
                         Volatile.Write(ref _snapshot,new(ContentVerificationState.Idle));
                     // A new reconciliation generation can arrive after watcher
-                    // overflow. No expensive rescan of a completed or failed
-                    // generation on every idle poll.
-                    await Task.Delay(TimeSpan.FromSeconds(2),token).ConfigureAwait(false);
+                    // overflow. Wait on the existing processor's versioned
+                    // signal, without polling DB while idle (including USN users).
+                    await _processor.WaitForContentVerificationRequestAsync(observedRequest,token).ConfigureAwait(false);
                     continue;
                 }
                 var generation=pending.Value;

@@ -37,6 +37,38 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
     private readonly object _catalogChangeGate = new();
     private long _catalogChangeVersion;
     private TaskCompletionSource<long>? _catalogChangeWaiter;
+    private readonly object _contentVerificationGate = new();
+    private long _contentVerificationVersion;
+    private TaskCompletionSource<long>? _contentVerificationWaiter;
+
+    internal long ContentVerificationVersion => Interlocked.Read(ref _contentVerificationVersion);
+
+    internal Task<long> WaitForContentVerificationRequestAsync(long observedVersion,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        Task<long> signal;
+        lock (_contentVerificationGate)
+        {
+            var current=ContentVerificationVersion;
+            if(current!=observedVersion)return Task.FromResult(current);
+            _contentVerificationWaiter??=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            signal=_contentVerificationWaiter.Task;
+        }
+        return signal.WaitAsync(token);
+    }
+
+    private void SignalContentVerificationRequest()
+    {
+        TaskCompletionSource<long>? waiter;
+        long version;
+        lock (_contentVerificationGate)
+        {
+            version=Interlocked.Increment(ref _contentVerificationVersion);
+            waiter=_contentVerificationWaiter;
+            _contentVerificationWaiter=null;
+        }
+        waiter?.TrySetResult(version);
+    }
 
     internal long CatalogChangeVersion => Interlocked.Read(ref _catalogChangeVersion);
 
@@ -822,6 +854,7 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
                     "Filesystem reconciliation was incomplete; incremental synchronization cannot safely continue.");
             }
 
+            SignalContentVerificationRequest();
             return result;
         }
         catch
