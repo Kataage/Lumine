@@ -1,0 +1,174 @@
+name: diagnostic-libvips-8-18-8-phase-mounted
+on:
+  push:
+    branches: [diagnostic/libvips-8-18-8-phase-mounted-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-full-and-phase:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict exact arms with identical benchmark files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "vips-phase-$env:GITHUB_RUN_ID")
+          $evidence = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'artifacts/phase-ab')
+          $files = @('tools/Lumine.Image.Benchmarks/Program.cs','tools/Lumine.Image.Benchmarks/HeavyThumbnailProbe.cs','tools/Lumine.FullResolution.Benchmarks/Program.cs')
+          foreach ($arm in @(@{Name='A';Sha='766ec3219b909b8689404672bd63c0dee5b0ce2c'},@{Name='B';Sha='f64eb1de34d95c303a32b56a4b65ce6c65cf58b0'})) {
+            $path = Join-Path $root.FullName $arm.Name
+            git worktree add --detach $path $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact worktree failed.' }
+            foreach ($file in $files) {
+              Copy-Item $file (Join-Path $path $file)
+              if ((Get-FileHash $file).Hash -ne (Get-FileHash (Join-Path $path $file)).Hash) { throw 'Benchmark source mismatch.' }
+            }
+            Push-Location $path
+            try {
+              dotnet build tools/Lumine.Image.Benchmarks/Lumine.Image.Benchmarks.csproj -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Strict image build failed.' }
+              dotnet build tools/Lumine.FullResolution.Benchmarks/Lumine.FullResolution.Benchmarks.csproj -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Strict full-resolution build failed.' }
+            } finally { Pop-Location }
+          }
+          Push-Location (Join-Path $root.FullName 'A')
+          try {
+            dotnet run --project tools/Lumine.Image.Benchmarks/Lumine.Image.Benchmarks.csproj -c Release --no-build -- --heavy-prepare (Join-Path $root.FullName 'heavy') | Tee-Object -FilePath (Join-Path $evidence.FullName 'inputs.txt')
+            if ($LASTEXITCODE -ne 0) { throw 'Preparation failed.' }
+          } finally { Pop-Location }
+      - name: Counterbalanced heavy phase and full-resolution exact input comparisons
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "vips-phase-$env:GITHUB_RUN_ID"
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts/phase-ab'
+          $inputs = @(Get-Content (Join-Path $out 'inputs.txt') | Where-Object { $_ -match '^\[heavy-input\]' })
+          if ($inputs.Count -ne 16) { throw 'Missing heavy fixtures.' }
+          $i = 0; $heavyReference = $null; $fullReference = $null
+          foreach ($arm in @('A','B','B','A')) {
+            $i++
+            Push-Location (Join-Path $root $arm)
+            try {
+              $heavyLog = Join-Path $out "$i-$arm-heavy.txt"
+              Write-Host "[phase-ab] trial=$i arm=$arm"
+              dotnet run --project tools/Lumine.Image.Benchmarks/Lumine.Image.Benchmarks.csproj -c Release --no-build -- --heavy-probe (Join-Path $root 'heavy') | Tee-Object -FilePath $heavyLog
+              if ($LASTEXITCODE -ne 0) { throw 'Heavy probe failed.' }
+              $actual = @(Get-Content $heavyLog | Where-Object { $_ -match '^\[heavy-input\]' })
+              if (($actual -join "`n") -cne ($inputs -join "`n")) { throw 'Heavy source integrity mismatch.' }
+              $phases = @(Get-Content $heavyLog | Where-Object { $_ -match '^\[heavy-phase\]' })
+              if ($phases.Count -ne 16) { throw 'Missing exact phase measurements.' }
+              $pixels = @(Get-Content $heavyLog | Where-Object { $_ -match '^\[heavy-thumbnail\]' } | ForEach-Object { $_ -replace '^.*?index=(\d+).*?width=(\d+) height=(\d+) bands=(\d+) digest=(\w+)$', '$1 $2 $3 $4 $5' })
+              if ($pixels.Count -ne 16) { throw 'Missing decoded thumbnail digests.' }
+              if ($null -eq $heavyReference) { $heavyReference = $pixels -join "`n" }
+              elseif ($heavyReference -cne ($pixels -join "`n")) { throw 'Heavy pixel parity failed.' }
+              $full = Join-Path $out "$i-$arm-full.json"
+              dotnet run --project tools/Lumine.FullResolution.Benchmarks/Lumine.FullResolution.Benchmarks.csproj -c Release --no-build -- --output $full --shared-fixtures (Join-Path $root 'full')
+              if ($LASTEXITCODE -ne 0) { throw 'Full-resolution probe failed.' }
+              ./build/Test-FullResolutionAccessPolicy.ps1 -BenchmarkPath $full
+              $meta = (Get-Content $full -Raw | ConvertFrom-Json).metadata
+              $values = @($meta.PSObject.Properties | Where-Object { $_.Name -match '^case\..*\.(source_bytes|source_sha256|production_policy|success|output_digest_sha256)$' -or $_.Name -match '^capability\.' } | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" })
+              if ($values.Count -lt 50) { throw 'Missing full-resolution evidence.' }
+              if ($null -eq $fullReference) { $fullReference = $values -join "`n" }
+              elseif ($fullReference -cne ($values -join "`n")) { throw 'Full-resolution source, pixels or capability parity differs.' }
+              foreach ($p in ($meta.PSObject.Properties | Where-Object { $_.Name -match '^case\..*\.(decode_ms|prepare_ms|peak_additional_working_set_bytes|output_digest_sha256|source_bytes|source_sha256|success)$' -or $_.Name -match '^cancellation\..*_ms$' })) {
+                Write-Host "[full-ab] trial=$i arm=$arm $($p.Name)=$($p.Value)"
+              }
+            } finally { Pop-Location }
+          }
+          Write-Host '[phase-full-ab] identical input bytes and decoded output parity PASS'
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: vips-phase-full-${{ github.run_id }}
+          path: artifacts/phase-ab/
+          if-no-files-found: error
+          retention-days: 14
+  windows-mounted-ab:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Exact baseline and candidate with identical mounted heavy diagnostic
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "vips-mounted-$env:GITHUB_RUN_ID")
+          $out = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'artifacts/mounted-ab')
+          $tool = 'tools/Lumine.Viewer.Benchmarks'
+          foreach ($arm in @(@{Name='A';Sha='766ec3219b909b8689404672bd63c0dee5b0ce2c'},@{Name='B';Sha='f64eb1de34d95c303a32b56a4b65ce6c65cf58b0'})) {
+            $path = Join-Path $root.FullName $arm.Name
+            git worktree add --detach $path $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact worktree failed.' }
+            foreach ($file in @('Program.cs','BurstDensityProbe.cs','FrozenBurstResidency.cs','HeavyProvider.cs','LiveDensityProbe.cs')) {
+              Copy-Item "$tool/$file" (Join-Path $path "$tool/$file")
+              if ((Get-FileHash "$tool/$file").Hash -ne (Get-FileHash (Join-Path $path "$tool/$file")).Hash) { throw 'Mounted diagnostic source mismatch.' }
+            }
+            Push-Location $path
+            try {
+              dotnet build "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Strict mounted benchmark build failed.' }
+              dotnet build tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Strict Viewer smoke build failed.' }
+              dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release --no-build
+              if ($LASTEXITCODE -ne 0) { throw 'Viewer smoke failed.' }
+            } finally { Pop-Location }
+          }
+          Push-Location (Join-Path $root.FullName 'A')
+          try {
+            dotnet run --project "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release --no-build -- --live-density-root (Join-Path $root.FullName 'fixtures') --live-density-prepare-only 1
+            if ($LASTEXITCODE -ne 0) { throw '96 source fixtures failed.' }
+          } finally { Pop-Location }
+      - name: Counterbalanced fixed and density-change mounted routed inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "vips-mounted-$env:GITHUB_RUN_ID"
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts/mounted-ab'
+          $tool = 'tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj'
+          $i = 0
+          foreach ($mode in @('fixed','switch','switch','fixed','fixed','switch')) {
+            $i++
+            $arms = if ($i % 2 -eq 1) { @('A','B') } else { @('B','A') }
+            foreach ($arm in $arms) {
+              Push-Location (Join-Path $root $arm)
+              try {
+                $json = Join-Path $out "$i-$mode-$arm.json"
+                $extra = @(); if ($mode -eq 'fixed') { $extra = @('--burst-density-start','immediate') }
+                Write-Host "[mounted-ab] pair=$i mode=$mode arm=$arm"
+                dotnet run --project $tool -c Release --no-build -- --burst-density-root (Join-Path $root 'fixtures') --burst-density-mode $mode --burst-density-trace 0 --output $json @extra
+                if ($LASTEXITCODE -ne 0) { throw 'Mounted input/raster diagnostic failed.' }
+                $d = Get-Content $json -Raw | ConvertFrom-Json
+                if (-not $d.drained -or -not $d.geometry_verified -or $d.ThumbnailRequestsFailed -ne 0 -or $d.TileLoadFailures -ne 0 -or $d.steps.Count -ne 28) { throw 'Mounted acceptance failed.' }
+                $frames = @($d.steps | ForEach-Object { $_.First } | Where-Object { $_ -and $_.ExpectedToken -eq $_.ObservedToken })
+                $cells = @($frames | ForEach-Object { $_.Cells })
+                $correct = @($cells | Where-Object { $_.State -eq 'correct' }).Count
+                $blank = @($cells | Where-Object { $_.State -eq 'blank' }).Count
+                $other = $cells.Count - $correct - $blank
+                Write-Host "[mounted-summary] pair=$i arm=$arm mode=$mode validated_frames=$($frames.Count) correct=$correct blank=$blank other=$other"
+              } finally { Pop-Location }
+            }
+          }
+          Push-Location (Join-Path $root 'A')
+          try {
+            dotnet run --project $tool -c Release --no-build -- --live-density-root (Join-Path $root 'fixtures') --live-density-verify-only 1
+            if ($LASTEXITCODE -ne 0) { throw 'Shared original source integrity failed.' }
+          } finally { Pop-Location }
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: vips-mounted-ab-${{ github.run_id }}
+          path: artifacts/mounted-ab/
+          if-no-files-found: error
+          retention-days: 14

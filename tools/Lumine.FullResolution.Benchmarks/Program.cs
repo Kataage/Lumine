@@ -664,6 +664,21 @@ try
         largeBudget);
     fixtures.Add(largeFixture);
 
+    if (ReadOption(args, "--shared-fixtures") is { } sharedPath)
+    {
+        var shared = Directory.CreateDirectory(sharedPath);
+        var existing = shared.EnumerateFiles().ToArray();
+        var initialize = existing.Length == 0;
+        if (!initialize && existing.Length != fixtures.Count)
+            throw new InvalidOperationException("Shared fixture cohort differs.");
+        foreach (var fixture in fixtures)
+        {
+            var fixedPath = Path.Combine(shared.FullName, Path.GetFileName(fixture.Path));
+            if (initialize) File.Copy(fixture.Path, fixedPath, overwrite: false);
+            else File.Copy(fixedPath, fixture.Path, overwrite: true);
+        }
+    }
+
     var recorder = new BenchmarkRecorder();
     var aggregates =
         new Dictionary<(string, FullResolutionAccessPolicy), CaseAggregate>();
@@ -857,6 +872,14 @@ try
                 prepared.RecommendedAccessPolicy
                     .ToString()
                     .ToLowerInvariant();
+        }
+
+        using (var sourceStream = File.OpenRead(fixture.Path))
+        {
+            metadata[$"case.{fixture.Name}.source_bytes"] =
+                sourceStream.Length.ToString(CultureInfo.InvariantCulture);
+            metadata[$"case.{fixture.Name}.source_sha256"] =
+                Convert.ToHexString(await SHA256.HashDataAsync(sourceStream)).ToLowerInvariant();
         }
 
         AddCaseMetadata(

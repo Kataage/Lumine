@@ -77,6 +77,10 @@ internal static class HeavyThumbnailProbe
                     || result.EncodedBytes is not { Length: > 0 } encoded
                     || metadata.Width != Width || metadata.Height != Height)
                     throw new InvalidOperationException("Cold result did not decode the expected source.");
+                if (result.WorkTimings is not { } phases)
+                    throw new InvalidOperationException("Cold thumbnail work timings missing.");
+                Console.WriteLine(FormattableString.Invariant(
+                    $"[heavy-phase] index={index} admission_ms={phases.QueueAdmissionMilliseconds:F3} worker_queue_ms={phases.WorkerQueueMilliseconds:F3} metadata_ms={phases.SourceMetadataMilliseconds:F3} key_wait_ms={phases.SourceKeyWaitMilliseconds:F3} native_setup_ms={phases.NativeSetupMilliseconds:F3} render_encode_ms={phases.RenderEncodeMilliseconds:F3}"));
                 var warmStart = Stopwatch.GetTimestamp();
                 var hit = await pipeline.RequestAsync(sources[index].WithMetadata(metadata),
                     ThumbnailProfiles.GridSmall, ThumbnailPriority.Foreground);

@@ -22,6 +22,29 @@ internal static class Program
         var output = ReadOption(args, "--output")
             ?? Path.Combine("artifacts", "benchmarks", "viewer-100000.json");
 
+        if (ReadOption(args, "--burst-density-root") is { } burstFixture)
+        {
+            var trace = ReadOption(args, "--burst-density-trace");
+            if (trace is not (null or "0" or "1"))
+                throw new ArgumentException("--burst-density-trace must be 0 or 1.");
+            await BurstDensityProbe.RunAsync(burstFixture, output,
+                ReadOption(args, "--burst-density-mode"),
+                ReadOption(args, "--burst-density-start"),
+                trace == "1" || (trace is null && Environment.GetEnvironmentVariable("LUMINE_EXACT_TILE_TRACE") == "1"));
+            return;
+        }
+
+        if (ReadOption(args, "--live-density-root") is { } fixture)
+        {
+            await LiveDensityProbe.RunAsync(fixture, output,
+                ReadOption(args, "--live-density-mode"),
+                ReadOption(args, "--live-density-dwell"),
+                ReadOption(args, "--live-density-warm"),
+                ReadOption(args, "--live-density-prepare-only") == "1",
+                ReadOption(args, "--live-density-verify-only") == "1");
+            return;
+        }
+
         var captureFrameOutput = ReadOption(args, "--frame-output");
         if (captureFrameOutput is not null
             && !captureFrameOutput.EndsWith(
