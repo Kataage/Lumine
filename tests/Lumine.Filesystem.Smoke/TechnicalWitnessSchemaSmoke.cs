@@ -104,7 +104,9 @@ internal static class TechnicalWitnessSchemaSmoke
         Require(current?.VerifiedContentIdentity==digestA && byIds.Single().VerifiedContentIdentity==digestA
             && page.Items.Single(x=>x.Id==seed.Id).VerifiedContentIdentity==digestA,
             "Guarded digest was lost or a projection omitted it.");
-        Console.WriteLine("[witness-schema] PASS single/batch CAS, legacy-null preservation, all three asset projections.");
+        var tracked=await repo.LoadTrackedSourceIdentitiesAsync(library.Id,[LibraryPaths.RelativePathKey("same-stat.bmp")]);
+        Require(tracked.Values.Single().VerifiedContentIdentity==digestA,"Tracked reconciliation projection lost the witness.");
+        Console.WriteLine("[witness-schema] PASS single/batch CAS, legacy-null preservation, asset and tracked projections.");
         Require((await reconciler.ReconcileAsync(library.Id)).Completed,"Verified offline reconcile failed.");
         var changed=await repo.GetAssetAsync(library.Id,"same-stat.bmp");
         Require(changed is not null && changed.SourceRevision==seed.SourceRevision+1
