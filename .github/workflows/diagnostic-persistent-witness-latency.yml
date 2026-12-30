@@ -1,0 +1,66 @@
+name: diagnostic-persistent-witness-latency
+on:
+  push:
+    branches: [diagnostic/805-persistent-witness-latency-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-persistent-witness-latency:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: 9a59d10a5cfcd6f64f610c816bdca724d05490de
+          path: baseline
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Matched NativeAOT persistent cache cold and warm latency
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'persistent-witness'
+          New-Item -ItemType Directory $root | Out-Null
+          New-Item -ItemType Directory artifacts/persistent-witness | Out-Null
+          $project='tests/Lumine.Image.NativeAot.Smoke'
+          Copy-Item "$project/PersistentCacheLatencyProbe.cs" "baseline/$project/PersistentCacheLatencyProbe.cs"
+          $anchor='if (args.Length != 0 && args[0] == "--metadata-diagnostics")'
+          $route=@'
+          if (args.Length == 3 && args[0] == "--persistent-witness-latency")
+          {
+              await PersistentCacheLatencyProbe.RunAsync(args[1], witnessed: args[2] == "witness");
+              return;
+          }
+
+          '@
+          $baseProgram=Get-Content "baseline/$project/Program.cs" -Raw
+          if (!$baseProgram.Contains($anchor)) { throw 'Baseline route missing.' }
+          $baseProgram.Replace($anchor,$route+$anchor) | Set-Content "baseline/$project/Program.cs" -NoNewline
+          dotnet publish "$project/Lumine.Image.NativeAot.Smoke.csproj" -c Release -r win-x64 --self-contained true -o "$root/B" -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed.' }
+          Push-Location baseline
+          dotnet publish "$project/Lumine.Image.NativeAot.Smoke.csproj" -c Release -r win-x64 --self-contained true -o "$root/A" -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline build failed.' }
+          Pop-Location
+          $order=@('A','B','B','A','B','A','A','B')
+          $digests=@()
+          for ($i=0;$i -lt $order.Count;$i++) {
+            $arm=$order[$i]
+            $mode=if ($arm -eq 'A') {'baseline'} else {'witness'}
+            $fixture="$root/input-$i"
+            $result="artifacts/persistent-witness/trial-$i-$arm.txt"
+            & "$root/$arm/Lumine.Image.NativeAot.Smoke.exe" --persistent-witness-latency $fixture $mode | Tee-Object -FilePath $result
+            if ($LASTEXITCODE -ne 0) { throw "Trial $i $arm failed." }
+            if (@(Get-Content $result | Where-Object { $_ -match '^\[persistent-batch\]' }).Count -ne 6) { throw 'Missing phases.' }
+            $digests+=@(Get-Content $result | Where-Object { $_ -match '^\[persistent-digest\]' })
+            Remove-Item -Recurse -Force $fixture
+          }
+          if ($digests.Count -ne 8 -or @($digests | Select-Object -Unique).Count -ne 1) { throw 'A/B raster evidence differs.' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: persistent-witness-latency-${{ github.run_id }}
+          path: artifacts/persistent-witness/
+          if-no-files-found: error
