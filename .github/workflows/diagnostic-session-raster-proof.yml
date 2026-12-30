@@ -1,0 +1,24 @@
+name: diagnostic-session-raster-proof
+on:
+  push:
+    branches: [diagnostic/805-session-raster-proof-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-session-proof:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict actual weak session raster and durable proof isolation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP 'session-raster-proof'
+          dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o "$root/published" -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
+          & "$root/published/Lumine.Image.NativeAot.Smoke.exe" --session-raster-proof "$root/input"
+          if ($LASTEXITCODE -ne 0) { throw 'Session-only proof isolation failed.' }
