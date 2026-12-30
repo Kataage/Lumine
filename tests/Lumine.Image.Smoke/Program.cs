@@ -1320,8 +1320,10 @@ try
         Require(restartedHit.CacheHit, "Fresh pipeline/cache instance did not reuse persistent thumbnail.");
         Require(
             restartedPipeline.Diagnostics.SourceOpens == 0
-            && restartedPipeline.Diagnostics.MetadataProbes == 0,
-            "Fresh pipeline persistent hit touched the deleted original source.");
+            && restartedPipeline.Diagnostics.MetadataBytesHashed == 0
+            && restartedPipeline.Diagnostics.MetadataProbes == (FileSourceIdentityProbe.GetKind(persistentSource.SourceIdentity!) == FileSourceIdentityKind.WindowsFileId ? 1 : 0)
+            && restartedHit.SourceUnavailable == (FileSourceIdentityProbe.GetKind(persistentSource.SourceIdentity!) == FileSourceIdentityKind.WindowsFileId),
+            "Fresh weak-source offline cache did not retain explicit last-known status without reading content.");
     }
 
     var detailPersistentSource = SourceFor(21, 1, detailCachePath);
@@ -1367,8 +1369,10 @@ try
             "Restarted pipeline did not reuse persistent Detail preview.");
         Require(
             restartedDetailPipeline.Diagnostics.SourceOpens == 0
-            && restartedDetailPipeline.Diagnostics.MetadataProbes == 0,
-            "Restarted Detail preview cache hit touched the missing original.");
+            && restartedDetailPipeline.Diagnostics.MetadataBytesHashed == 0
+            && restartedDetailPipeline.Diagnostics.MetadataProbes == (FileSourceIdentityProbe.GetKind(detailPersistentSource.SourceIdentity!) == FileSourceIdentityKind.WindowsFileId ? 1 : 0)
+            && restartedDetailHit.SourceUnavailable == (FileSourceIdentityProbe.GetKind(detailPersistentSource.SourceIdentity!) == FileSourceIdentityKind.WindowsFileId),
+            "Restarted weak Detail offline cache did not retain explicit last-known status without reading content.");
     }
 
     var corruptSource = SourceFor(30, 1, corruptSourcePath);

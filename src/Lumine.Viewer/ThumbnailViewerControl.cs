@@ -1210,6 +1210,12 @@ public sealed class ThumbnailViewerControl : UserControl
         ViewerAsset asset,
         ViewerThumbnail thumbnail)
     {
+        if (thumbnail.SourceUnavailable)
+        {
+            if (_warmPresentations.Remove(index, out var unverified))
+                _warmPresentationLru.Remove(unverified.Node);
+            return;
+        }
         var cacheIdentity = _session.BitmapCache
             .ResolveWarmCacheIdentity(thumbnail);
         if (cacheIdentity is null)
@@ -4103,20 +4109,22 @@ public sealed class ThumbnailViewerControl : UserControl
         }
 
         private void ApplyPresentation(
-            ViewerAsset asset)
+            ViewerAsset asset, bool sourceUnavailable = false)
         {
+            if (sourceUnavailable)
+                ToolTip.SetTip(this, "元画像にアクセスできません。保存済みのキャッシュを表示しています。");
             if (_label is not null)
             {
                 _label.Text =
                     asset.DisplayName;
                 _listSecondary!.Text =
-                    FormatListSecondary(asset);
+                    sourceUnavailable ? "元画像未確認 · キャッシュ" : FormatListSecondary(asset);
                 return;
             }
 
             _captionOverlay!.SetText(
                 asset.DisplayName,
-                FormatFileSize(asset.FileSize),
+                sourceUnavailable ? "元画像未確認 · キャッシュ" : FormatFileSize(asset.FileSize),
                 asset.Rating,
                 asset.Favorite);
         }
@@ -4209,7 +4217,7 @@ public sealed class ThumbnailViewerControl : UserControl
                             asset,
                             thumbnail);
                         ReplaceBitmapLease(next);
-                        ApplyPresentation(asset);
+                        ApplyPresentation(asset, thumbnail.SourceUnavailable);
                         MarkReady();
                         ReadyTimingForDiagnostics = new ViewerReadyTileTiming(
                             _index,

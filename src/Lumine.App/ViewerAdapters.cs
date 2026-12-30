@@ -428,7 +428,10 @@ internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailP
                     timings.SourceKeyWaitMilliseconds,
                     timings.NativeSetupMilliseconds,
                     timings.RenderEncodeMilliseconds)
-                : null);
+                : null)
+        {
+            SourceUnavailable = result.SourceUnavailable
+        };
     }
 }
 
@@ -500,7 +503,10 @@ internal sealed class ImageViewerDetailProvider : IViewerDetailProvider
             ViewerImageMetadataBridge.ToViewerMetadata(
                 result.SourceMetadata,
                 effectiveAsset.SourceRevision),
-            result.EncodedBytes);
+            result.EncodedBytes)
+        {
+            SourceUnavailable = result.SourceUnavailable
+        };
     }
 
     public async Task<ViewerOriginalBitmap> LoadOriginalAsync(
@@ -781,7 +787,8 @@ internal static class ViewerImageMetadataBridge
                     : pipeline.RequestAsync(source, profile, priority, cancellationToken))
                     .ConfigureAwait(false);
 
-                await PersistAsync(
+                if (!result.SourceUnavailable)
+                    await PersistAsync(
                     library,
                     libraryId,
                     current,

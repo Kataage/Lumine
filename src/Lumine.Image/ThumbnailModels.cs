@@ -113,7 +113,12 @@ public sealed record ThumbnailResult(
     long CacheFileBytes,
     SourceTechnicalMetadata? SourceMetadata = null,
     byte[]? EncodedBytes = null,
-    ThumbnailWorkTimings? WorkTimings = null);
+    ThumbnailWorkTimings? WorkTimings = null)
+{
+    // Last-known cached raster; the current source could not be opened.
+    // This does not authorize an edit/export or establish a new witness.
+    public bool SourceUnavailable { get; init; }
+}
 
 public sealed record ThumbnailCacheStats(
     long FileCount,

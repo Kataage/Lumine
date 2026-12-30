@@ -122,7 +122,10 @@ public sealed record ViewerThumbnail(
     int Height,
     ViewerSourceTechnicalMetadata? SourceMetadata = null,
     byte[]? EncodedBytes = null,
-    ViewerThumbnailSourceTimings? SourceTimings = null);
+    ViewerThumbnailSourceTimings? SourceTimings = null)
+{
+    public bool SourceUnavailable { get; init; }
+}
 
 public interface IViewerPageSource
 {

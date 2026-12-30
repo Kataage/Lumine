@@ -167,11 +167,28 @@ internal sealed class ThumbnailGenerator
                 phaseProbe: phaseProbe);
         }
 
-        using var snapshot = OpenSnapshot(
-            source,
-            expectedSourceIdentity: expectedMetadata?.SourceIdentity,
-            cancellationToken: cancellationToken,
-            phaseProbe: phaseProbe);
+        ImageSourceSnapshot snapshot;
+        try
+        {
+            snapshot = OpenSnapshot(
+                source,
+                expectedSourceIdentity: expectedMetadata?.SourceIdentity,
+                cancellationToken: cancellationToken,
+                phaseProbe: phaseProbe);
+        }
+        catch (Exception exception) when (expectedMetadata is not null && IsWeakMetadata(expectedMetadata)
+            && exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // Preserve offline viewing of a last-known raster, but do not
+            // promote it to a verified session witness or a new cache entry.
+            // A readable changed source always goes through the SHA guard.
+            var offlineSource = source.WithMetadata(expectedMetadata);
+            var offline = TryOpenValid(ThumbnailCache.GetCacheKey(offlineSource, profile), cancellationToken);
+            if (offline is null) throw;
+            Interlocked.Increment(ref _cacheHits);
+            return offline with { SourceMetadata = expectedMetadata, SourceUnavailable = true };
+        }
+        using var ownedSnapshot = snapshot;
         if (expectedMetadata is not null)
             EnsureSameMetadata(source.SourcePath, expectedMetadata, snapshot.Metadata);
         RememberMetadata(source, snapshot.Metadata);
