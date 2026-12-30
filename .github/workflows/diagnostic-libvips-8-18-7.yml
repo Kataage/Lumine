@@ -1,0 +1,89 @@
+name: diagnostic-libvips-8-18-7
+
+on:
+  push:
+    branches: [diagnostic/libvips-8-18-7-dec30]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-decoder-ab:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Exact baseline and decoder patch, strict build and native pixel tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "vips-ab-$env:GITHUB_RUN_ID"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $evidence = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'artifacts/vips-ab')
+          foreach ($arm in @(@{Name='A';Sha='766ec3219b909b8689404672bd63c0dee5b0ce2c'}, @{Name='B';Sha='cde896e70232f9f87b30ecef4d27622f169a2861'})) {
+            $path = Join-Path $root $arm.Name
+            git worktree add --detach $path $arm.Sha
+            if ($LASTEXITCODE -ne 0) { throw 'Worktree failed.' }
+            Push-Location $path
+            try {
+              if ((git rev-parse HEAD) -ne $arm.Sha) { throw 'Wrong tree.' }
+              Write-Host "Arm=$($arm.Name) revision=$($arm.Sha)"
+              Remove-Item Env:VIPS_DISC_THRESHOLD -ErrorAction SilentlyContinue
+              Remove-Item Env:LUMINE_EXPECT_DISC_THRESHOLD_BYTES -ErrorAction SilentlyContinue
+              dotnet build tools/Lumine.Image.Benchmarks/Lumine.Image.Benchmarks.csproj -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              dotnet build tests/Lumine.Image.Smoke/Lumine.Image.Smoke.csproj -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              dotnet run --project tests/Lumine.Image.Smoke/Lumine.Image.Smoke.csproj -c Release --no-build
+              if ($LASTEXITCODE -ne 0) { throw 'Image smoke failed.' }
+              $publish = Join-Path $root "native-$($arm.Name)"
+              dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o $publish -warnaserror
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $env:VIPS_DISC_THRESHOLD = '67108864'
+              $env:LUMINE_EXPECT_DISC_THRESHOLD_BYTES = '67108864'
+              $log = Join-Path $evidence.FullName "$($arm.Name)-native.txt"
+              & (Join-Path $publish 'Lumine.Image.NativeAot.Smoke.exe') | Tee-Object -FilePath $log
+              if ($LASTEXITCODE -ne 0) { throw 'NativeAOT image smoke failed.' }
+              $digests = @(Get-Content $log | Where-Object { $_ -match 'digest=[0-9a-f]{64}' })
+              if ($digests.Count -lt 1) { throw 'No actual decoded pixel digest evidence.' }
+              Set-Content -LiteralPath (Join-Path $evidence.FullName "$($arm.Name)-digests.txt") -Value $digests
+            } finally { Pop-Location }
+          }
+          $a = Get-Content (Join-Path $evidence.FullName 'A-digests.txt') -Raw
+          $b = Get-Content (Join-Path $evidence.FullName 'B-digests.txt') -Raw
+          if ($a -cne $b) { throw 'Native pixel digests differ across versions.' }
+          Write-Host '[libvips-ab] exact native decoded pixel digest parity PASS'
+      - name: Counterbalanced original image benchmarks and unchanged resource gates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "vips-ab-$env:GITHUB_RUN_ID"
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'artifacts/vips-ab'
+          $i = 0
+          foreach ($arm in @('A','B','B','A')) {
+            $i++
+            Push-Location (Join-Path $root $arm)
+            try {
+              $json = Join-Path $evidence "$i-$arm.json"
+              dotnet run --project tools/Lumine.Image.Benchmarks/Lumine.Image.Benchmarks.csproj -c Release --no-build -- --count 64 --output $json
+              if ($LASTEXITCODE -ne 0) { throw 'Image benchmark failed.' }
+              ./build/Test-ImagePerformance.ps1 -BenchmarkPath $json
+              $d = Get-Content $json -Raw | ConvertFrom-Json
+              foreach ($metric in $d.measurements) {
+                Write-Host "[libvips-ab] trial=$i arm=$arm metric=$($metric.name) duration_ms=$($metric.durationMs)"
+              }
+            } finally { Pop-Location }
+          }
+      - name: Preserve numeric image evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: libvips-ab-${{ github.run_id }}
+          path: artifacts/vips-ab/
+          if-no-files-found: warn
+          retention-days: 14
