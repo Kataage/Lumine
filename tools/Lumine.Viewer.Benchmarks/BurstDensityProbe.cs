@@ -96,14 +96,29 @@ internal static class BurstDensityProbe
             var initialAxis = GridAxis.Read(window, viewer);
             var starting = initialAxis.Axis.Visible(initialAxis.Scroller.Offset.Y, palette.Length);
             var initial = Snapshot(0, starting);
-            // Calibrate identity on the first two complete rows. A
-            // partially shown bottom row can still be blank even when the
-            // logical initial viewport is ready; retain that evidence.
-            var calibration = initial.Cells?.Where(c => c.ExpectedId <= 2 * initialColumns).ToArray();
-            Require(calibration is not null && calibration.Length == 2 * initialColumns &&
-                calibration.All(c => c.State == "correct"),
-                $"Initial marker or source-ID raster control did not calibrate: marker={initial.ObservedToken}; " +
-                string.Join("; ", calibration?.Where(c => c.State != "correct") ?? []));
+            // Establish the *initial* identity control before the timed route.
+            // Persistent hits can become logically ready before their first
+            // compositor draw. Record those blank raster samples, never
+            // accept another identity, and retain the original setup deadline.
+            var initialRasterStarted = Now();
+            var initialRasterSamples = new List<object>();
+            while (true)
+            {
+                var calibration = initial.Cells?.Where(c => c.ExpectedId <= 2 * initialColumns).ToArray();
+                Require(initial.ObservedToken == 0 && calibration is not null && calibration.Length == 2 * initialColumns
+                    && calibration.All(c => c.State is "correct" or "blank"),
+                    $"Initial marker or source-ID raster control is invalid: marker={initial.ObservedToken}; " +
+                    string.Join("; ", calibration?.Where(c => c.State != "correct") ?? []));
+                var blanks = calibration!.Count(c => c.State == "blank");
+                initialRasterSamples.Add(new { AtMs = Now(), Blank = blanks });
+                if (blanks == 0)
+                    break;
+                Require(Now() < setupLimit, "Initial marker raster control did not settle before the original setup deadline.");
+                await Task.Delay(3);
+                Dispatcher.UIThread.RunJobs();
+                initial = Snapshot(0, starting);
+            }
+            var initialRasterWaitMs = Now() - initialRasterStarted;
 
             var rebindStarted = Now();
             if (mode == "switch")
@@ -244,7 +259,7 @@ internal static class BurstDensityProbe
                 version = 1, mode, start_condition = start, pre_burst = preBurst,
                 OriginTicks = origin, TickFrequency = Stopwatch.Frequency, exact_tile_trace = tileTrace?.Snapshot(), cad_ms = CadenceMs, later_at_ms = LaterMs, min_visible_px = VisiblePx,
                 width = Width, height = Height, initial_columns = initialColumns, columns = viewer.Columns,
-                initial, rebind_ms = rebindEnded - rebindStarted, top_ids = topIds, rebind, steps,
+                initial, initial_raster_wait_ms = initialRasterWaitMs, initial_raster_samples = initialRasterSamples, rebind_ms = rebindEnded - rebindStarted, top_ids = topIds, rebind, steps,
                 drain_ms = drainAt - steps[^1].InputMs,
                 drained, geometry_verified = geometryVerified, settled, provider,
                 ready = viewer.ViewportReadiness, lookahead = viewer.LookaheadDiagnostics,
