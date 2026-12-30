@@ -39,14 +39,22 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
     private readonly NumericUpDown _y = Number(0, 0, 1, "範囲のY座標");
     private readonly NumericUpDown _w = Number(1, 1, 1, "範囲の幅");
     private readonly NumericUpDown _h = Number(1, 1, 1, "範囲の高さ");
-    private readonly Slider _block = Slider(2, 512, 32, "モザイクの粗さ");
+    private readonly Slider _block = CreateMosaicBlockSlider();
+    private int _blockSize = 32;
     private readonly NumericUpDown _blockNumber = Number(32, 2, 512, "モザイクの粗さ（ピクセル）");
+    private readonly TextBlock _blockPreviewHint = new()
+    {
+        Text = "この粗さは縮小プレビューでは見えにくくなります。元の解像度で指定どおり保存します。",
+        Foreground = LumineDesign.Warning,
+        TextWrapping = TextWrapping.Wrap,
+        IsVisible = false
+    };
     private readonly TextBox _text = LumineDesign.ConfigureTextBox(new TextBox { PlaceholderText = "例：SAMPLE", MaxLength = 128 });
     private readonly ComboBox _color = LumineDesign.ConfigureComboBox(new ComboBox { ItemsSource = new[] { "白（黒い影）", "黒（白い影）" }, SelectedIndex = 0 });
     private readonly Slider _size = Slider(5, 100, 25, "透かしの大きさ");
     private readonly Slider _opacity = Slider(1, 100, 70, "透かしの不透明度");
-    private readonly Slider _positionX = Slider(0, 100, 95, "透かしの横位置");
-    private readonly Slider _positionY = Slider(0, 100, 95, "透かしの縦位置");
+    private readonly Slider _positionX = PositionSlider("透かしの横位置");
+    private readonly Slider _positionY = PositionSlider("透かしの縦位置");
     private readonly TextBlock _logoLabel = new() { Text = "文字を使用中", TextWrapping = TextWrapping.Wrap, Foreground = LumineDesign.MutedForeground };
     private readonly DispatcherTimer _previewTimer = new() { Interval = TimeSpan.FromMilliseconds(110) };
     private ImageDerivativeExporter.Preview? _preview;
@@ -56,6 +64,9 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
     private DerivativeWatermarkRaster? _cachedWatermark;
     private (string Text, int Color, int Width, int Height, DerivativeWatermarkRaster? Logo) _cachedWatermarkKey;
     private Point? _dragStart;
+    private IPointer? _dragPointer;
+    private WatermarkDrag? _watermarkDrag;
+    private sealed record WatermarkDrag(Point Origin, ImagePixelRegion Placement, double XPercent, double YPercent);
     private string? _folder;
     private bool _busy;
     private bool _closeRequested;
@@ -92,7 +103,7 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
         _canvas.PointerPressed += BeginDrag;
         _canvas.PointerMoved += MoveDrag;
         _canvas.PointerReleased += EndDrag;
-        _canvas.PointerCaptureLost += (_, _) => { _dragStart = null; _dragOutline.IsVisible = false; };
+        _canvas.PointerCaptureLost += (_, _) => ClearDrag(releaseCapture: false);
         _previewTimer.Tick += (_, _) => { _previewTimer.Stop(); RefreshPreview(); };
         _save.Click += async (_, _) => await SaveAsync();
         _cancel.Click += (_, _) => RequestClose();
@@ -113,6 +124,8 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
         _previewScroller.VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto;
         _previewScroller.SizeChanged += (_, _) => ResizeCanvas();
         body.Children.Add(_previewScroller);
+        // Keep controls clear of the overlay scrollbar at narrow widths.
+        _controls.Margin = new Thickness(0, 0, 12, 0);
         var controlScroll = new ScrollViewer { Content = _controls, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
         Grid.SetColumn(controlScroll, 1);
         controlScroll.Margin = new Thickness(16, 0, 0, 0);
@@ -274,9 +287,19 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
         var clear = Secondary("すべて解除", "すべてのマスクを解除");
         clear.Click += (_, _) => { _regions.Clear(); RefreshRegions(); };
         buttons.Children.Add(undo); buttons.Children.Add(clear); _controls.Children.Add(buttons);
-        _controls.Children.Add(SectionTitle("モザイクの粗さ"));
-        _controls.Children.Add(_block); _controls.Children.Add(_blockNumber);
-        _controls.Children.Add(new TextBlock { Text = "数値は元画像のブロックサイズ（px）。大きいほど粗くなります。縮小プレビューと出力の見え方には差があります。細かすぎるモザイクでは形が残ることがあります。", TextWrapping = TextWrapping.Wrap, Foreground = LumineDesign.MutedForeground });
+        _controls.Children.Add(SectionTitle("モザイクの粗さ（元画像 px）"));
+        var limits = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
+        var fine = new TextBlock { Text = "細かい", Foreground = LumineDesign.MutedForeground };
+        var coarse = new TextBlock { Text = "粗い", Foreground = LumineDesign.MutedForeground, HorizontalAlignment = HorizontalAlignment.Right };
+        Grid.SetColumn(coarse, 1); limits.Children.Add(fine); limits.Children.Add(coarse);
+        var strength = new StackPanel { Spacing = 4 };
+        strength.Children.Add(limits);
+        strength.Children.Add(_block);
+        strength.Children.Add(_blockNumber);
+        _controls.Children.Add(strength);
+        AutomationProperties.SetName(_blockPreviewHint, "モザイクの縮小プレビュー注意");
+        _controls.Children.Add(_blockPreviewHint);
+        _controls.Children.Add(new TextBlock { Text = "大きいほど粗くなります。数値欄で2～512 pxを正確に指定できます。細かすぎるモザイクでは形が残ることがあります。", TextWrapping = TextWrapping.Wrap, Foreground = LumineDesign.MutedForeground });
         _block.ValueChanged += (_, _) => SyncBlock(true);
         _blockNumber.ValueChanged += (_, _) => SyncBlock(false);
         RefreshRegions();
@@ -285,6 +308,7 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
     private void BuildWatermarkControls()
     {
         _controls.Children.Add(SectionTitle("透かし"));
+        _controls.Children.Add(new TextBlock { Text = "プレビューの透かしをドラッグして位置を調整できます。", TextWrapping = TextWrapping.Wrap, Foreground = LumineDesign.MutedForeground });
         _controls.Children.Add(_text); _controls.Children.Add(_color);
         var choose = Secondary("画像を選択…", "透かし画像を選択");
         choose.Click += async (_, _) => await ChooseLogoAsync();
@@ -307,23 +331,69 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
         _syncingBlock = true;
         try
         {
-            if (fromSlider) _blockNumber.Value = (decimal)Math.Round(_block.Value);
-            else if (_blockNumber.Value is { } value) _block.Value = (double)value;
+            if (fromSlider)
+            {
+                _blockSize = BlockSizeFromPosition(_block.Value);
+                _blockNumber.Value = _blockSize;
+            }
+            else if (_blockNumber.Value is { } value)
+            {
+                _blockSize = Math.Clamp((int)Math.Round(value), 2, 512);
+                _block.Value = BlockPositionFromSize(_blockSize);
+                _blockNumber.Value = _blockSize;
+            }
+
+            AutomationProperties.SetHelpText(_block, $"元画像のブロックサイズ {_blockSize} px。数値欄で正確に指定できます。");
         }
         finally { _syncingBlock = false; }
+        UpdateBlockPreviewHint();
         QueuePreview();
+    }
+
+    // Allocate equal slider travel to each doubling, so common small
+    // block sizes remain easy to select without sacrificing the exact
+    // 2–512 source-pixel numeric control.
+    internal static int BlockSizeFromPosition(double position) =>
+        Math.Clamp((int)Math.Round(Math.Pow(2, 1 + Math.Clamp(position, 0, 8))), 2, 512);
+
+    internal static double BlockPositionFromSize(int size) =>
+        Math.Log2(Math.Clamp(size, 2, 512)) - 1;
+
+    private void UpdateBlockPreviewHint()
+    {
+        if (_kind != ImageDerivativeKind.Mosaic) return;
+        _blockPreviewHint.IsVisible = _preview is not null
+            && Math.Round((double)_blockSize * _preview.Width / _preview.SourceWidth) < 2;
     }
 
     private void BeginDrag(object? sender, PointerPressedEventArgs e)
     {
-        if (_kind != ImageDerivativeKind.Mosaic || _preview is null || _busy || !e.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed) return;
-        _dragStart = e.GetPosition(_canvas);
+        if (_preview is null || _busy || !e.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed) return;
+        var point = e.GetPosition(_canvas);
+        if (_kind == ImageDerivativeKind.Watermark)
+        {
+            if (!_previewValid || MakeWatermark(false) is not { } mark
+                || !WatermarkCanvasRect(mark.Placement).Contains(point)) return;
+            _watermarkDrag = new WatermarkDrag(point, mark.Placement, _positionX.Value, _positionY.Value);
+            ShowWatermarkOutline(mark.Placement);
+        }
+        else
+        {
+            _dragStart = point;
+        }
+        _dragPointer = e.Pointer;
         e.Pointer.Capture(_canvas);
         e.Handled = true;
     }
 
     private void MoveDrag(object? sender, PointerEventArgs e)
     {
+        if (_watermarkDrag is { } watermark)
+        {
+            MoveWatermark(watermark, e.GetPosition(_canvas));
+            e.Handled = true;
+            return;
+        }
         if (_dragStart is not { } start) return;
         var end = e.GetPosition(_canvas);
         var left = Math.Clamp(Math.Min(start.X, end.X), 0, _canvas.Width);
@@ -336,14 +406,60 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
 
     private void EndDrag(object? sender, PointerReleasedEventArgs e)
     {
+        if (_watermarkDrag is { } watermark)
+        {
+            MoveWatermark(watermark, e.GetPosition(_canvas));
+            ClearDrag();
+            e.Handled = true;
+            return;
+        }
         if (_dragStart is not { } start || _preview is null) return;
         var end = e.GetPosition(_canvas);
-        _dragStart = null; _dragOutline.IsVisible = false;
-        e.Pointer.Capture(null);
+        ClearDrag();
         if (DerivativeExportLayout.FromDrag(start, end, _canvas.Width, _canvas.Height,
                 _preview.SourceWidth, _preview.SourceHeight) is { } region)
             AddRegion(region);
         e.Handled = true;
+    }
+
+    private void MoveWatermark(WatermarkDrag drag, Point point)
+    {
+        if (_preview is null || _canvas.Width <= 0 || _canvas.Height <= 0) return;
+        var travelX = (_preview.SourceWidth - drag.Placement.Width) * _canvas.Width / _preview.SourceWidth;
+        var travelY = (_preview.SourceHeight - drag.Placement.Height) * _canvas.Height / _preview.SourceHeight;
+        if (travelX > 0) _positionX.Value = Math.Clamp(drag.XPercent + (point.X - drag.Origin.X) * 100 / travelX, 0, 100);
+        if (travelY > 0) _positionY.Value = Math.Clamp(drag.YPercent + (point.Y - drag.Origin.Y) * 100 / travelY, 0, 100);
+        ShowWatermarkOutline(DerivativeExportLayout.Place(_preview.SourceWidth, _preview.SourceHeight,
+            drag.Placement.Width, drag.Placement.Height, _positionX.Value, _positionY.Value));
+    }
+
+    private Rect WatermarkCanvasRect(ImagePixelRegion sourcePlacement)
+    {
+        if (_preview is null) return default;
+        var mapped = DerivativeExportLayout.MapRegion(sourcePlacement, _preview.SourceWidth, _preview.SourceHeight,
+            _preview.Width, _preview.Height);
+        return new Rect(mapped.X * _canvas.Width / _preview.Width, mapped.Y * _canvas.Height / _preview.Height,
+            mapped.Width * _canvas.Width / _preview.Width, mapped.Height * _canvas.Height / _preview.Height);
+    }
+
+    private void ShowWatermarkOutline(ImagePixelRegion placement)
+    {
+        var rect = WatermarkCanvasRect(placement);
+        Canvas.SetLeft(_dragOutline, rect.X);
+        Canvas.SetTop(_dragOutline, rect.Y);
+        _dragOutline.Width = rect.Width;
+        _dragOutline.Height = rect.Height;
+        _dragOutline.IsVisible = true;
+    }
+
+    private void ClearDrag(bool releaseCapture = true)
+    {
+        var pointer = _dragPointer;
+        _dragPointer = null;
+        _dragStart = null;
+        _watermarkDrag = null;
+        _dragOutline.IsVisible = false;
+        if (releaseCapture) pointer?.Capture(null);
     }
 
     private void AddNumericRegion()
@@ -379,7 +495,7 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
         var scale = Math.Min(4, Math.Min(width / _preview.Width, height / _preview.Height));
         _canvas.Width = _image.Width = Math.Max(1, _preview.Width * scale);
         _canvas.Height = _image.Height = Math.Max(1, _preview.Height * scale);
-        _dragStart = null; _dragOutline.IsVisible = false;
+        ClearDrag();
         DrawRegionOutlines();
     }
 
@@ -453,11 +569,12 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
             var bytes = (byte[])_preview.Rgba.Clone();
             if (_kind == ImageDerivativeKind.Mosaic)
             {
+                UpdateBlockPreviewHint();
                 if (_regions.Count > 0)
                 {
                     var regions = _regions.Select(r => DerivativeExportLayout.MapRegion(r,
                         _preview.SourceWidth, _preview.SourceHeight, _preview.Width, _preview.Height)).ToArray();
-                    var block = (int)Math.Round(_block.Value * _preview.Width / _preview.SourceWidth);
+                    var block = (int)Math.Round((double)_blockSize * _preview.Width / _preview.SourceWidth);
                     // A source block smaller than two preview pixels is
                     // below preview resolution. Do not exaggerate it.
                     if (block >= 2)
@@ -567,7 +684,7 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
             if (_kind == ImageDerivativeKind.Mosaic)
             {
                 result = await ImageDerivativeExporter.ExportMosaicAsync(_source, destination, _regions,
-                    (int)Math.Round(_block.Value), _maxDecodedBytes, _work.Token);
+                    _blockSize, _maxDecodedBytes, _work.Token);
             }
             else
             {
@@ -633,6 +750,27 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
         var control = new NumericUpDown { Value = value, Minimum = min, Maximum = max, Increment = 1, FormatString = "0" };
         AutomationProperties.SetName(control, accessible); return control;
     }
+    private static Slider CreateMosaicBlockSlider()
+    {
+        var slider = new Slider
+        {
+            Minimum = 0, Maximum = 8, Value = BlockPositionFromSize(32),
+            SmallChange = 0.125, LargeChange = 1, TickFrequency = 0.125
+        };
+        AutomationProperties.SetName(slider, "モザイクの粗さ");
+        AutomationProperties.SetHelpText(slider, "元画像のブロックサイズ 32 px。数値欄で正確に指定できます。");
+        return slider;
+    }
+
+    private static Slider PositionSlider(string accessible)
+    {
+        var slider = Slider(0, 100, 95, accessible);
+        slider.TickFrequency = 0.1;
+        slider.SmallChange = 1;
+        slider.LargeChange = 10;
+        return slider;
+    }
+
     private static Slider Slider(double min, double max, double value, string accessible)
     {
         var slider = new Slider { Minimum = min, Maximum = max, Value = value, TickFrequency = 1, IsSnapToTickEnabled = true };
@@ -646,8 +784,8 @@ internal sealed class ImageDerivativeDialog : Window, IAsyncDisposable
     }
     private static StackPanel PercentControl(string title, Slider slider)
     {
-        var value = new TextBlock { Text = $"{slider.Value:F0}%" };
-        slider.ValueChanged += (_, _) => value.Text = $"{slider.Value:F0}%";
+        var value = new TextBlock { Text = $"{slider.Value:0.#}%" };
+        slider.ValueChanged += (_, _) => value.Text = $"{slider.Value:0.#}%";
         var panel = new StackPanel { Spacing = 4 };
         panel.Children.Add(SectionTitle(title)); panel.Children.Add(slider); panel.Children.Add(value); return panel;
     }

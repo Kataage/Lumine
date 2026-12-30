@@ -16,6 +16,7 @@ on:
       - diagnostic/805-bitmap-lru-warm-product-dec30
       - diagnostic/805-thumbnail-key-product-dec30
       - diagnostic/805-snapshot-guard-product-dec30
+      - diagnostic/805-admission-lifetime-ui-product-dec31
   pull_request:
     branches:
       - develop
