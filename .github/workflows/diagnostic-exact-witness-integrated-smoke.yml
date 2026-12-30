@@ -1,0 +1,82 @@
+name: diagnostic-exact-witness-integrated-smoke
+on:
+  push:
+    branches: [diagnostic/805-lane-integrated-smoke-dec31]
+permissions:
+  contents: read
+jobs:
+  native-image:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Full strict NativeAOT Image and durable ownership
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o artifacts/native-aot-image-smoke -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict publish failed.' }
+          $exe=Join-Path $PWD 'artifacts/native-aot-image-smoke/Lumine.Image.NativeAot.Smoke.exe'
+          foreach ($threshold in @('67108864','84934656')) {
+            $env:VIPS_DISC_THRESHOLD=$threshold
+            $env:LUMINE_EXPECT_DISC_THRESHOLD_BYTES=$threshold
+            foreach ($launch in 1..3) {
+              Write-Host "NativeAOT Image threshold=$threshold launch=$launch"
+              & $exe
+              if ($LASTEXITCODE -ne 0) { throw 'NativeAOT Image smoke failed.' }
+            }
+          }
+  library-filesystem:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict standard library and filesystem plus exact witness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          dotnet build tests/Lumine.Library.Smoke/Lumine.Library.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Library build failed.' }
+          dotnet run --project tests/Lumine.Library.Smoke/Lumine.Library.Smoke.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw 'Library smoke failed.' }
+          dotnet build tests/Lumine.Filesystem.Smoke/Lumine.Filesystem.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Filesystem build failed.' }
+          dotnet run --project tests/Lumine.Filesystem.Smoke/Lumine.Filesystem.Smoke.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw 'Default filesystem smoke failed.' }
+          $root = Join-Path $env:RUNNER_TEMP 'integrated-witness'
+          dotnet run --project tests/Lumine.Filesystem.Smoke/Lumine.Filesystem.Smoke.csproj -c Release --no-build -- --technical-witness "$root/schema"
+          if ($LASTEXITCODE -ne 0) { throw 'Technical witness failed.' }
+          dotnet run --project tests/Lumine.Filesystem.Smoke/Lumine.Filesystem.Smoke.csproj -c Release --no-build -- --deferred-witness "$root/deferred"
+          if ($LASTEXITCODE -ne 0) { throw 'Deferred witness failed.' }
+  managed-app-image:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict managed Image and mounted App regression
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          dotnet build tests/Lumine.Image.Smoke/Lumine.Image.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Image build failed.' }
+          dotnet run --project tests/Lumine.Image.Smoke/Lumine.Image.Smoke.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw 'Managed Image smoke failed.' }
+          dotnet build tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'App build failed.' }
+          dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-build -- --visual-output=artifacts/visual-regression
+          if ($LASTEXITCODE -ne 0) { throw 'App smoke failed.' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: exact-witness-app-visual-${{ github.run_id }}
+          path: artifacts/visual-regression/**
+          if-no-files-found: error
