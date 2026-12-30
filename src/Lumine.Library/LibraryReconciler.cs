@@ -267,9 +267,9 @@ public sealed class LibraryReconciler
 
             try
             {
-                // Generation-only evidence must never cause a whole-file fallback
-                // hash during reconciliation. Keep the existing technical path intact.
-                FileSourceIdentity currentIdentity;
+                // Generation-only evidence retains the original fast-only
+                // contract. Technical witnesses are exact, but are read only
+                // when the metadata token still matches and could hide a change.
                 if (previous.GenerationOnly)
                 {
                     if (!OperatingSystem.IsWindows() ||
@@ -281,17 +281,26 @@ public sealed class LibraryReconciler
                         if ((File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0)
                             throw new IOException("Generation-only source uses a reparse point.");
                     }
-                    using var guard = new FileStream(fullPath, FileMode.Open, FileAccess.Read,
-                        FileShare.Read, bufferSize: 1, FileOptions.RandomAccess);
-                    currentIdentity = FileSourceIdentityProbe.ReadFast(guard, cancellationToken)
-                        ?? throw new IOException("Generation-only fast identity unavailable.");
-                    if (currentIdentity.UsedFullHash || currentIdentity.BytesHashed != 0)
-                        throw new IOException("Generation-only identity must be fast.");
                 }
-                else
-                {
-                    currentIdentity = FileSourceIdentityProbe.Read(fullPath, cancellationToken);
-                }
+
+                using var guard = new FileStream(fullPath, FileMode.Open, FileAccess.Read,
+                    FileShare.Read, bufferSize: previous.GenerationOnly ? 1 : 4096,
+                    previous.GenerationOnly ? FileOptions.RandomAccess : FileOptions.SequentialScan);
+                var currentIdentity = previous.GenerationOnly
+                    ? FileSourceIdentityProbe.ReadFast(guard, cancellationToken)
+                        ?? throw new IOException("Generation-only fast identity unavailable.")
+                    : FileSourceIdentityProbe.Read(guard, cancellationToken);
+                if (previous.GenerationOnly && (currentIdentity.UsedFullHash || currentIdentity.BytesHashed != 0))
+                    throw new IOException("Generation-only identity must be fast.");
+
+                var metadataIdentityChanged = !string.Equals(
+                    previous.SourceIdentity, currentIdentity.Value, StringComparison.Ordinal);
+                var verifiedIdentityChanged = !metadataIdentityChanged
+                    && !previous.GenerationOnly
+                    && previous.VerifiedContentIdentity is { } witness
+                    && !string.Equals(
+                        witness, FileSourceIdentityProbe.ReadContentHash(guard, cancellationToken).Value,
+                        StringComparison.Ordinal);
                 var info = new FileInfo(fullPath);
                 info.Refresh();
 
@@ -319,10 +328,7 @@ public sealed class LibraryReconciler
                                 DateTimeKind.Utc)),
                         ForceSourceRevision =
                             sameStat
-                            && !string.Equals(
-                                previous.SourceIdentity,
-                                currentIdentity.Value,
-                                StringComparison.Ordinal)
+                            && (metadataIdentityChanged || verifiedIdentityChanged)
                     });
             }
             catch (Exception exception)
