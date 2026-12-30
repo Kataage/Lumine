@@ -52,6 +52,8 @@ public sealed record ThumbnailSource(
     string? Format = null,
     string? SourceIdentity = null)
 {
+    public string? VerifiedContentIdentity { get; init; }
+
     public SourceTechnicalMetadata? PersistedMetadata =>
         SourceWidth is > 0
         && SourceHeight is > 0
@@ -70,6 +72,9 @@ public sealed record ThumbnailSource(
                 SourceIdentity!,
                 false,
                 0)
+            {
+                VerifiedContentIdentity = VerifiedContentIdentity
+            }
             : null;
 
     public ThumbnailSource WithMetadata(SourceTechnicalMetadata metadata) =>
@@ -81,7 +86,8 @@ public sealed record ThumbnailSource(
             RawHeight = metadata.RawHeight,
             HasAlpha = metadata.HasAlpha,
             Format = metadata.Format,
-            SourceIdentity = metadata.SourceIdentity
+            SourceIdentity = metadata.SourceIdentity,
+            VerifiedContentIdentity = metadata.VerifiedContentIdentity
         };
 
     private static bool IsSourceIdentity(string? value) =>

@@ -16,6 +16,7 @@ public sealed record SourceTechnicalMetadata(
     long BytesHashed)
 {
     public long EstimatedRgbaBytes => checked((long)Width * Height * 4L);
+    public string? VerifiedContentIdentity { get; init; }
 }
 
 public sealed class ImageSourceSnapshot : IDisposable
@@ -95,7 +96,8 @@ public sealed class ImageSourceSnapshot : IDisposable
         long expectedFileSize,
         long expectedModifiedAtUtcTicks,
         string? expectedSourceIdentity,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool verifyWeakContent = false)
     {
         VipsRuntimePolicy.EnsureConfigured();
         cancellationToken.ThrowIfCancellationRequested();
@@ -141,6 +143,9 @@ public sealed class ImageSourceSnapshot : IDisposable
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            var contentWitness = verifyWeakContent && identity.Kind == FileSourceIdentityKind.WindowsFileId
+                ? FileSourceIdentityProbe.ReadContentHash(guard, cancellationToken).Value
+                : null;
 
             if (BmpFallbackDecoder.LooksLikeBmp(guard))
             {
@@ -164,7 +169,10 @@ public sealed class ImageSourceSnapshot : IDisposable
                     "bmp",
                     identity.Value,
                     identity.UsedFullHash,
-                    identity.BytesHashed);
+                    identity.BytesHashed)
+                {
+                    VerifiedContentIdentity = contentWitness
+                };
 
                 return new ImageSourceSnapshot(
                     fullPath,
@@ -206,7 +214,10 @@ public sealed class ImageSourceSnapshot : IDisposable
                 DetectActualFormat(raw, fullPath),
                 identity.Value,
                 identity.UsedFullHash,
-                identity.BytesHashed);
+                identity.BytesHashed)
+            {
+                VerifiedContentIdentity = contentWitness
+            };
 
             return new ImageSourceSnapshot(
                 fullPath,
@@ -239,7 +250,7 @@ public sealed class ImageSourceSnapshot : IDisposable
             || (FileSourceIdentityProbe.IsValid(expectedVerifiedIdentity)
                 && FileSourceIdentityProbe.GetKind(expectedVerifiedIdentity!) == FileSourceIdentityKind.Sha256);
         return requireHash && kind != FileSourceIdentityKind.Sha256
-            ? FileSourceIdentityProbe.ReadContentHash(_guard, cancellationToken).Value
+            ? Metadata.VerifiedContentIdentity ?? FileSourceIdentityProbe.ReadContentHash(_guard, cancellationToken).Value
             : Metadata.SourceIdentity;
     }
 

@@ -94,9 +94,9 @@ internal sealed class ThumbnailGenerator
         cancellationToken.ThrowIfCancellationRequested();
 
         var metadata = source.PersistedMetadata;
-        if (metadata is null)
+        if (metadata is null || IsWeakMetadata(metadata))
         {
-            metadata = TryGetRememberedMetadata(source);
+            metadata = ResolveRememberedMetadata(source, metadata);
             if (metadata is null)
             {
                 return null;
@@ -136,10 +136,11 @@ internal sealed class ThumbnailGenerator
         ThumbnailCache.ValidateProfile(profile);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var persisted = source.PersistedMetadata;
-        if (persisted is null)
+        var expectedMetadata = source.PersistedMetadata;
+        var persisted = expectedMetadata;
+        if (persisted is null || IsWeakMetadata(persisted))
         {
-            persisted = TryGetRememberedMetadata(source);
+            persisted = ResolveRememberedMetadata(source, expectedMetadata);
             if (persisted is not null)
             {
                 source = source.WithMetadata(persisted);
@@ -168,9 +169,11 @@ internal sealed class ThumbnailGenerator
 
         using var snapshot = OpenSnapshot(
             source,
-            expectedSourceIdentity: null,
+            expectedSourceIdentity: expectedMetadata?.SourceIdentity,
             cancellationToken: cancellationToken,
             phaseProbe: phaseProbe);
+        if (expectedMetadata is not null)
+            EnsureSameMetadata(source.SourcePath, expectedMetadata, snapshot.Metadata);
         RememberMetadata(source, snapshot.Metadata);
         var prepared = source.WithMetadata(snapshot.Metadata);
         var preparedKey = ThumbnailCache.GetCacheKey(prepared, profile);
@@ -286,7 +289,8 @@ internal sealed class ThumbnailGenerator
             source.FileSize,
             source.ModifiedAtUtcTicks,
             expectedSourceIdentity,
-            cancellationToken);
+            cancellationToken,
+            verifyWeakContent: true);
         if (phaseProbe is not null)
         {
             phaseProbe.SourceMetadataMilliseconds +=
@@ -308,6 +312,8 @@ internal sealed class ThumbnailGenerator
                     ref _metadataFastIdentityHits);
                 Interlocked.Increment(
                     ref _metadataWindowsFileIdIdentityHits);
+                if (snapshot.Metadata.VerifiedContentIdentity is not null)
+                    Interlocked.Add(ref _metadataBytesHashed, snapshot.FileSize);
                 break;
 
             case FileSourceIdentityKind.Sha256:
@@ -621,24 +627,39 @@ internal sealed class ThumbnailGenerator
         }
     }
 
+    private static bool IsWeakMetadata(SourceTechnicalMetadata metadata) =>
+        FileSourceIdentityProbe.GetKind(metadata.SourceIdentity) == FileSourceIdentityKind.WindowsFileId;
+
+    private SourceTechnicalMetadata? ResolveRememberedMetadata(
+        ThumbnailSource source, SourceTechnicalMetadata? expected)
+    {
+        var remembered = TryGetRememberedMetadata(source);
+        if (expected is null)
+            return remembered;
+        // The bounded cache establishes verification within this generator's
+        // observed revision lifetime. Do not use persisted weak cache content
+        // before one actual guarded source read in this session.
+        return remembered is not null
+            && remembered.VerifiedContentIdentity is not null
+            && MetadataMatches(expected, remembered)
+                ? remembered : null;
+    }
+
+    private static bool MetadataMatches(SourceTechnicalMetadata expected, SourceTechnicalMetadata actual) =>
+        string.Equals(expected.SourceIdentity, actual.SourceIdentity, StringComparison.OrdinalIgnoreCase)
+        && (expected.VerifiedContentIdentity is null ||
+            string.Equals(expected.VerifiedContentIdentity, actual.VerifiedContentIdentity, StringComparison.Ordinal))
+        && expected.Width == actual.Width && expected.Height == actual.Height
+        && expected.RawWidth == actual.RawWidth && expected.RawHeight == actual.RawHeight
+        && expected.HasAlpha == actual.HasAlpha
+        && string.Equals(expected.Format, actual.Format, StringComparison.OrdinalIgnoreCase);
+
     private static void EnsureSameMetadata(
         string sourcePath,
         SourceTechnicalMetadata expected,
         SourceTechnicalMetadata actual)
     {
-        if (!string.Equals(
-                expected.SourceIdentity,
-                actual.SourceIdentity,
-                StringComparison.OrdinalIgnoreCase)
-            || expected.Width != actual.Width
-            || expected.Height != actual.Height
-            || expected.RawWidth != actual.RawWidth
-            || expected.RawHeight != actual.RawHeight
-            || expected.HasAlpha != actual.HasAlpha
-            || !string.Equals(
-                expected.Format,
-                actual.Format,
-                StringComparison.OrdinalIgnoreCase))
+        if (!MetadataMatches(expected, actual))
         {
             throw new ImageSourceChangedException(
                 sourcePath,

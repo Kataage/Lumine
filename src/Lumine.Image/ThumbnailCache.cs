@@ -45,6 +45,18 @@ public sealed class ThumbnailCache
             System.Globalization.CultureInfo.InvariantCulture,
             $"{GeneratorVersion}|{source.AssetId}|{source.SourceRevision}|{source.FileSize}|{source.ModifiedAtUtcTicks}|{source.SourceIdentity ?? "-"}|{profile.Id}|{profile.Version}|{profile.MaxWidth}|{profile.MaxHeight}|{profile.Quality}|linear={profile.LinearLight}");
 
+        // Only witnessed weak sources use a distinct cache identity. Legacy
+        // and journal-backed canonical v4 keys remain byte-for-byte unchanged.
+        if (source.VerifiedContentIdentity is { } verified)
+        {
+            if (!FileSourceIdentityProbe.IsValid(verified)
+                || FileSourceIdentityProbe.GetKind(verified) != FileSourceIdentityKind.Sha256
+                || !FileSourceIdentityProbe.IsValid(source.SourceIdentity)
+                || FileSourceIdentityProbe.GetKind(source.SourceIdentity!) != FileSourceIdentityKind.WindowsFileId)
+                throw new ArgumentException("Invalid technical content witness.", nameof(source));
+            payload += "|verified=" + verified;
+        }
+
         // Keep the version-4 canonical payload and UTF-8 replacement behavior
         // identical. Common source identities fit in a small bounded stack
         // buffer; unusually long profile/identity strings use the old encoding.
