@@ -283,6 +283,7 @@ try
 {
     ThumbnailKeyContractSmoke.Run();
     await ThumbnailAdmissionLifetimeSmoke.RunAsync(root);
+    await ColdWitnessOwnershipSmoke.RunAsync(root);
     await ImageDerivativeSmoke.RunAsync(root, includeLarge: false);
 
     var plainPath = Path.Combine(

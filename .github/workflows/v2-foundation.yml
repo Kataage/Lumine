@@ -18,6 +18,7 @@ on:
       - diagnostic/805-snapshot-guard-product-dec30
       - diagnostic/805-admission-lifetime-ui-product-dec31
       - diagnostic/805-admission-narrow-ui-product-dec31
+      - diagnostic/805-exact-witness-final-dec31
   pull_request:
     branches:
       - develop
@@ -411,6 +412,16 @@ jobs:
 
       - name: Windows filesystem sync smoke test
         run: dotnet run --project tests/Lumine.Filesystem.Smoke/Lumine.Filesystem.Smoke.csproj -c Release --no-build
+
+      - name: Exact weak-content schema and deferred filesystem verification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'lumine-exact-content-witness'
+          dotnet run --project tests/Lumine.Filesystem.Smoke/Lumine.Filesystem.Smoke.csproj -c Release --no-build -- --technical-witness "$root/schema"
+          if ($LASTEXITCODE -ne 0) { throw 'Technical witness contract failed.' }
+          dotnet run --project tests/Lumine.Filesystem.Smoke/Lumine.Filesystem.Smoke.csproj -c Release --no-build -- --deferred-witness "$root/deferred"
+          if ($LASTEXITCODE -ne 0) { throw 'Deferred content witness contract failed.' }
 
       - name: Generate filesystem sync benchmark
         run: dotnet run --project tools/Lumine.Filesystem.Benchmarks/Lumine.Filesystem.Benchmarks.csproj -c Release --no-build -- --count 128 --output artifacts/benchmarks/filesystem-sync.json
