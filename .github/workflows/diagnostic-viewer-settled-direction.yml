@@ -1,0 +1,53 @@
+name: diagnostic-viewer-settled-direction
+
+on:
+  push:
+    branches: [diagnostic/805-settled-direction-dec30]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-direction:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict build of unchanged Viewer product and diagnostic benchmark
+        shell: pwsh
+        run: |
+          dotnet build tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Measure direction after identical far seek and fixed dwell
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = New-Item -ItemType Directory -Path artifacts/settled-direction
+          $trials = @(
+            @(200,'forward'), @(200,'reverse'), @(800,'reverse'), @(800,'forward'),
+            @(800,'forward'), @(800,'reverse'), @(200,'reverse'), @(200,'forward'),
+            @(200,'forward'), @(200,'reverse'), @(800,'reverse'), @(800,'forward')
+          )
+          $i = 0
+          foreach ($trial in $trials) {
+            $i++
+            $dwell = [int]$trial[0]
+            $direction = [string]$trial[1]
+            $stem = Join-Path $root.FullName "$i-$dwell-$direction"
+            Write-Host "Trial $i dwell=$dwell direction=$direction"
+            dotnet run --project tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj -c Release --no-build -- --count 10000 --prefetch-rows 2 --settled-dwell-ms $dwell --settled-probe-direction $direction --output "$stem.json" | Tee-Object -FilePath "$stem.txt"
+            if ($LASTEXITCODE -ne 0) { throw "Diagnostic benchmark failed: $i" }
+            $lines = Get-Content "$stem.txt"
+            if (@($lines | Where-Object { $_ -match '^\[settled-direction\]' }).Count -ne 1 -or @($lines | Where-Object { $_ -match '^\[settled-step\]' }).Count -ne 3) { throw "Missing exact diagnostic observations: $i" }
+          }
+      - name: Preserve directional measurements
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: viewer-settled-direction-${{ github.run_id }}
+          path: artifacts/settled-direction/
+          if-no-files-found: warn
+          retention-days: 14
