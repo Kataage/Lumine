@@ -1,0 +1,62 @@
+name: diagnostic-cancelled-admission
+on:
+  push:
+    branches: [diagnostic/805-cancelled-admission-ab-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-native-cancelled-admission:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: NativeAOT exact paired builds and real snapshot witnesses
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'cancelled-admission-ab'
+          $project = 'tests/Lumine.Image.NativeAot.Smoke'
+          $original = $PWD.Path
+          New-Item -ItemType Directory $root | Out-Null
+          New-Item -ItemType Directory artifacts/cancelled-admission | Out-Null
+          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='6c7cda9975c942d151c38ab37b1cde3c72406180'})) {
+            $checkout = Join-Path $root $arm.Name
+            git worktree add --detach $checkout $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $checkout rev-parse HEAD) -ne $arm.Sha) { throw 'Exact checkout failed.' }
+            foreach ($file in @('Program.cs','CancelledAdmissionProbe.cs')) {
+              Copy-Item "$original/$project/$file" "$checkout/$project/$file"
+              if ((Get-FileHash "$original/$project/$file").Hash -ne (Get-FileHash "$checkout/$project/$file").Hash) { throw 'Harness differs.' }
+            }
+            Push-Location $checkout
+            dotnet publish "$project/Lumine.Image.NativeAot.Smoke.csproj" -c Release -r win-x64 --self-contained true -o "$root/$($arm.Name)-published" -warnaserror
+            if ($LASTEXITCODE -ne 0) { throw 'Strict publish failed.' }
+            Pop-Location
+          }
+          & "$root/A-published/Lumine.Image.NativeAot.Smoke.exe" --cancelled-admission-probe prepare "$root/input"
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture preparation failed.' }
+          $i = 0
+          $digests = @()
+          foreach ($arm in @('A','B','B','A')) {
+            $i++
+            $log = "artifacts/cancelled-admission/$i-$arm.txt"
+            Write-Host "[cancelled-admission-ab] sample=$i arm=$arm"
+            & "$root/$arm-published/Lumine.Image.NativeAot.Smoke.exe" --cancelled-admission-probe probe "$root/input" | Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { throw 'Snapshot witness failed.' }
+            $raw = Get-Content $log -Raw
+            if ($raw -notmatch '\[cancelled-admission\] exact live output, cancelled work and complete drain PASS') { throw 'Missing drain witness.' }
+            if ($raw -notmatch '\[cancelled-admission-input\] digest=([a-f0-9,]+)') { throw 'Missing exact seven-file encoded digest.' }
+            $digests += $Matches[1]
+          }
+          if (($digests | Sort-Object -Unique).Count -ne 1) { throw 'Exact source or metadata parity failed.' }
+          Write-Host '[cancelled-admission-ab] exact encoded identity across A/B/B/A PASS'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: cancelled-admission-ab-${{ github.run_id }}
+          path: artifacts/cancelled-admission/
+          if-no-files-found: error
