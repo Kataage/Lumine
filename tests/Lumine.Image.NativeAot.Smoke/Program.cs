@@ -220,6 +220,12 @@ static async Task VerifyNonDefaultStripeFallsBackToRandomAsync(
         $"NativeAOT large plain PNG non-default stripe: Adaptive->Random fallback, digest={adaptiveDigest}");
 }
 
+if (args.Length == 3 && args[0] == "--admission-throughput")
+{
+    await AdmissionLifetimeThroughputProbe.RunAsync(args[1], args[2]);
+    return;
+}
+
 if (args.Length != 0 && args[0] == "--metadata-diagnostics")
 {
     Lumine.Image.MetadataExperiment.MetadataResourceComparison.Run(args);
