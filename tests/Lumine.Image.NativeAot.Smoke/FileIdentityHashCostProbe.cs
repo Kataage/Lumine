@@ -75,11 +75,11 @@ internal static class FileIdentityHashCostProbe
         // BLAKE3-team/BLAKE3 test_vectors/test_vectors.json first 32 bytes.
         (int Size,string Expected)[] vectors=[
             (0,"af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"),
-            (1,"2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213c3"),
-            (1023,"10108970eeda3eb932baac1428c7a2163b0e924c9a9e25b35bba72b28f70bd11a"),
-            (1024,"42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af71"),
+            (1,"2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213"),
+            (1023,"10108970eeda3eb932baac1428c7a2163b0e924c9a9e25b35bba72b28f70bd11"),
+            (1024,"42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7"),
             (1025,"d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444"),
-            (102400,"bc3e3d41a1146b069abffad3c0d44860cf664390afce4d9661f7902e7943e085e")];
+            (102400,"bc3e3d41a1146b069abffad3c0d44860cf664390afce4d9661f7902e7943e085")];
         foreach(var (size,expected) in vectors)
         {
             var data=new byte[size];
