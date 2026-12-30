@@ -1,0 +1,55 @@
+name: diagnostic-queued-promotion-witness
+on:
+  push:
+    branches: [diagnostic/805-queued-promotion-witness-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-source-queue:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict exact product build with source-only queue witness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet build tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict diagnostic build failed.' }
+      - name: Observe same-request foreground promotion after background queue admission
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $env:RUNNER_TEMP "queued-promotion-$env:GITHUB_RUN_ID"
+          $out = New-Item -ItemType Directory -Path artifacts/queued-promotion
+          $tool = 'tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj'
+          dotnet run --project $tool -c Release --no-build -- --queued-promotion-root $fixture --queued-promotion-prepare 1
+          if ($LASTEXITCODE -ne 0) { throw 'Preparation failed.' }
+          $json = Join-Path $out.FullName 'witness.json'
+          dotnet run --project $tool -c Release --no-build -- --queued-promotion-root $fixture --output $json
+          if ($LASTEXITCODE -ne 0) { throw 'Source queue witness failed.' }
+          dotnet run --project $tool -c Release --no-build -- --queued-promotion-root $fixture --queued-promotion-verify 1
+          if ($LASTEXITCODE -ne 0) { throw 'Original fixture integrity failed.' }
+          $trials = @(Get-Content $json -Raw | ConvertFrom-Json)
+          if ($trials.Count -ne 8) { throw 'Incomplete witness.' }
+          foreach ($trial in $trials) {
+            $target = @($trial.provider.Requests | Where-Object { $_.Id -eq $trial.target })
+            if ($target.Count -ne 1 -or $target[0].Status -ne 0 -or $null -eq $target[0].Phases) { throw 'Target duplicated, failed or phase evidence missing.' }
+            $t = $target[0]
+            $start = [double]$t.StartMs + [double]$t.Phases.QueueAdmissionMilliseconds + [double]$t.Phases.WorkerQueueMilliseconds
+            $overtakes = @($trial.provider.Requests | Where-Object {
+              $_.Id -in $trial.postPromotionForegroundIds -and $_.Status -eq 0 -and
+              ([double]$_.StartMs + [double]$_.Phases.QueueAdmissionMilliseconds + [double]$_.Phases.WorkerQueueMilliseconds) -lt $start
+            })
+            Write-Host "[source-witness] trial=$($trial.trial) eligible=$($trial.eligible) target_priority=$($t.Priority) target_queue_ms=$($t.Phases.WorkerQueueMilliseconds) later_foreground_starts_before_target=$($overtakes.Count)"
+          }
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: queued-promotion-witness-${{ github.run_id }}
+          path: artifacts/queued-promotion/
+          if-no-files-found: error
+          retention-days: 14

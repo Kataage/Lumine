@@ -22,6 +22,14 @@ internal static class Program
         var output = ReadOption(args, "--output")
             ?? Path.Combine("artifacts", "benchmarks", "viewer-100000.json");
 
+        if (ReadOption(args, "--queued-promotion-root") is { } queueRoot)
+        {
+            await QueuedPromotionProbe.RunAsync(queueRoot, output,
+                ReadOption(args, "--queued-promotion-prepare") == "1",
+                ReadOption(args, "--queued-promotion-verify") == "1");
+            return;
+        }
+
         var captureFrameOutput = ReadOption(args, "--frame-output");
         if (captureFrameOutput is not null
             && !captureFrameOutput.EndsWith(
