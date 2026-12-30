@@ -183,12 +183,12 @@ public sealed class ImageSourceSnapshot : IDisposable
             var orientation = ReadOrientation(raw);
             var hasEmbeddedIcc = raw.Contains("icc-profile-data");
             var decodedSourceBytes = EstimateDecodedSourceBytes(raw);
-            var format = DetectActualFormat(raw, fullPath);
+            var format = DetectActualFormat(raw, fullPath, out var isPngLoader);
             // With no orientation field, libvips autorot is an identity
             // copy (including a metadata-copy graph) on an ordinary PNG.
             // Only dimensions/alpha are needed here; actual image rendering
             // still uses the existing native autorotation pipeline.
-            using var oriented = format == "png"
+            using var oriented = isPngLoader
                 && orientation == 1
                 && !raw.Contains("orientation")
                     ? null
@@ -315,8 +315,10 @@ public sealed class ImageSourceSnapshot : IDisposable
 
     private static string DetectActualFormat(
         NetVips.Image image,
-        string path)
+        string path,
+        out bool isPngLoader)
     {
+        isPngLoader = false;
         string? loader = null;
 
         try
@@ -338,6 +340,7 @@ public sealed class ImageSourceSnapshot : IDisposable
 
             if (normalized.Contains("png", StringComparison.Ordinal))
             {
+                isPngLoader = true;
                 return "png";
             }
 
