@@ -60,6 +60,8 @@ public sealed record ViewerAsset(
     string? StatusLabel = null,
     string? ColorLabel = null)
 {
+    public string? VerifiedContentIdentity { get; init; }
+
     public ViewerSourceTechnicalMetadata? PersistedSourceMetadata =>
         Width is > 0
         && Height is > 0
@@ -77,6 +79,9 @@ public sealed record ViewerAsset(
                 HasAlpha.Value,
                 Format!,
                 SourceIdentity!)
+            {
+                VerifiedContentIdentity = VerifiedContentIdentity
+            }
             : null;
 }
 
@@ -94,6 +99,8 @@ public sealed record ViewerSourceTechnicalMetadata(
     string Format,
     string SourceIdentity)
 {
+    public string? VerifiedContentIdentity { get; init; }
+
     public long EstimatedRgbaBytes =>
         checked((long)Width * Height * 4L);
 }

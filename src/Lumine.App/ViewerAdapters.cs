@@ -54,7 +54,10 @@ internal sealed class LibraryViewerPageSource : IViewerPageSource
                 asset.SourceIdentity,
                 asset.RawWidth,
                 asset.RawHeight,
-                asset.HasAlpha))
+                asset.HasAlpha)
+            {
+                VerifiedContentIdentity = asset.VerifiedContentIdentity
+            })
             .ToArray();
 
         ViewerPageCursor? next = page.NextCursor is { } nextCursor
@@ -271,7 +274,10 @@ internal sealed class LibraryViewerQueryPageSource : IViewerPageSource, IDisposa
             asset.Rating,
             asset.Favorite,
             asset.StatusLabel,
-            asset.ColorLabel);
+            asset.ColorLabel)
+        {
+            VerifiedContentIdentity = asset.VerifiedContentIdentity
+        };
 
     private static AssetQueryCursor ToLibraryCursor(
         AssetSortOrder sortOrder,
@@ -712,7 +718,10 @@ internal static class ViewerImageMetadataBridge
             metadata?.RawHeight,
             metadata?.HasAlpha,
             metadata?.Format,
-            metadata?.SourceIdentity);
+            metadata?.SourceIdentity)
+        {
+            VerifiedContentIdentity = metadata?.VerifiedContentIdentity
+        };
     }
 
     public static ViewerSourceTechnicalMetadata? ToViewerMetadata(
@@ -728,7 +737,10 @@ internal static class ViewerImageMetadataBridge
                 metadata.RawHeight,
                 metadata.HasAlpha,
                 metadata.Format,
-                metadata.SourceIdentity);
+                metadata.SourceIdentity)
+            {
+                VerifiedContentIdentity = metadata.VerifiedContentIdentity
+            };
 
     public static ValueTask<(ThumbnailResult Result, ViewerAsset Asset)>
         RequestThumbnailWithRepairAsync(
@@ -905,7 +917,9 @@ internal static class ViewerImageMetadataBridge
             && string.Equals(
                 existing.SourceIdentity,
                 metadata.SourceIdentity,
-                StringComparison.Ordinal))
+                StringComparison.Ordinal)
+            && (metadata.VerifiedContentIdentity is null ||
+                string.Equals(existing.VerifiedContentIdentity, metadata.VerifiedContentIdentity, StringComparison.Ordinal)))
         {
             RememberPersisted(
                 library.DatabasePath,
@@ -932,7 +946,10 @@ internal static class ViewerImageMetadataBridge
             metadata.RawHeight,
             metadata.HasAlpha,
             metadata.Format,
-            metadata.SourceIdentity);
+            metadata.SourceIdentity)
+        {
+            VerifiedContentIdentity = metadata.VerifiedContentIdentity
+        };
 
         while (true)
         {
@@ -1104,7 +1121,10 @@ internal static class ViewerImageMetadataBridge
             asset.SourceIdentity,
             asset.RawWidth,
             asset.RawHeight,
-            asset.HasAlpha);
+            asset.HasAlpha)
+        {
+            VerifiedContentIdentity = asset.VerifiedContentIdentity
+        };
 
     // Always called under PersistedMetadataGate, jointly with write election.
     private static bool IsRememberedLocked(PersistedMetadataKey key)
@@ -1167,6 +1187,7 @@ internal static class ViewerImageMetadataBridge
         long FileSize,
         long ModifiedAtUtcTicks,
         string SourceIdentity,
+        string? VerifiedContentIdentity,
         int Width,
         int Height,
         int RawWidth,
@@ -1187,6 +1208,7 @@ internal static class ViewerImageMetadataBridge
                 asset.FileSize,
                 asset.ModifiedAtUtcTicks,
                 metadata.SourceIdentity,
+                metadata.VerifiedContentIdentity,
                 metadata.Width,
                 metadata.Height,
                 metadata.RawWidth,
