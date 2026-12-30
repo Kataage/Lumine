@@ -1,0 +1,56 @@
+name: diagnostic-admission-lifetime-race
+on:
+  push:
+    branches: [diagnostic/805-admission-lifetime-race-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-native-admission-dispose-race:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Same-runner strict baseline and candidate NativeAOT builds
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'admission-dispose-race'
+          $project = 'tests/Lumine.Image.NativeAot.Smoke'
+          $original = $PWD.Path
+          New-Item -ItemType Directory $root | Out-Null
+          New-Item -ItemType Directory artifacts/dispose-race | Out-Null
+          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='dd5167be6267a3f210096fd5333784901cc180ea'})) {
+            $checkout = Join-Path $root $arm.Name
+            git worktree add --detach $checkout $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $checkout rev-parse HEAD) -ne $arm.Sha) { throw 'Exact checkout failed.' }
+            foreach ($file in @('Program.cs','AdmissionDisposeProbe.cs')) {
+              Copy-Item "$original/$project/$file" "$checkout/$project/$file"
+              if ((Get-FileHash "$original/$project/$file").Hash -ne (Get-FileHash "$checkout/$project/$file").Hash) { throw 'Harness differs.' }
+            }
+            Push-Location $checkout
+            dotnet publish "$project/Lumine.Image.NativeAot.Smoke.csproj" -c Release -r win-x64 --self-contained true -o "$root/$($arm.Name)-published" -warnaserror
+            if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
+            Pop-Location
+          }
+          $i = 0
+          foreach ($arm in @('A','B','B','A')) {
+            $i++
+            Write-Host "[admission-dispose-ab] sample=$i arm=$arm"
+            $log = "artifacts/dispose-race/$i-$arm.txt"
+            & "$root/$arm-published/Lumine.Image.NativeAot.Smoke.exe" --admission-dispose-probe "$root/input" | Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { throw 'Teardown diagnostic failed.' }
+            $summary = @(Get-Content $log | Where-Object { $_ -match '^\[admission-dispose-summary\]' })
+            if ($summary.Count -ne 4) { throw 'Missing four scenario summaries.' }
+            if ($arm -eq 'B' -and @($summary | Where-Object { $_ -notmatch 'unexpectedDisposed=0 drained=64' }).Count -ne 0) { throw 'Candidate admission lifetime leaked an unexpected disposal exception.' }
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: admission-dispose-race-${{ github.run_id }}
+          path: artifacts/dispose-race/
+          if-no-files-found: error
