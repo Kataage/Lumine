@@ -179,17 +179,9 @@ internal sealed class ThumbnailGenerator
         // Persisted and already-witnessed inputs keep the proof-first cache path.
         // One opportunistic lane across generators; no caller waits for it.
         if (_allowColdWitnessOverlap && expectedMetadata is null
-            && source.FileSize >= 8L * 1024 * 1024
-            && Interlocked.CompareExchange(ref _coldWitnessLane, 1, 0) == 0)
+            && source.FileSize >= 8L * 1024 * 1024)
         {
-            try
-            {
-                return GenerateColdWithWitness(source, profile, phaseProbe, cancellationToken);
-            }
-            finally
-            {
-                Volatile.Write(ref _coldWitnessLane, 0);
-            }
+            return GenerateColdWithWitness(source, profile, phaseProbe, cancellationToken);
         }
 
         ImageSourceSnapshot snapshot;
@@ -287,11 +279,56 @@ internal sealed class ThumbnailGenerator
                     }
                 }
 
+                // Claim the single hash lane only after the guarded header
+                // and generation gate. If occupied, verify in this existing
+                // native worker as usual; no task or additional wait is created.
+                if (Interlocked.CompareExchange(ref _coldWitnessLane, 1, 0) != 0)
+                {
+                    phaseProbe?.SetPhase(ThumbnailWorkPhase.SourceMetadata);
+                    var hashStarted = Stopwatch.GetTimestamp();
+                    var exact = metadata with
+                    {
+                        VerifiedContentIdentity = snapshot.GetVerifiedContentIdentity(cancellationToken)
+                    };
+                    Interlocked.Add(ref _metadataBytesHashed, snapshot.FileSize);
+                    if (phaseProbe is not null)
+                        phaseProbe.SourceMetadataMilliseconds += Stopwatch.GetElapsedTime(hashStarted).TotalMilliseconds;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    RememberMetadata(source, exact);
+                    var exactSource = source.WithMetadata(exact);
+                    var exactKey = ThumbnailCache.GetCacheKey(exactSource, profile);
+                    var exactHit = TryOpenValid(exactKey, cancellationToken);
+                    if (exactHit is not null)
+                    {
+                        Interlocked.Increment(ref _cacheHits);
+                        return exactHit with { SourceMetadata = exact };
+                    }
+
+                    Interlocked.Increment(ref _cacheMisses);
+                    return Generate(exactSource, exact, profile, exactKey, snapshot,
+                        phaseProbe, cancellationToken);
+                }
+
                 Interlocked.Increment(ref _cacheMisses);
-                // The snapshot remains owned until both native evaluation and
-                // full-byte hashing have terminated; neither may outlive it.
+                // Hold the guarded snapshot through both operations, but the
+                // opportunistic lane owns only the hash, not the entire decode.
+                // Releasing it as soon as the hash ends allows another existing
+                // native worker to use it without increasing hash concurrency.
+                Task<string> witness;
+                try
+                {
+                    witness = Task.Run(() =>
+                    {
+                        try { return snapshot.GetVerifiedContentIdentity(cancellationToken); }
+                        finally { Volatile.Write(ref _coldWitnessLane, 0); }
+                    }, CancellationToken.None);
+                }
+                catch
+                {
+                    Volatile.Write(ref _coldWitnessLane, 0);
+                    throw;
+                }
                 Interlocked.Increment(ref _coldWitnessOverlaps);
-                var witness = Task.Run(() => snapshot.GetVerifiedContentIdentity(cancellationToken), CancellationToken.None);
                 SourceTechnicalMetadata CompleteWitness()
                 {
                     var waitStarted = Stopwatch.GetTimestamp();
