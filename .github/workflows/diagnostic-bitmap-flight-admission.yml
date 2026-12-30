@@ -1,0 +1,163 @@
+name: diagnostic-bitmap-flight-admission
+on:
+  push:
+    branches: [diagnostic/805-bitmap-flight-admission-ab-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-cache-ab:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict build, exact real cache witness and full Viewer smoke per arm
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "bitmap-flight-$env:GITHUB_RUN_ID")
+          $out = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'artifacts/bitmap-flight')
+          $tool = 'tests/Lumine.Viewer.Smoke'
+          foreach ($arm in @(@{Name='A';Sha='f3176d73e63daa930f1c303102fe06c24b596970'},@{Name='B';Sha='e775d78a6fadf773f332c056dbf3d54b0c7bb383'})) {
+            $path = Join-Path $root.FullName $arm.Name
+            git worktree add --detach $path $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact cache worktree failed.' }
+            $program = if ($arm.Name -eq 'A') { 'tests/research/bitmap-singleflight-baseline/Program.cs' } else { "$tool/Program.cs" }
+            Copy-Item $program (Join-Path $path "$tool/Program.cs")
+            Copy-Item "$tool/BitmapCacheWitness.cs" (Join-Path $path "$tool/BitmapCacheWitness.cs")
+            if ((Get-FileHash "$tool/BitmapCacheWitness.cs").Hash -ne (Get-FileHash (Join-Path $path "$tool/BitmapCacheWitness.cs")).Hash) { throw 'Witness source mismatch.' }
+            Push-Location $path
+            try {
+              dotnet build "$tool/Lumine.Viewer.Smoke.csproj" -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Strict Viewer build failed.' }
+              dotnet run --project "$tool/Lumine.Viewer.Smoke.csproj" -c Release --no-build
+              if ($LASTEXITCODE -ne 0) { throw 'Unchanged Viewer smoke or candidate specific test failed.' }
+              $env:LUMINE_BITMAP_CACHE_WITNESS = 'witness'
+              try {
+                dotnet run --project "$tool/Lumine.Viewer.Smoke.csproj" -c Release --no-build | Tee-Object -FilePath (Join-Path $out.FullName "$($arm.Name)-witness.txt")
+                if ($LASTEXITCODE -ne 0) { throw 'Controlled cache witness failed.' }
+              } finally { Remove-Item Env:LUMINE_BITMAP_CACHE_WITNESS -ErrorAction SilentlyContinue }
+            } finally { Pop-Location }
+          }
+          $a = (Get-Content (Join-Path $out.FullName 'A-witness.txt') | Where-Object { $_ -match '^\[bitmap-duplicate\]' })
+          $b = (Get-Content (Join-Path $out.FullName 'B-witness.txt') | Where-Object { $_ -match '^\[bitmap-duplicate\]' })
+          if ($a -notmatch 'limit=2 overlapped=True calls=2 entries=1 bytes=4' -or $b -notmatch 'limit=2 overlapped=False calls=1 entries=1 bytes=4') { throw 'Exact controlled duplicate evidence failed or host is inconclusive.' }
+          Write-Host '[singleflight-ab] two concurrent decodes -> one exact resident identity PASS'
+      - name: Counterbalanced unrelated-key overhead with same capacity and unchanged decoder
+        shell: pwsh
+        env:
+          LUMINE_BITMAP_CACHE_WITNESS: lru
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "bitmap-flight-$env:GITHUB_RUN_ID"
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts/bitmap-flight'
+          $i = 0
+          foreach ($arm in @('A','B','B','A')) {
+            $i++
+            Push-Location (Join-Path $root $arm)
+            try {
+              Write-Host "[bitmap-flight-ab] round=$i arm=$arm"
+              $log = Join-Path $out "$i-$arm.txt"
+              dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release --no-build | Tee-Object -FilePath $log
+              if ($LASTEXITCODE -ne 0) { throw 'Unique identity probe failed.' }
+              if (@(Get-Content $log | Where-Object { $_ -match '^\[bitmap-lru\]' }).Count -ne 2) { throw 'Missing both capacities.' }
+            } finally { Pop-Location }
+          }
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: bitmap-singleflight-ab-${{ github.run_id }}
+          path: artifacts/bitmap-flight/
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-mounted-decode-accounting:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Exact product worktrees with matched test-only decode counters
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "flight-mounted-$env:GITHUB_RUN_ID")
+          $out = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'artifacts/flight-mounted')
+          $tool = 'tools/Lumine.Viewer.Benchmarks'
+          foreach ($arm in @(@{Name='A';Sha='f3176d73e63daa930f1c303102fe06c24b596970'},@{Name='B';Sha='e775d78a6fadf773f332c056dbf3d54b0c7bb383'})) {
+            $path = Join-Path $root.FullName $arm.Name
+            git worktree add --detach $path $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact worktree failed.' }
+            foreach ($file in @('Program.cs','BurstDensityProbe.cs','FrozenBurstResidency.cs','HeavyProvider.cs','LiveDensityProbe.cs')) {
+              Copy-Item "$tool/$file" (Join-Path $path "$tool/$file")
+              if ((Get-FileHash "$tool/$file").Hash -ne (Get-FileHash (Join-Path $path "$tool/$file")).Hash) { throw 'Diagnostic source differs.' }
+            }
+            # Both variants add the same cumulative counters only. No
+            # product build or delivered ZIP contains the instrumentation.
+            $expected = if ($arm.Name -eq 'A') { '746d0f7accc3c05710c71fa34638169c1bcf425d' } else { '2515606e310ca4ea26aed98414ede53c06932864' }
+            $actual = git -C $path hash-object src/Lumine.Viewer/DecodedBitmapCache.cs
+            if ($actual -ne $expected) { throw 'Unexpected production source before counter instrumentation.' }
+            Copy-Item "tests/research/bitmap-flight-counter/$($arm.Name)/DecodedBitmapCache.cs" (Join-Path $path 'src/Lumine.Viewer/DecodedBitmapCache.cs')
+            Push-Location $path
+            try {
+              dotnet build "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Strict mounted benchmark build failed.' }
+            } finally { Pop-Location }
+          }
+          Push-Location (Join-Path $root.FullName 'A')
+          try {
+            dotnet run --project "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release --no-build -- --live-density-root (Join-Path $root.FullName 'fixtures') --live-density-prepare-only 1
+            if ($LASTEXITCODE -ne 0) { throw 'Mounted fixture creation failed.' }
+          } finally { Pop-Location }
+      - name: Counterbalanced real source and bitmap decode accounting under mounted input
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "flight-mounted-$env:GITHUB_RUN_ID"
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts/flight-mounted'
+          $tool = 'tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj'
+          $i = 0
+          foreach ($mode in @('fixed','switch','fixed','fixed','switch','fixed','switch','fixed','fixed','switch','fixed','fixed')) {
+            $i++
+            $arms = if ($i % 2 -eq 1) { @('A','B') } else { @('B','A') }
+            foreach ($arm in $arms) {
+              Push-Location (Join-Path $root $arm)
+              try {
+                $json = Join-Path $out "$i-$mode-$arm.json"
+                $extra = @(); if ($mode -eq 'fixed') { $extra = @('--burst-density-start','immediate') }
+                Write-Host "[flight-mounted] pair=$i mode=$mode arm=$arm"
+                dotnet run --project $tool -c Release --no-build -- --burst-density-root (Join-Path $root 'fixtures') --burst-density-mode $mode --burst-density-trace 0 --output $json @extra
+                if ($LASTEXITCODE -ne 0) { throw 'Mounted diagnostic failed.' }
+                $d = Get-Content $json -Raw | ConvertFrom-Json
+                if (-not $d.drained -or -not $d.geometry_verified -or $d.ThumbnailRequestsFailed -ne 0 -or $d.TileLoadFailures -ne 0 -or $d.steps.Count -ne 28) { throw 'Mounted acceptance failed.' }
+                $frames = @($d.steps | ForEach-Object { $_.First } | Where-Object { $_ -and $_.ExpectedToken -eq $_.ObservedToken })
+                $cells = @($frames | ForEach-Object { $_.Cells })
+                $correct = @($cells | Where-Object { $_.State -eq 'correct' }).Count
+                $blank = @($cells | Where-Object { $_.State -eq 'blank' }).Count
+                $other = $cells.Count - $correct - $blank
+                $account = $d.cache.decode_accounting
+                if ($null -eq $account -or $account.ActualDecodeCalls -le 0 -or ($arm -eq 'B' -and $account.RacedDecodedBitmaps -ne 0)) { throw 'Decode accounting absent or duplicate decode remained.' }
+                Write-Host "[flight-mounted-summary] pair=$i arm=$arm mode=$mode validated_frames=$($frames.Count) correct=$correct blank=$blank other=$other calls=$($account.ActualDecodeCalls) raced=$($account.RacedDecodedBitmaps) capacity_discarded=$($account.CapacityDiscardedBitmaps) joined=$($account.JoinedDecodeWaiters)"
+              } finally { Pop-Location }
+            }
+          }
+          Push-Location (Join-Path $root 'A')
+          try {
+            dotnet run --project $tool -c Release --no-build -- --live-density-root (Join-Path $root 'fixtures') --live-density-verify-only 1
+            if ($LASTEXITCODE -ne 0) { throw 'Shared source integrity failed.' }
+          } finally { Pop-Location }
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: bitmap-flight-mounted-${{ github.run_id }}
+          path: artifacts/flight-mounted/
+          if-no-files-found: error
+          retention-days: 14
