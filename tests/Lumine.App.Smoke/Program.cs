@@ -155,6 +155,12 @@ static void WriteBmp24(
     File.WriteAllBytes(path, bytes);
 }
 
+if (args.Any(static arg => arg.StartsWith("--product-promotion=", StringComparison.Ordinal)))
+{
+    await ProductPromotionProbe.RunAsync(args);
+    return;
+}
+
 TagDictionaryKeySmoke.Run();
 GenerationMetadataCoordinatorSmoke.RunAsync().GetAwaiter().GetResult();
 

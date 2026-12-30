@@ -1,0 +1,85 @@
+name: diagnostic-product-promotion-db
+on:
+  push:
+    branches: [diagnostic/805-product-promotion-db-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-product-ab:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Exact product A and B with identical opt-in App smoke diagnostic
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "product-promotion-$env:GITHUB_RUN_ID")
+          $out = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'artifacts/product-promotion')
+          $tool = 'tests/Lumine.App.Smoke'
+          foreach ($arm in @(@{Name='A';Sha='766ec3219b909b8689404672bd63c0dee5b0ce2c'},@{Name='B';Sha='af8311799f05cd652f43d5b3d23a4ca9ad78416f'})) {
+            $path = Join-Path $root.FullName $arm.Name
+            git worktree add --detach $path $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact product worktree failed.' }
+            foreach ($file in @('Program.cs','ProductPromotionProbe.cs')) {
+              Copy-Item "$tool/$file" (Join-Path $path "$tool/$file")
+              if ((Get-FileHash "$tool/$file").Hash -ne (Get-FileHash (Join-Path $path "$tool/$file")).Hash) { throw 'Probe mismatch.' }
+            }
+            Push-Location $path
+            try {
+              dotnet build "$tool/Lumine.App.Smoke.csproj" -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Strict product probe build failed.' }
+            } finally { Pop-Location }
+          }
+          Push-Location (Join-Path $root.FullName 'A')
+          try {
+            dotnet run --project "$tool/Lumine.App.Smoke.csproj" -c Release --no-build -- --product-promotion=prepare "--product-promotion-root=$(Join-Path $root.FullName 'fixtures')" | Tee-Object -FilePath (Join-Path $out.FullName 'inputs.txt')
+            if ($LASTEXITCODE -ne 0) { throw 'Fixture preparation failed.' }
+          } finally { Pop-Location }
+      - name: Actual adapter, cold catalog SQLite commit, and 20 MB identical input comparison
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "product-promotion-$env:GITHUB_RUN_ID"
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts/product-promotion'
+          $tool = 'tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj'
+          $i = 0; $reference = $null
+          foreach ($arm in @('A','B','B','A')) {
+            $i++
+            Push-Location (Join-Path $root $arm)
+            try {
+              $log = Join-Path $out "$i-$arm.txt"
+              Write-Host "[product-promotion-ab] round=$i arm=$arm"
+              dotnet run --project $tool -c Release --no-build -- --product-promotion=probe "--product-promotion-root=$(Join-Path $root 'fixtures')" | Tee-Object -FilePath $log
+              if ($LASTEXITCODE -ne 0) { throw 'Product queue/DB probe failed.' }
+              $lines = @(Get-Content $log | Where-Object { $_ -match '^\[product-promotion\]' })
+              if ($lines.Count -ne 4) { throw 'Missing product evidence.' }
+              if ($arm -eq 'B' -and @($lines | Where-Object { $_ -match 'eligible=True' -and $_ -notmatch 'background_after=0 ' }).Count -gt 0) { throw 'Eligible exact product queue promotion failed.' }
+              if (@($lines | Where-Object { $_ -match 'eligible=True' }).Count -eq 0) { throw 'No eligible product queued target.' }
+              $pixels = @(Get-Content $log | Where-Object { $_ -match '^\[product-promotion-pixel\]' } | ForEach-Object { $_ -replace 'trial=\d+ ','' })
+              if ($pixels.Count -lt 40) { throw 'Missing product pixel evidence.' }
+              if ($null -eq $reference) { $reference = $pixels -join "`n" }
+              elseif (($pixels -join "`n") -cne $reference) { throw 'Product encoded pixels differ.' }
+            } finally { Pop-Location }
+          }
+          Push-Location (Join-Path $root 'A')
+          try {
+            $log = Join-Path $out 'verified.txt'
+            dotnet run --project $tool -c Release --no-build -- --product-promotion=verify "--product-promotion-root=$(Join-Path $root 'fixtures')" | Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { throw 'Fixture verification failed.' }
+            $before = @(Get-Content (Join-Path $out 'inputs.txt') | Where-Object { $_ -match '^\[product-promotion-input\]' })
+            $after = @(Get-Content $log | Where-Object { $_ -match '^\[product-promotion-input\]' })
+            if ($before.Count -ne 16 -or ($before -join "`n") -cne ($after -join "`n")) { throw 'Original sources changed.' }
+          } finally { Pop-Location }
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: product-promotion-db-${{ github.run_id }}
+          path: artifacts/product-promotion/
+          if-no-files-found: error
+          retention-days: 14
