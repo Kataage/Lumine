@@ -57,7 +57,7 @@ internal static class SavedSearchPersistenceSmoke
         Require(await Scalar(db, "SELECT count(*) FROM sqlite_master WHERE name='saved_search'") == "0", "rollback DDL");
         await Execute(db, "DROP TABLE saved_search_override;");
         await db.InitializeAsync(); await db.InitializeAsync();
-        Require(await Scalar(db, "SELECT max(version) FROM schema_migrations") == "17", "v14-v17 migration");
+        Require(await Scalar(db, "SELECT max(version) FROM schema_migrations") == "18", "v14-v18 migration");
         Require(await Scalar(db, "SELECT count(*) FROM saved_search") == "0" &&
             await Scalar(db, "SELECT count(*) FROM saved_search_override") == "0", "no backfill");
         Require(await repo.GetUserMetadataAsync(library.Id, asset.Id) is {Rating:4, Favorite:true, Notes:"keep"}, "user data preserved");
