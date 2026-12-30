@@ -184,6 +184,12 @@ static async Task CreateUntrackedProductDatabaseAsync(string path)
     await command.ExecuteNonQueryAsync();
 }
 
+if (args.Length == 3 && args[0] == "--authentic-v17")
+{
+    await AuthenticV17MigrationProbe.RunAsync(args[1], args[2] == "seed");
+    return;
+}
+
 if (args.Length == 2 && args[0] == "--dictionary-pinned-csv")
 {
     await PinnedTagDictionarySmoke.RunAsync(args[1]);

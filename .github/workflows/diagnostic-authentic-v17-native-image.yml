@@ -1,0 +1,72 @@
+name: diagnostic-authentic-v17-native-image
+on:
+  push:
+    branches: [diagnostic/805-authentic-v17-native-image-dec31]
+permissions:
+  contents: read
+jobs:
+  authentic-v17:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: 9a59d10a5cfcd6f64f610c816bdca724d05490de
+          path: baseline
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict real old catalog migration
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'authentic-v17'
+          $project='tests/Lumine.Library.Smoke'
+          Copy-Item "$project/AuthenticV17MigrationProbe.cs" "baseline/$project/AuthenticV17MigrationProbe.cs"
+          $anchor='if (args.Length == 2 && args[0] == "--dictionary-pinned-csv")'
+          $route=@'
+          if (args.Length == 3 && args[0] == "--authentic-v17")
+          {
+              await AuthenticV17MigrationProbe.RunAsync(args[1], args[2] == "seed");
+              return;
+          }
+
+          '@
+          $baseProgram=Get-Content "baseline/$project/Program.cs" -Raw
+          if (!$baseProgram.Contains($anchor)) { throw 'Baseline route missing.' }
+          $baseProgram.Replace($anchor,$route+$anchor) | Set-Content "baseline/$project/Program.cs" -NoNewline
+          Push-Location baseline
+          dotnet build "$project/Lumine.Library.Smoke.csproj" -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Old binary strict build failed.' }
+          dotnet run --project "$project/Lumine.Library.Smoke.csproj" -c Release --no-build -- --authentic-v17 $root seed
+          if ($LASTEXITCODE -ne 0) { throw 'Old binary seed failed.' }
+          Pop-Location
+          dotnet build "$project/Lumine.Library.Smoke.csproj" -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'New binary strict build failed.' }
+          dotnet run --project "$project/Lumine.Library.Smoke.csproj" -c Release --no-build -- --authentic-v17 $root verify
+          if ($LASTEXITCODE -ne 0) { throw 'Actual v17 migration failed.' }
+  native-aot-image:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Full NativeAOT Image smoke, standard thresholds and shutdown
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o artifacts/native-aot-image-smoke -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict publish failed.' }
+          $exe=Join-Path $PWD 'artifacts/native-aot-image-smoke/Lumine.Image.NativeAot.Smoke.exe'
+          foreach ($threshold in @('67108864','84934656')) {
+            $env:VIPS_DISC_THRESHOLD=$threshold
+            $env:LUMINE_EXPECT_DISC_THRESHOLD_BYTES=$threshold
+            foreach ($launch in 1..3) {
+              Write-Host "NativeAOT Image threshold=$threshold launch=$launch"
+              & $exe
+              if ($LASTEXITCODE -ne 0) { throw 'NativeAOT Image smoke failed.' }
+            }
+          }
