@@ -1,0 +1,32 @@
+name: diagnostic-persistent-cache-latency
+on:
+  push:
+    branches: [diagnostic/805-persistent-cache-latency-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-native-persistent-cache:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict NativeAOT actual cache pipeline
+        run: dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o artifacts/persistent-probe -warnaserror
+      - name: Measure real 20 MB first, restart, resident and queued disk hit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory artifacts/persistent-evidence | Out-Null
+          & ./artifacts/persistent-probe/Lumine.Image.NativeAot.Smoke.exe --persistent-cache-latency-probe (Join-Path $env:RUNNER_TEMP 'persistent-cache-latency') | Tee-Object -FilePath artifacts/persistent-evidence/probe.log
+          if ($LASTEXITCODE -ne 0) { throw 'Actual pipeline diagnostic failed.' }
+          $raw = Get-Content artifacts/persistent-evidence/probe.log -Raw
+          if ($raw -notmatch '\[persistent-cache-latency\] exact encoded parity, cold and restart accounting PASS') { throw 'Missing actual cache witness.' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: persistent-cache-latency-${{ github.run_id }}
+          path: artifacts/persistent-evidence/
+          if-no-files-found: error
