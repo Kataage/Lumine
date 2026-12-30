@@ -1,0 +1,17 @@
+name: diagnostic-identity-contract-inventory
+on:
+  push:
+    branches: [diagnostic/805-identity-contract-inventory-dec31]
+permissions:
+  contents: read
+jobs:
+  identity-contract:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Enumerate all tracked identity call sites
+        shell: pwsh
+        run: |
+          git grep -n -E 'FileSourceIdentityProbe|FileSourceIdentityKind|win-fileid-v1|UsedFullHash|SourceIdentityFallback' -- src tests tools
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked identity audit failed.' }
