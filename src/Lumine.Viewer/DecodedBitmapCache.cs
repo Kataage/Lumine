@@ -255,6 +255,7 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
             RegisterOperationLocked();
         }
 
+        var ownsFlight = false;
         try
         {
             using var operation =
@@ -269,7 +270,7 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
                 {
                     operationToken.ThrowIfCancellationRequested();
 
-                    Task? joined = null;
+                    Task? joined;
                     lock (_gate)
                     {
                         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -278,113 +279,138 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
                         {
                             existing.Leases++;
                             existing.LastAccess = NextSequence();
-                            return new DecodedBitmapLease(
-                                this,
-                                key,
-                                existing.Bitmap);
+                            return new DecodedBitmapLease(this, key, existing.Bitmap);
                         }
 
-                        if (_decodeFlights.TryGetValue(key, out var pending))
-                        {
-                            if (pending is null)
-                            {
-                                pending = NewCapacitySignal();
-                                _decodeFlights[key] = pending;
-                            }
-
-                            joined = pending.Task;
-                        }
-                        else
-                        {
-                            _decodeFlights.Add(key, null);
-                        }
+                        // A caller whose decoder has already been admitted
+                        // can be joined. Do not elect an owner merely queued
+                        // behind the global decode gate.
+                        joined = ownsFlight ? null : ObserveDecodeFlightLocked(key);
                     }
 
                     if (joined is not null)
                     {
-                        // Each waiter keeps its own cancellation and lease.
-                        // A failed/cancelled owner only signals a retry;
-                        // its exception cannot poison another caller.
-                        await joined.WaitAsync(operationToken)
-                            .ConfigureAwait(false);
+                        await joined.WaitAsync(operationToken).ConfigureAwait(false);
                         continue;
                     }
 
+                    await DecodeGate.WaitAsync(operationToken).ConfigureAwait(false);
+                    var decodeRegistered = false;
+                    AcquireAttempt attempt = default;
                     try
                     {
-                        // Keep ownership of this key across a transient
-                        // capacity wait so another waiter cannot perform
-                        // the same discarded decode. The global decode
-                        // permit is released before waiting for space.
-                        while (true)
+                        lock (_gate)
                         {
-                            operationToken.ThrowIfCancellationRequested();
-                            await DecodeGate.WaitAsync(operationToken)
-                                .ConfigureAwait(false);
-                            var decodeRegistered = false;
+                            ObjectDisposedException.ThrowIf(_disposed, this);
 
-                            AcquireAttempt attempt;
-                            try
+                            if (_entries.TryGetValue(key, out var existing))
                             {
-                                lock (_gate)
+                                existing.Leases++;
+                                existing.LastAccess = NextSequence();
+                                return new DecodedBitmapLease(this, key, existing.Bitmap);
+                            }
+
+                            if (!ownsFlight)
+                            {
+                                // The gate admission order is unchanged.
+                                // Two already queued callers can race here,
+                                // but only the admitted owner decodes.
+                                joined = ObserveDecodeFlightLocked(key);
+                                if (joined is null)
                                 {
-                                    ObjectDisposedException.ThrowIf(_disposed, this);
-                                    var active = Interlocked.Increment(ref _activeDecodes);
-                                    UpdatePeakConcurrentDecodes(active);
-                                    decodeRegistered = true;
+                                    _decodeFlights.Add(key, null);
+                                    ownsFlight = true;
                                 }
-
-                                attempt = await Task.Run(
-                                    () => TryAcquire(key, decodeBitmap, operationToken),
-                                    operationToken).ConfigureAwait(false);
                             }
-                            finally
+
+                            if (joined is null)
                             {
-                                if (decodeRegistered)
-                                {
-                                    Interlocked.Decrement(ref _activeDecodes);
-                                }
-
-                                DecodeGate.Release();
+                                var active = Interlocked.Increment(ref _activeDecodes);
+                                UpdatePeakConcurrentDecodes(active);
+                                decodeRegistered = true;
                             }
-                            if (attempt.Lease is not null)
-                            {
-                                return attempt.Lease;
-                            }
+                        }
 
-                            var capacityChanged =
-                                attempt.CapacityChanged
-                                ?? throw new InvalidOperationException(
-                                    "Decoded bitmap cache returned a blocked admission without a capacity signal.");
-
-                            await capacityChanged.WaitAsync(operationToken)
-                                .ConfigureAwait(false);
+                        if (joined is null)
+                        {
+                            attempt = await Task.Run(
+                                () => TryAcquire(key, decodeBitmap, operationToken),
+                                operationToken).ConfigureAwait(false);
                         }
                     }
                     finally
                     {
-                        TaskCompletionSource? waiters;
-                        lock (_gate)
+                        if (decodeRegistered)
                         {
-                            _decodeFlights.Remove(key, out waiters);
+                            Interlocked.Decrement(ref _activeDecodes);
                         }
 
-                        waiters?.TrySetResult();
+                        DecodeGate.Release();
                     }
+
+                    if (joined is not null)
+                    {
+                        // Never consume a native lane while waiting for
+                        // another owner. Each waiter retains its own token.
+                        await joined.WaitAsync(operationToken).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    if (attempt.Lease is not null)
+                    {
+                        return attempt.Lease;
+                    }
+
+                    // The admitted owner keeps the key across capacity
+                    // pressure without holding a native lane or bitmap.
+                    var capacityChanged =
+                        attempt.CapacityChanged
+                        ?? throw new InvalidOperationException(
+                            "Decoded bitmap cache returned a blocked admission without a capacity signal.");
+
+                    await capacityChanged.WaitAsync(operationToken).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException)
                 when (_shutdown.IsCancellationRequested
                     && !cancellationToken.IsCancellationRequested)
             {
-                throw new ObjectDisposedException(
-                    nameof(DecodedBitmapCache));
+                throw new ObjectDisposedException(nameof(DecodedBitmapCache));
             }
         }
         finally
         {
+            if (ownsFlight)
+            {
+                TaskCompletionSource? waiters;
+                lock (_gate)
+                {
+                    _decodeFlights.Remove(key, out waiters);
+                }
+
+                // Failed/cancelled owner only signals a retry. No shared
+                // bitmap ownership or exception is assigned to a waiter.
+                waiters?.TrySetResult();
+            }
+
             CompleteOperation();
         }
+    }
+
+    private Task? ObserveDecodeFlightLocked(string key)
+    {
+        if (!_decodeFlights.TryGetValue(key, out var pending))
+        {
+            return null;
+        }
+
+        if (pending is null)
+        {
+            pending = NewCapacitySignal();
+            _decodeFlights[key] = pending;
+        }
+
+        return pending.Task;
     }
 
     public void Dispose() =>
