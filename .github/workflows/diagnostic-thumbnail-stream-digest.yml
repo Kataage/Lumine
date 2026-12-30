@@ -25,6 +25,7 @@ jobs:
           & "$root/published/Lumine.Image.NativeAot.Smoke.exe" --thumbnail-stream-digest "$root/input" | Tee-Object -FilePath artifacts/stream-digest/results.txt
           if ($LASTEXITCODE -ne 0) { throw 'Stream digest benchmark failed.' }
           if (@(Get-Content artifacts/stream-digest/results.txt | Where-Object { $_ -match '^\[stream-digest-cost\]' }).Count -ne 32) { throw 'Coverage missing.' }
+          if (@(Get-Content artifacts/stream-digest/results.txt | Where-Object { $_ -match '^\[overlap-digest-cost\]' }).Count -ne 54) { throw 'Overlap coverage missing.' }
       - uses: actions/upload-artifact@v7
         if: always()
         with:

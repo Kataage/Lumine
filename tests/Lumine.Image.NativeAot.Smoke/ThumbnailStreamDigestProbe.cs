@@ -83,11 +83,71 @@ internal static class ThumbnailStreamDigestProbe
                 Console.WriteLine(FormattableString.Invariant($"[stream-digest-cost] pass={pass+1} mode={mode} count={Count} elapsed_ms={Stopwatch.GetElapsedTime(start).TotalMilliseconds:F3} allocated={GC.GetTotalAllocatedBytes(true)-allocation} decoder_bytes={inputRead} gap_bytes={gapRead} seeks={seeks} exact_source={sourceEvidence}"));
             }
         }
+        RunOverlap(paths,sourceHashes,rasterHashes);
         for(var i=0;i<Count;i++)
         {
             await using var file=File.OpenRead(paths[i]);
             if(Convert.ToHexString(await SHA256.HashDataAsync(file).ConfigureAwait(false))!=sourceHashes[i])
                 throw new InvalidOperationException("Source file changed.");
+        }
+    }
+    // Diagnostic only: one bounded opportunistic hash lane, no increase in
+    // the number of concurrently decoded images. The guard survives both tasks.
+    private static void RunOverlap(string[] paths,string[] sourceHashes,string[] rasterHashes)
+    {
+        using var hashSlot=new SemaphoreSlim(1,1);
+        foreach(var degree in new[]{1,2,4})
+        {
+            for(var pass=0;pass<6;pass++)
+            {
+                var order=Enumerable.Range(0,3).Select(i=>(i+pass)%3);
+                if((pass&1)!=0)order=order.Reverse();
+                foreach(var mode in order)
+                {
+                    var latencies=new double[Count];int overlaps=0;
+                    var started=Stopwatch.GetTimestamp();var allocated=GC.GetTotalAllocatedBytes(true);
+                    Parallel.For(0,Count,new ParallelOptions{MaxDegreeOfParallelism=degree},i=>
+                    {
+                        var itemStarted=Stopwatch.GetTimestamp();
+                        using var guard=new FileStream(paths[i],FileMode.Open,FileAccess.Read,FileShare.Read,4096,FileOptions.SequentialScan);
+                        string? digest=null;Task<string>? hashing=null;
+                        string Hash()
+                        {
+                            using var tracker=new HashTracker(guard);
+                            return tracker.Complete();
+                        }
+                        if(mode==2 && hashSlot.Wait(0))
+                        {
+                            Interlocked.Increment(ref overlaps);
+                            try
+                            {
+                                hashing=Task.Run(()=>
+                                {
+                                    try{return Hash();}
+                                    finally{hashSlot.Release();}
+                                });
+                            }
+                            catch{hashSlot.Release();throw;}
+                        }
+                        else if(mode!=0)digest=Hash();
+                        byte[] webp;
+                        try
+                        {
+                            using var thumbnail=Image.Thumbnail(paths[i],256,height:256,size:Enums.Size.Down,noRotate:false,linear:false,outputProfile:"srgb",failOn:Enums.FailOn.Error);
+                            webp=thumbnail.WebpsaveBuffer(q:80,smartSubsample:true,keep:Enums.ForeignKeep.None);
+                        }
+                        finally
+                        {
+                            if(hashing is not null)digest=hashing.GetAwaiter().GetResult();
+                        }
+                        if(mode!=0 && digest!=sourceHashes[i])throw new InvalidOperationException("Overlap source digest differs.");
+                        if(Convert.ToHexString(SHA256.HashData(webp))!=rasterHashes[i])throw new InvalidOperationException("Overlap encoded raster differs.");
+                        latencies[i]=Stopwatch.GetElapsedTime(itemStarted).TotalMilliseconds;
+                    });
+                    Array.Sort(latencies);
+                    Console.WriteLine(FormattableString.Invariant($"[overlap-digest-cost] degree={degree} pass={pass+1} mode={mode} count={Count} elapsed_ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F3} item_p95_ms={latencies[(int)Math.Ceiling(Count*.95)-1]:F3} allocated={GC.GetTotalAllocatedBytes(true)-allocated} overlap_count={overlaps}"));
+                }
+            }
         }
     }
     private sealed class HashTracker(FileStream stream):IDisposable
