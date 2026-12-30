@@ -17,6 +17,17 @@ static string? ReadOption(string[] args, string name)
     return null;
 }
 
+if (ReadOption(args, "--heavy-prepare") is { } prepareRoot)
+{
+    HeavyThumbnailProbe.Prepare(prepareRoot);
+    return;
+}
+if (ReadOption(args, "--heavy-probe") is { } heavyRoot)
+{
+    await HeavyThumbnailProbe.RunAsync(heavyRoot);
+    return;
+}
+
 var output = ReadOption(args, "--output")
     ?? Path.Combine("artifacts", "benchmarks", "image-thumbnail.json");
 

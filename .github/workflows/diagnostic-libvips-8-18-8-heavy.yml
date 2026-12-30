@@ -1,0 +1,105 @@
+name: diagnostic-libvips-8-18-8-heavy
+on:
+  push:
+    branches: [diagnostic/libvips-8-18-8-heavy-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-image-ab:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Build exact baseline and latest servicing candidate with identical diagnostic source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "heavy-ab-$env:GITHUB_RUN_ID"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $evidence = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'artifacts/heavy-ab')
+          $tool = 'tools/Lumine.Image.Benchmarks'
+          foreach ($arm in @(@{Name='A';Sha='766ec3219b909b8689404672bd63c0dee5b0ce2c'}, @{Name='B';Sha='f64eb1de34d95c303a32b56a4b65ce6c65cf58b0'})) {
+            $path = Join-Path $root $arm.Name
+            git worktree add --detach $path $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact worktree failed.' }
+            foreach ($file in @('Program.cs','HeavyThumbnailProbe.cs')) {
+              Copy-Item "$tool/$file" (Join-Path $path "$tool/$file")
+              if ((Get-FileHash "$tool/$file").Hash -ne (Get-FileHash (Join-Path $path "$tool/$file")).Hash) { throw 'Diagnostic source mismatch.' }
+            }
+            Push-Location $path
+            try {
+              dotnet build "$tool/Lumine.Image.Benchmarks.csproj" -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Strict diagnostic build failed.' }
+              dotnet build tests/Lumine.Image.Smoke/Lumine.Image.Smoke.csproj -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Strict Image build failed.' }
+              dotnet run --project tests/Lumine.Image.Smoke/Lumine.Image.Smoke.csproj -c Release --no-build
+              if ($LASTEXITCODE -ne 0) { throw 'Image smoke failed.' }
+              dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o (Join-Path $root "native-$($arm.Name)") -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Native publish failed.' }
+              $env:VIPS_DISC_THRESHOLD = '67108864'
+              $env:LUMINE_EXPECT_DISC_THRESHOLD_BYTES = '67108864'
+              try {
+                $nativeLog = Join-Path $evidence.FullName "$($arm.Name)-native.txt"
+                & (Join-Path $root "native-$($arm.Name)/Lumine.Image.NativeAot.Smoke.exe") | Tee-Object -FilePath $nativeLog
+                if ($LASTEXITCODE -ne 0) { throw 'Native smoke failed.' }
+                $digests = @(Get-Content $nativeLog | Where-Object { $_ -match 'digest=[0-9a-f]{64}' })
+                if ($digests.Count -lt 1) { throw 'Missing native digest.' }
+                Set-Content (Join-Path $evidence.FullName "$($arm.Name)-native-digests.txt") $digests
+              } finally {
+                Remove-Item Env:VIPS_DISC_THRESHOLD -ErrorAction SilentlyContinue
+                Remove-Item Env:LUMINE_EXPECT_DISC_THRESHOLD_BYTES -ErrorAction SilentlyContinue
+              }
+            } finally { Pop-Location }
+          }
+          if ((Get-Content (Join-Path $evidence.FullName 'A-native-digests.txt') -Raw) -cne (Get-Content (Join-Path $evidence.FullName 'B-native-digests.txt') -Raw)) { throw 'Native pixel digests differ.' }
+          Push-Location (Join-Path $root 'A')
+          try {
+            dotnet run --project "$tool/Lumine.Image.Benchmarks.csproj" -c Release --no-build -- --heavy-prepare (Join-Path $root 'fixtures') | Tee-Object -FilePath (Join-Path $evidence.FullName 'inputs.txt')
+            if ($LASTEXITCODE -ne 0) { throw 'Prepare failed.' }
+          } finally { Pop-Location }
+      - name: Original performance gates and counterbalanced application-cold 20 MB PNG loads
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "heavy-ab-$env:GITHUB_RUN_ID"
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'artifacts/heavy-ab'
+          $tool = 'tools/Lumine.Image.Benchmarks/Lumine.Image.Benchmarks.csproj'
+          $expected = @(Get-Content (Join-Path $evidence 'inputs.txt') | Where-Object { $_ -match '^\[heavy-input\]' })
+          if ($expected.Count -ne 16) { throw 'Wrong fixture count.' }
+          $reference = $null
+          $i = 0
+          foreach ($arm in @('A','B','B','A')) {
+            $i++
+            Push-Location (Join-Path $root $arm)
+            try {
+              $json = Join-Path $evidence "$i-$arm-original.json"
+              dotnet run --project $tool -c Release --no-build -- --count 64 --output $json
+              if ($LASTEXITCODE -ne 0) { throw 'Original benchmark failed.' }
+              ./build/Test-ImagePerformance.ps1 -BenchmarkPath $json
+              foreach ($metric in (Get-Content $json -Raw | ConvertFrom-Json).measurements) { Write-Host "[vips88-original] trial=$i arm=$arm metric=$($metric.name) duration_ms=$($metric.durationMs)" }
+              $log = Join-Path $evidence "$i-$arm-heavy.txt"
+              Write-Host "[vips88-heavy-trial] trial=$i arm=$arm"
+              dotnet run --project $tool -c Release --no-build -- --heavy-probe (Join-Path $root 'fixtures') | Tee-Object -FilePath $log
+              if ($LASTEXITCODE -ne 0) { throw 'Heavy probe failed.' }
+              $inputs = @(Get-Content $log | Where-Object { $_ -match '^\[heavy-input\]' })
+              if (($inputs -join "`n") -cne ($expected -join "`n")) { throw 'Source bytes changed or fixtures differ.' }
+              $pixels = @(Get-Content $log | Where-Object { $_ -match '^\[heavy-thumbnail\]' } | ForEach-Object { $_ -replace '^.*?index=(\d+).*?width=(\d+) height=(\d+) bands=(\d+) digest=(\w+)$', '$1 $2 $3 $4 $5' })
+              if ($pixels.Count -ne 16) { throw 'Missing output evidence.' }
+              if ($null -eq $reference) { $reference = $pixels -join "`n" }
+              elseif ($reference -cne ($pixels -join "`n")) { throw 'Decoded thumbnail pixels differ.' }
+            } finally { Pop-Location }
+          }
+          Write-Host '[vips88-heavy] 16 identical source files and exact decoded thumbnail parity for all four trials PASS'
+      - name: Preserve numeric evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: libvips-88-heavy-${{ github.run_id }}
+          path: artifacts/heavy-ab/
+          if-no-files-found: error
+          retention-days: 14
