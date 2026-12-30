@@ -5,6 +5,8 @@ using System.Security.Cryptography;
 
 internal static class QueueLifecycleProbe
 {
+    private static readonly int[] OlderIndices = [1, 2];
+    private static readonly int[] DeadIndices = [3, 4];
     private static void Require(bool ok, string message)
     {
         if (!ok) throw new InvalidOperationException(message);
@@ -44,8 +46,8 @@ internal static class QueueLifecycleProbe
                 while (!pipeline.SnapshotActiveWork().Any(static x => x.Priority == ThumbnailPriority.Interactive)
                     && Stopwatch.GetElapsedTime(start).TotalMilliseconds < 500)
                     await Task.Yield();
-                var older = new[] { 1, 2 }.Select(i => pipeline.RequestAsync(source[i], ThumbnailProfiles.GridSmall, ThumbnailPriority.Interactive)).ToArray();
-                var dead = new[] { 3, 4 }.Select(i => pipeline.RequestAsync(source[i], ThumbnailProfiles.GridSmall,
+                var older = OlderIndices.Select(i => pipeline.RequestAsync(source[i], ThumbnailProfiles.GridSmall, ThumbnailPriority.Interactive)).ToArray();
+                var dead = DeadIndices.Select(i => pipeline.RequestAsync(source[i], ThumbnailProfiles.GridSmall,
                     ThumbnailPriority.Interactive, canceled.Token)).ToArray();
                 var generic = pipeline.RequestAsync(source[6], ThumbnailProfiles.GridSmall, ThumbnailPriority.Background);
                 var full = pipeline.QueueSnapshot.InteractiveQueued == 4
