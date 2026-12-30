@@ -1,7 +1,7 @@
-name: diagnostic-thumbnail-native-upgrade-mounted
+name: diagnostic-thumbnail-lane-release-mounted
 on:
   push:
-    branches: [diagnostic/805-thumbnail-native-upgrade-mounted-dec31]
+    branches: [diagnostic/805-thumbnail-lane-release-mounted-dec31]
 permissions:
   contents: read
 jobs:
@@ -24,7 +24,7 @@ jobs:
           $original = $PWD.Path
           New-Item -ItemType Directory $root | Out-Null
           New-Item -ItemType Directory artifacts/admission-mounted | Out-Null
-          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='b18b548525fef5053d5345b176f810cd7d42deab'},@{Name='C';Sha='12d2d605c9675690038d684a1bc94d31f10356f4'})) {
+          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='bc26e45648bdf5925cc39812de72b6a7b5031097'},@{Name='C';Sha='12d2d605c9675690038d684a1bc94d31f10356f4'})) {
             $path = Join-Path $root $arm.Name
             git worktree add --detach $path $arm.Sha
             if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact checkout failed.' }
