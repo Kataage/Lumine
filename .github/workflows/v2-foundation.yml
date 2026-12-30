@@ -14,6 +14,7 @@ on:
       - diagnostic/derivative-export-product-dec30
       - diagnostic/805-promotion-derivative-product-dec30
       - diagnostic/805-bitmap-lru-warm-product-dec30
+      - diagnostic/805-thumbnail-key-product-dec30
   pull_request:
     branches:
       - develop
