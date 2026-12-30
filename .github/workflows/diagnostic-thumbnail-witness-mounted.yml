@@ -1,7 +1,7 @@
-name: diagnostic-thumbnail-witness-mounted
+name: diagnostic-thumbnail-overlap-mounted
 on:
   push:
-    branches: [diagnostic/805-thumbnail-witness-mounted-dec31]
+    branches: [diagnostic/805-thumbnail-overlap-mounted-dec31]
 permissions:
   contents: read
 jobs:
@@ -24,7 +24,7 @@ jobs:
           $original = $PWD.Path
           New-Item -ItemType Directory $root | Out-Null
           New-Item -ItemType Directory artifacts/admission-mounted | Out-Null
-          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='71c79c3de6ff1434a688f876e80b9b6f3aba5329'})) {
+          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='0d5e4b05fc1ef0a7bd1c23ad35c6cf8c067bd31c'},@{Name='C';Sha='b24a6d8effa90b0f89128fa244e869cc724ca1fc'})) {
             $path = Join-Path $root $arm.Name
             git worktree add --detach $path $arm.Sha
             if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact checkout failed.' }
@@ -64,7 +64,8 @@ jobs:
           foreach ($trial in $trials) {
             $i++
             if ($trial.Cap -eq '4') { $limitedOrder++; $n = $limitedOrder } else { $defaultOrder++; $n = $defaultOrder }
-            $arms = if ($n % 2 -eq 1) { @('A','B') } else { @('B','A') }
+            $orders=@('ABC','BCA','CAB','CBA','ACB','BAC')
+            $arms=$orders[($n-1) % $orders.Count].ToCharArray() | ForEach-Object { [string]$_ }
             $env:LUMINE_DIAGNOSTIC_SOURCE_QUEUE_CAPACITY = $trial.Cap
             foreach ($arm in $arms) {
               Push-Location (Join-Path $root $arm)
@@ -83,7 +84,8 @@ jobs:
                 $blank = @($cells | Where-Object { $_.State -eq 'blank' }).Count
                 $other = $cells.Count - $correct - $blank
                 if ($frames.Count -ne 28 -or $cells.Count -ne 798 -or $other -ne 0) { throw 'Wrong raster or missing frames.' }
-                Write-Host "[admission-mounted] pair=$i cap=$($trial.Cap) mode=$($trial.Route) arm=$arm validated_frames=$($frames.Count) correct=$correct blank=$blank other=$other full_observed=$($d.provider.FullAdmissionObserved)"
+                if ($arm -eq 'B' -and $d.provider.WorkerCount -le 2 -and [Environment]::ProcessorCount -gt $d.provider.WorkerCount -and $d.provider.Pipeline.ColdWitnessOverlaps -le 0) { throw 'Cold witness overlap not activated.' }
+                Write-Host "[admission-mounted] pair=$i cap=$($trial.Cap) mode=$($trial.Route) arm=$arm validated_frames=$($frames.Count) correct=$correct blank=$blank other=$other full_observed=$($d.provider.FullAdmissionObserved) workers=$($d.provider.WorkerCount) overlap=$($d.provider.Pipeline.ColdWitnessOverlaps)"
               } finally { Pop-Location }
             }
           }
