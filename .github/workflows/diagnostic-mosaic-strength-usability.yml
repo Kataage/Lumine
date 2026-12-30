@@ -1,0 +1,27 @@
+name: diagnostic-mosaic-strength-usability
+on:
+  push:
+    branches: [diagnostic/mosaic-strength-usability-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-mosaic-usability:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict application smoke build
+        run: dotnet build tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release -warnaserror
+      - name: Existing full mounted App smoke and exact mosaic regression
+        run: dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-build -- --visual-output=artifacts/visual-regression
+      - name: Retain exact UI visual evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mosaic-strength-visual-${{ github.run_id }}
+          path: artifacts/visual-regression/
+          if-no-files-found: error
+          retention-days: 14
