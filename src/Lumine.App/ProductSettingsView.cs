@@ -27,6 +27,8 @@ internal sealed record ProductSettingsSnapshot(
     // decoded Bitmap cache that normal-scroll lookahead actually fills.
     public long DecodedThumbnailByteLimit { get; init; } =
         Lumine.Core.CoreResourcePolicy.Default.DecodedThumbnailByteLimit;
+    public string? MosaicExportFolder { get; init; }
+    public string? WatermarkExportFolder { get; init; }
 }
 
 internal static class ProductSettingsView
@@ -84,7 +86,9 @@ internal static class ProductSettingsView
         Func<Task> rescanCurrentLibrary,
         Func<Task<ThumbnailCacheStats>> clearCache,
         Func<Task> showDiagnostics,
-        IReadOnlySet<string>? initiallyExpandedSections = null)
+        IReadOnlySet<string>? initiallyExpandedSections = null,
+        Func<ImageDerivativeKind, Task<string?>>? chooseExportFolder = null,
+        Func<ImageDerivativeKind, string?, Task>? saveExportFolder = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(saveViewerDefaults);
@@ -171,6 +175,11 @@ internal static class ProductSettingsView
                 saveDecodedBudget,
                 clearCache,
                 initiallyExpandedSections?.Contains("詳細設定") == true));
+        if (chooseExportFolder is not null && saveExportFolder is not null)
+        {
+            root.Children.Add(CreateDerivativeExportSettings(
+                snapshot, chooseExportFolder, saveExportFolder));
+        }
         root.Children.Add(
             CreateStorageSettings(
                 snapshot,
@@ -1409,6 +1418,76 @@ internal static class ProductSettingsView
             "パフォーマンスとキャッシュ",
             "表示速度と、再起動後にサムネイルを再利用するかを設定します。",
             content);
+    }
+
+    private static StackPanel CreateDerivativeExportSettings(
+        ProductSettingsSnapshot snapshot,
+        Func<ImageDerivativeKind, Task<string?>> choose,
+        Func<ImageDerivativeKind, string?, Task> save)
+    {
+        var content = CreateCardStack();
+        var status = new TextBlock
+        {
+            Foreground = LumineDesign.MutedForeground,
+            TextWrapping = TextWrapping.Wrap
+        };
+        var actions = new List<Button>();
+        foreach (var kind in new[] { ImageDerivativeKind.Mosaic, ImageDerivativeKind.Watermark })
+        {
+            var label = kind == ImageDerivativeKind.Mosaic ? "モザイク" : "透かし";
+            var current = kind == ImageDerivativeKind.Mosaic
+                ? snapshot.MosaicExportFolder : snapshot.WatermarkExportFolder;
+            var value = new TextBlock
+            {
+                Text = current ?? "未設定",
+                Foreground = LumineDesign.MutedForeground,
+                TextWrapping = TextWrapping.Wrap
+            };
+            AutomationProperties.SetName(value, label + "出力先フォルダー");
+            var chooseButton = new Button { Content = "フォルダーを選択…" };
+            var clearButton = new Button { Content = "設定を解除" };
+            AutomationProperties.SetName(chooseButton, label + "出力先を選択");
+            AutomationProperties.SetName(clearButton, label + "出力先設定を解除");
+            actions.Add(chooseButton);
+            actions.Add(clearButton);
+
+            async Task ChangeAsync(bool clear)
+            {
+                foreach (var action in actions) action.IsEnabled = false;
+                try
+                {
+                    var path = clear ? null : await choose(kind);
+                    if (!clear && path is null) return;
+                    await save(kind, path);
+                    value.Text = path ?? "未設定";
+                    status.Foreground = LumineDesign.MutedForeground;
+                    status.Text = label + "の出力先を保存しました。";
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+                    or ArgumentException or InvalidOperationException)
+                {
+                    status.Foreground = LumineDesign.Warning;
+                    status.Text = "出力先を保存できませんでした。フォルダーとアクセス権を確認してください。";
+                }
+                finally
+                {
+                    foreach (var action in actions) action.IsEnabled = true;
+                }
+            }
+            chooseButton.Click += async (_, _) => await ChangeAsync(clear: false);
+            clearButton.Click += async (_, _) => await ChangeAsync(clear: true);
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = LumineDesign.Space8 };
+            buttons.Children.Add(chooseButton);
+            buttons.Children.Add(clearButton);
+            var row = CreateCardStack();
+            row.Children.Add(value);
+            row.Children.Add(buttons);
+            content.Children.Add(CreateField(label + "の保存先", row));
+            content.Children.Add(CreateSettingsDivider());
+        }
+        content.Children.Add(status);
+        return CreateSettingsSection("画像の書き出し",
+            "モザイクと透かしの保存先を個別に設定します。元画像や既存ファイルは上書きしません。", content);
     }
 
     private static StackPanel CreateStorageSettings(

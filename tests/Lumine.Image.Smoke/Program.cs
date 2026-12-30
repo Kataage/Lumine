@@ -814,6 +814,7 @@ try
         "Production full-resolution access policy is not Adaptive.");
     VerifyThumbnailPriorityScheduler();
     VerifyUnreadableOrientationIsUnsafe();
+    await ImageDerivativeSmoke.RunAsync(root);
     await VerifyRecommendedAccessPolicyAsync(
         jpgPath,
         FullResolutionAccessPolicy.Random,

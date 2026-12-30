@@ -28,6 +28,17 @@ internal sealed record AppSettingsDocument
         nameof(Lumine.Library.AssetSortOrder.ModifiedNewest);
 
     public string[]? ScanExtensions { get; init; }
+
+    public string? MosaicExportFolder { get; init; }
+
+    public string? WatermarkExportFolder { get; init; }
+
+    public string? GetDerivativeExportFolder(ImageDerivativeKind kind) => kind switch
+    {
+        ImageDerivativeKind.Mosaic => MosaicExportFolder,
+        ImageDerivativeKind.Watermark => WatermarkExportFolder,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+    };
 }
 
 // One order roster drives both Browse and settings; the two existing UI

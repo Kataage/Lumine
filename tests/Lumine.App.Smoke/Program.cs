@@ -537,6 +537,36 @@ try
             originalPortable);
     }
 
+    var derivativeSettingsPaths = AppDataPaths.FromRoot(Path.Combine(root, "derivative-settings-host"));
+    var mosaicExportFolder = Directory.CreateDirectory(Path.Combine(root, "mosaic-export-folder")).FullName;
+    var watermarkExportFolder = Directory.CreateDirectory(Path.Combine(root, "watermark-export-folder")).FullName;
+    await using (var exportHost = await AppHost.StartAsync(derivativeSettingsPaths))
+    {
+        Require(exportHost.Settings.MosaicExportFolder is null && exportHost.Settings.WatermarkExportFolder is null,
+            "Fresh derivative output folders must be unset.");
+        await exportHost.SaveDerivativeExportFolderAsync(ImageDerivativeKind.Mosaic, mosaicExportFolder);
+        await exportHost.SaveDerivativeExportFolderAsync(ImageDerivativeKind.Watermark, watermarkExportFolder);
+        await exportHost.CompleteCleanShutdownAsync();
+    }
+    await using (var exportHost = await AppHost.StartAsync(derivativeSettingsPaths))
+    {
+        Require(exportHost.Settings.MosaicExportFolder == mosaicExportFolder &&
+            exportHost.Settings.WatermarkExportFolder == watermarkExportFolder,
+            "Independent derivative output folders did not survive restart.");
+        await exportHost.SaveDerivativeExportFolderAsync(ImageDerivativeKind.Mosaic, null);
+        Require(exportHost.Settings.WatermarkExportFolder == watermarkExportFolder,
+            "Clearing mosaic output also changed watermark output.");
+        await exportHost.CompleteCleanShutdownAsync();
+    }
+    await using (var exportHost = await AppHost.StartAsync(derivativeSettingsPaths))
+    {
+        Require(exportHost.Settings.MosaicExportFolder is null &&
+            exportHost.Settings.WatermarkExportFolder == watermarkExportFolder,
+            "Cleared and preserved output folders did not survive restart.");
+        await exportHost.CompleteCleanShutdownAsync();
+    }
+    Console.WriteLine("[derivative-settings] PASS independent output destinations and clear across restart");
+
     var lifecyclePaths =
         AppDataPaths.FromRoot(
             Path.Combine(root, "lifecycle-host"));

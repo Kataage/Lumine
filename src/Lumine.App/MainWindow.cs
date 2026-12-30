@@ -1797,7 +1797,9 @@ public sealed class MainWindow : Window, IAsyncDisposable
                     RescanCurrentLibraryFromSettingsAsync,
                     ClearThumbnailCacheFromSettingsAsync,
                     ShowDiagnosticsFromNavigationAsync,
-                    expandedSettingsHeaders);
+                    expandedSettingsHeaders,
+                    ChooseDerivativeExportFolderAsync,
+                    SaveDerivativeExportFolderAsync);
             _workspacePageHost.IsVisible = true;
             _workspaceContent.IsHitTestVisible = false;
             _renderedNavigationDestination =
@@ -3474,6 +3476,32 @@ public sealed class MainWindow : Window, IAsyncDisposable
         };
     }
 
+    private async Task<string?> ChooseDerivativeExportFolderAsync(ImageDerivativeKind kind)
+    {
+        var label = kind == ImageDerivativeKind.Mosaic ? "モザイク" : "透かし";
+        var selected = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = label + "の出力先を選択",
+            AllowMultiple = false
+        });
+        if (selected.Count == 0) return null;
+        var path = selected[0].Path.LocalPath;
+        return Path.IsPathFullyQualified(path) && Directory.Exists(path)
+            ? Path.GetFullPath(path)
+            : throw new ArgumentException("既存のローカルフォルダーを選択してください。");
+    }
+
+    private async Task SaveDerivativeExportFolderAsync(ImageDerivativeKind kind, string? path)
+    {
+        if (_host is null) throw new InvalidOperationException("設定保存を利用できません。");
+        await _host.SaveDerivativeExportFolderAsync(kind, path);
+        _settingsSnapshot = _settingsSnapshot with
+        {
+            MosaicExportFolder = _host.Settings.MosaicExportFolder,
+            WatermarkExportFolder = _host.Settings.WatermarkExportFolder
+        };
+    }
+
     private async Task SaveDiskCacheBudgetFromSettingsAsync(
         long bytes)
     {
@@ -3691,7 +3719,9 @@ public sealed class MainWindow : Window, IAsyncDisposable
                     ThumbnailStoragePreference
                         .EnvironmentVariable)))
         {
-            DecodedThumbnailByteLimit = decodedLimit
+            DecodedThumbnailByteLimit = decodedLimit,
+            MosaicExportFolder = _host?.Settings.MosaicExportFolder,
+            WatermarkExportFolder = _host?.Settings.WatermarkExportFolder
         };
     }
 

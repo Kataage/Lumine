@@ -120,7 +120,9 @@ internal sealed class AppHost : IAsyncDisposable
                         BrowseSortOrder =
                             settings.BrowseSortOrder,
                         ScanExtensions =
-                            settings.ScanExtensions
+                            settings.ScanExtensions,
+                        MosaicExportFolder = settings.MosaicExportFolder,
+                        WatermarkExportFolder = settings.WatermarkExportFolder
                     };
                 resourcePolicy =
                     CoreResourcePolicy.Resolve(
@@ -257,6 +259,28 @@ internal sealed class AppHost : IAsyncDisposable
         Log.Write(
             "settings",
             "Settings saved; resource-policy changes take effect on the next launch.");
+    }
+
+    public async Task SaveDerivativeExportFolderAsync(
+        ImageDerivativeKind kind, string? folder,
+        CancellationToken cancellationToken = default)
+    {
+        if (folder is not null)
+        {
+            if (!Path.IsPathFullyQualified(folder) || !Directory.Exists(folder))
+                throw new ArgumentException("An existing local export folder is required.", nameof(folder));
+            folder = Path.GetFullPath(folder);
+        }
+
+        var next = kind switch
+        {
+            ImageDerivativeKind.Mosaic => Settings with { MosaicExportFolder = folder },
+            ImageDerivativeKind.Watermark => Settings with { WatermarkExportFolder = folder },
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        await _settingsStore.SaveAsync(next, cancellationToken).ConfigureAwait(false);
+        Settings = next;
+        Log.Write("settings", "Derivative export destination preference saved.");
     }
 
     public async Task SaveScanExtensionsAsync(
