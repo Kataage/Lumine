@@ -125,6 +125,18 @@ static void VerifyNativeBufferParser()
     }
 }
 
+if (args.Length == 2 && args[0] == "--technical-witness")
+{
+    await TechnicalWitnessSchemaSmoke.RunAsync(args[1]);
+    return;
+}
+
+if (args.Length == 2 && args[0] == "--deferred-witness")
+{
+    await DeferredWitnessSmoke.RunAsync(args[1]);
+    return;
+}
+
 if (!OperatingSystem.IsWindows())
 {
     Console.WriteLine("Filesystem sync smoke skipped: Windows-only.");
