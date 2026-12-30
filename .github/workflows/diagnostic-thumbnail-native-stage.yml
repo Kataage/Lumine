@@ -1,0 +1,62 @@
+name: diagnostic-thumbnail-native-stage
+on:
+  push:
+    branches: [diagnostic/805-thumbnail-native-stage-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-native-stage:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict build and deterministic 20 MB PNG inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tool = 'tools/Lumine.Image.Benchmarks/Lumine.Image.Benchmarks.csproj'
+          dotnet build $tool -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
+          $out = New-Item -ItemType Directory -Path artifacts/native-stage
+          $root = Join-Path $env:RUNNER_TEMP "native-stage-$env:GITHUB_RUN_ID"
+          dotnet run --project $tool -c Release --no-build -- --heavy-prepare $root | Tee-Object -FilePath (Join-Path $out.FullName 'inputs.txt')
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture preparation failed.' }
+      - name: Four counterbalanced trials per profile with unchanged quality and exact pixel evidence
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tool = 'tools/Lumine.Image.Benchmarks/Lumine.Image.Benchmarks.csproj'
+          $out = (Resolve-Path artifacts/native-stage).Path
+          $root = Join-Path $env:RUNNER_TEMP "native-stage-$env:GITHUB_RUN_ID"
+          foreach ($profile in @('small','medium')) {
+            $i = 0; $reference = $null
+            foreach ($arm in @('A','B','B','A')) {
+              $i++
+              $log = Join-Path $out "$profile-$i-$arm.txt"
+              Write-Host "[native-stage-trial] profile=$profile round=$i arm=$arm"
+              dotnet run --project $tool -c Release --no-build -- --native-stage-root $root --native-stage-arm $arm --native-stage-profile $profile | Tee-Object -FilePath $log
+              if ($LASTEXITCODE -ne 0) { throw 'Native stage probe failed.' }
+              $actual = @(Get-Content $log | Where-Object { $_ -match '^\[native-stage\]' })
+              if ($actual.Count -ne 16) { throw 'Incomplete phase evidence.' }
+              $pixels = @($actual | ForEach-Object { $_ -replace '^.*?index=(\d+).*?bytes=(\d+) width=(\d+) height=(\d+) raw=(\w+) encoded=(\w+)$', '$1 $2 $3 $4 $5 $6' })
+              if ($null -eq $reference) { $reference = $pixels -join "`n" }
+              elseif ($reference -cne ($pixels -join "`n")) { throw "Exact encoded and decoded parity differs for $profile." }
+            }
+          }
+          $original = @(Get-Content (Join-Path $out 'inputs.txt') | Where-Object { $_ -match '^\[heavy-input\]' })
+          $actual = @(Get-ChildItem $root -Filter '*.png' -File | Sort-Object Name | ForEach-Object {
+            $idx = [int]$_.BaseName
+            "[heavy-input] index=$idx bytes=$($_.Length) digest=$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)"
+          })
+          if ($original.Count -ne 16 -or ($original -join "`n") -cne ($actual -join "`n")) { throw 'Original image bytes changed.' }
+          Write-Host '[native-stage] exact encoded thumbnail and decoded pixel parity PASS'
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: native-stage-${{ github.run_id }}
+          path: artifacts/native-stage/
+          if-no-files-found: error
+          retention-days: 14

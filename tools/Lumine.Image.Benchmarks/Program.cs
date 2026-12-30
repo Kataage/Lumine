@@ -17,6 +17,25 @@ static string? ReadOption(string[] args, string name)
     return null;
 }
 
+if (ReadOption(args, "--heavy-prepare") is { } prepareRoot)
+{
+    HeavyThumbnailProbe.Prepare(prepareRoot);
+    return;
+}
+if (ReadOption(args, "--heavy-probe") is { } heavyRoot)
+{
+    await HeavyThumbnailProbe.RunAsync(heavyRoot);
+    return;
+}
+
+if (ReadOption(args, "--native-stage-root") is { } stageRoot)
+{
+    NativeThumbnailStageProbe.Run(stageRoot,
+        ReadOption(args, "--native-stage-arm") ?? throw new ArgumentException("Missing arm."),
+        ReadOption(args, "--native-stage-profile") ?? throw new ArgumentException("Missing profile."));
+    return;
+}
+
 var output = ReadOption(args, "--output")
     ?? Path.Combine("artifacts", "benchmarks", "image-thumbnail.json");
 
