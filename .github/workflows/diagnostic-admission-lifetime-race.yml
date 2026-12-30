@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
-      - name: Same-runner strict baseline and candidate NativeAOT builds
+      - name: Strict candidate NativeAOT build and repeated teardown
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -24,7 +24,7 @@ jobs:
           $original = $PWD.Path
           New-Item -ItemType Directory $root | Out-Null
           New-Item -ItemType Directory artifacts/dispose-race | Out-Null
-          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='dd5167be6267a3f210096fd5333784901cc180ea'})) {
+          foreach ($arm in @(@{Name='B';Sha='dd5167be6267a3f210096fd5333784901cc180ea'})) {
             $checkout = Join-Path $root $arm.Name
             git worktree add --detach $checkout $arm.Sha
             if ($LASTEXITCODE -ne 0 -or (git -C $checkout rev-parse HEAD) -ne $arm.Sha) { throw 'Exact checkout failed.' }
@@ -38,7 +38,7 @@ jobs:
             Pop-Location
           }
           $i = 0
-          foreach ($arm in @('A','B','B','A')) {
+          foreach ($arm in @('B','B','B','B')) {
             $i++
             Write-Host "[admission-dispose-ab] sample=$i arm=$arm"
             $log = "artifacts/dispose-race/$i-$arm.txt"
