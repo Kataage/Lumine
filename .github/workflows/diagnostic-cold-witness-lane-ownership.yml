@@ -1,0 +1,26 @@
+name: diagnostic-cold-witness-lane-ownership
+on:
+  push:
+    branches: [diagnostic/805-cold-witness-lane-ownership-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-lane-ownership:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict NativeAOT same-source, cancel and shutdown
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'cold-lane-ownership'
+          New-Item -ItemType Directory $root | Out-Null
+          $project='tests/Lumine.Image.NativeAot.Smoke'
+          dotnet publish "$project/Lumine.Image.NativeAot.Smoke.csproj" -c Release -r win-x64 --self-contained true -o "$root/B" -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict publish failed.' }
+          & "$root/B/Lumine.Image.NativeAot.Smoke.exe" --cold-witness-ownership "$root/input-B" fixed
+          if ($LASTEXITCODE -ne 0) { throw 'Exact generation gate and hash lane contract failed.' }
