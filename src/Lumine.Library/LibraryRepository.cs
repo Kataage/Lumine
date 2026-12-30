@@ -525,7 +525,10 @@ public sealed partial class LibraryRepository
                     reader.GetInt64(3),
                     reader.GetInt64(4),
                     reader.GetString(5),
-                    reader.GetInt64(6) != 0);
+                    reader.GetInt64(6) != 0)
+                {
+                    VerifiedContentIdentity = reader.IsDBNull(7) ? null : reader.GetString(7)
+                };
                 result[tracked.RelativePathKey] = tracked;
             }
         }
