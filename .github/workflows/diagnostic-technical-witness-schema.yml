@@ -1,0 +1,28 @@
+name: diagnostic-technical-witness-schema
+on:
+  push:
+    branches: [diagnostic/805-technical-witness-schema-smoke-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-witness-schema:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict library and filesystem smoke with witnessed schema
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet build tests/Lumine.Library.Smoke/Lumine.Library.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict library build failed.' }
+          dotnet run --project tests/Lumine.Library.Smoke/Lumine.Library.Smoke.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw 'Library smoke failed.' }
+          dotnet build tests/Lumine.Filesystem.Smoke/Lumine.Filesystem.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict filesystem build failed.' }
+          $root = Join-Path $env:RUNNER_TEMP 'technical-witness'
+          dotnet run --project tests/Lumine.Filesystem.Smoke/Lumine.Filesystem.Smoke.csproj -c Release --no-build -- --technical-witness $root
+          if ($LASTEXITCODE -ne 0) { throw 'Witness schema smoke failed.' }
