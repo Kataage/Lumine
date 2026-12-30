@@ -813,6 +813,7 @@ try
             == FullResolutionAccessPolicy.Adaptive,
         "Production full-resolution access policy is not Adaptive.");
     ThumbnailKeyContractSmoke.Run();
+    ThumbnailAdmissionContractSmoke.Run();
     VerifyThumbnailPriorityScheduler();
     ThumbnailPromotionSmoke.Run();
     VerifyUnreadableOrientationIsUnsafe();

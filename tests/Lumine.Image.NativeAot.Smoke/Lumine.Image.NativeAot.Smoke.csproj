@@ -13,6 +13,7 @@
     <ProjectReference Include="../../src/Lumine.Image/Lumine.Image.csproj" />
     <Compile Include="../Lumine.Image.Smoke/ImageDerivativeSmoke.cs" Link="ImageDerivativeSmoke.cs" />
     <Compile Include="../Lumine.Image.Smoke/ThumbnailKeyContractSmoke.cs" Link="ThumbnailKeyContractSmoke.cs" />
+    <Compile Include="../Lumine.Image.Smoke/ThumbnailAdmissionContractSmoke.cs" Link="ThumbnailAdmissionContractSmoke.cs" />
   </ItemGroup>
   <ItemGroup>
     <None Include="../fixtures/heif/libheif-example.heic"
