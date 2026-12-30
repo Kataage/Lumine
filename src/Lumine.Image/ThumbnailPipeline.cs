@@ -218,9 +218,17 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
         var admissionStarted = Stopwatch.GetTimestamp();
         try
         {
-            await admissionSlots
-                .WaitAsync(enqueueCancellation.Token)
-                .ConfigureAwait(false);
+            var admission = admissionSlots.WaitAsync(enqueueCancellation.Token);
+            // Only on actual admission pressure: cancelled requests that
+            // are still queued no longer need a worker or queue slot. Keep
+            // the already registered admission waiter and its FIFO position.
+            if (!admission.IsCompleted
+                && priority is ThumbnailPriority.Foreground or ThumbnailPriority.Interactive)
+            {
+                ReclaimCancelledAdmissions(priority);
+            }
+
+            await admission.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (
             _shutdown.IsCancellationRequested
@@ -737,6 +745,52 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
         }
 
         return null;
+    }
+
+    private void ReclaimCancelledAdmissions(ThumbnailPriority priority)
+    {
+        lock (_queueGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (priority == ThumbnailPriority.Interactive)
+            {
+                ReclaimCancelledQueueLocked(_interactive,
+                    ReservedInteractiveWorkers > 0 ? _interactiveQueuedItems : _queuedItems);
+            }
+            else
+            {
+                ReclaimCancelledQueueLocked(_foreground, _queuedItems);
+                ReclaimCancelledQueueLocked(_background, _queuedItems);
+            }
+        }
+    }
+
+    // A queue signal is aggregate, not tied to an item. It may already
+    // be reserved by a worker waiting for the queue lock. Remove only a
+    // cancelled queued item when a signal can actually be consumed.
+    // Keep order of every live item and never touch active/borrowed work.
+    private void ReclaimCancelledQueueLocked(
+        Queue<WorkItem> queue,
+        SemaphoreSlim queuedItems)
+    {
+        var count = queue.Count;
+        for (var index = 0; index < count; index++)
+        {
+            var pending = queue.Dequeue();
+            if (pending.CancellationToken.IsCancellationRequested && queuedItems.Wait(0))
+            {
+                ReleaseAdmissionSlot(pending.Priority);
+                pending.Completion.TrySetCanceled(pending.CancellationToken);
+            }
+            else
+            {
+                queue.Enqueue(pending);
+            }
+        }
     }
 
     private void ReleaseAdmissionSlot(
