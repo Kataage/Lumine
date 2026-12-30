@@ -13,6 +13,7 @@ internal sealed class ThumbnailGenerator
     private readonly long _memoryByteLimit;
     private readonly bool _allowColdWitnessOverlap;
     private static int _coldWitnessLane;
+    private long _coldWitnessOverlaps;
     private readonly object _memoryGate = new();
     private readonly Dictionary<string, MemoryCacheEntry> _memoryCache =
         new(StringComparer.Ordinal);
@@ -81,7 +82,10 @@ internal sealed class ThumbnailGenerator
             Interlocked.Read(ref _metadataFastIdentityHits),
             Interlocked.Read(ref _metadataNtfsUsnIdentityHits),
             Interlocked.Read(ref _metadataWindowsFileIdIdentityHits),
-            Interlocked.Read(ref _metadataFullHashFallbacks));
+            Interlocked.Read(ref _metadataFullHashFallbacks))
+        {
+            ColdWitnessOverlaps = Interlocked.Read(ref _coldWitnessOverlaps)
+        };
 
     public ThumbnailResult? TryGetMemoryCached(
         ThumbnailSource source,
@@ -286,14 +290,15 @@ internal sealed class ThumbnailGenerator
                 Interlocked.Increment(ref _cacheMisses);
                 // The snapshot remains owned until both native evaluation and
                 // full-byte hashing have terminated; neither may outlive it.
-                var started = Stopwatch.GetTimestamp();
+                Interlocked.Increment(ref _coldWitnessOverlaps);
                 var witness = Task.Run(() => snapshot.GetVerifiedContentIdentity(cancellationToken), CancellationToken.None);
                 SourceTechnicalMetadata CompleteWitness()
                 {
+                    var waitStarted = Stopwatch.GetTimestamp();
                     var exact = metadata with { VerifiedContentIdentity = witness.GetAwaiter().GetResult() };
                     Interlocked.Add(ref _metadataBytesHashed, snapshot.FileSize);
                     if (phaseProbe is not null)
-                        phaseProbe.SourceMetadataMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                        phaseProbe.SourceMetadataMilliseconds += Stopwatch.GetElapsedTime(waitStarted).TotalMilliseconds;
                     cancellationToken.ThrowIfCancellationRequested();
                     RememberMetadata(source, exact);
                     return exact;

@@ -146,7 +146,11 @@ public readonly record struct ThumbnailDiagnosticsSnapshot(
     long MetadataFastIdentityHits,
     long MetadataNtfsUsnIdentityHits,
     long MetadataWindowsFileIdIdentityHits,
-    long MetadataFullHashFallbacks);
+    long MetadataFullHashFallbacks)
+{
+    // Cold memory-only thumbnail requests that acquired the bounded hash lane.
+    public long ColdWitnessOverlaps { get; init; }
+}
 
 public readonly record struct ThumbnailMemoryCacheStats(
     int EntryCount,
