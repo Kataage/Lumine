@@ -44,6 +44,27 @@ internal static class Program
             return;
         }
 
+        var cacheWitnessMode = Environment.GetEnvironmentVariable("LUMINE_BITMAP_CACHE_WITNESS");
+        if (cacheWitnessMode is not null)
+        {
+            try
+            {
+                await using var cacheHeadless = HeadlessUnitTestSession.StartNew(typeof(TestApplication));
+                await cacheHeadless.Dispatch(
+                    async () =>
+                    {
+                        await BitmapCacheWitness.RunAsync(tempRoot, thumbnailPath, cacheWitnessMode);
+                        return 0;
+                    }, CancellationToken.None);
+            }
+            finally
+            {
+                if (Directory.Exists(tempRoot))
+                    Directory.Delete(tempRoot, recursive: true);
+            }
+            return;
+        }
+
         var mountedBoundaryMode = Environment.GetEnvironmentVariable("LUMINE_MOUNTED_BOUNDARY_GUARD");
         if (mountedBoundaryMode is not null)
         {
