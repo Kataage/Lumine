@@ -1,0 +1,76 @@
+name: diagnostic-bitmap-singleflight-ab
+on:
+  push:
+    branches: [diagnostic/805-bitmap-singleflight-ab-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-cache-ab:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict build, exact real cache witness and full Viewer smoke per arm
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "bitmap-flight-$env:GITHUB_RUN_ID")
+          $out = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'artifacts/bitmap-flight')
+          $tool = 'tests/Lumine.Viewer.Smoke'
+          foreach ($arm in @(@{Name='A';Sha='f3176d73e63daa930f1c303102fe06c24b596970'},@{Name='B';Sha='1fbda4c111b8a5c462ad2b4b84218f9810aaa2b8'})) {
+            $path = Join-Path $root.FullName $arm.Name
+            git worktree add --detach $path $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact cache worktree failed.' }
+            $program = if ($arm.Name -eq 'A') { 'tests/research/bitmap-singleflight-baseline/Program.cs' } else { "$tool/Program.cs" }
+            Copy-Item $program (Join-Path $path "$tool/Program.cs")
+            Copy-Item "$tool/BitmapCacheWitness.cs" (Join-Path $path "$tool/BitmapCacheWitness.cs")
+            if ((Get-FileHash "$tool/BitmapCacheWitness.cs").Hash -ne (Get-FileHash (Join-Path $path "$tool/BitmapCacheWitness.cs")).Hash) { throw 'Witness source mismatch.' }
+            Push-Location $path
+            try {
+              dotnet build "$tool/Lumine.Viewer.Smoke.csproj" -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Strict Viewer build failed.' }
+              dotnet run --project "$tool/Lumine.Viewer.Smoke.csproj" -c Release --no-build
+              if ($LASTEXITCODE -ne 0) { throw 'Unchanged Viewer smoke or candidate specific test failed.' }
+              $env:LUMINE_BITMAP_CACHE_WITNESS = 'witness'
+              try {
+                dotnet run --project "$tool/Lumine.Viewer.Smoke.csproj" -c Release --no-build | Tee-Object -FilePath (Join-Path $out.FullName "$($arm.Name)-witness.txt")
+                if ($LASTEXITCODE -ne 0) { throw 'Controlled cache witness failed.' }
+              } finally { Remove-Item Env:LUMINE_BITMAP_CACHE_WITNESS -ErrorAction SilentlyContinue }
+            } finally { Pop-Location }
+          }
+          $a = (Get-Content (Join-Path $out.FullName 'A-witness.txt') | Where-Object { $_ -match '^\[bitmap-duplicate\]' })
+          $b = (Get-Content (Join-Path $out.FullName 'B-witness.txt') | Where-Object { $_ -match '^\[bitmap-duplicate\]' })
+          if ($a -notmatch 'limit=2 overlapped=True calls=2 entries=1 bytes=4' -or $b -notmatch 'limit=2 overlapped=False calls=1 entries=1 bytes=4') { throw 'Exact controlled duplicate evidence failed or host is inconclusive.' }
+          Write-Host '[singleflight-ab] two concurrent decodes -> one exact resident identity PASS'
+      - name: Counterbalanced unrelated-key overhead with same capacity and unchanged decoder
+        shell: pwsh
+        env:
+          LUMINE_BITMAP_CACHE_WITNESS: lru
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "bitmap-flight-$env:GITHUB_RUN_ID"
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts/bitmap-flight'
+          $i = 0
+          foreach ($arm in @('A','B','B','A')) {
+            $i++
+            Push-Location (Join-Path $root $arm)
+            try {
+              Write-Host "[bitmap-flight-ab] round=$i arm=$arm"
+              $log = Join-Path $out "$i-$arm.txt"
+              dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release --no-build | Tee-Object -FilePath $log
+              if ($LASTEXITCODE -ne 0) { throw 'Unique identity probe failed.' }
+              if (@(Get-Content $log | Where-Object { $_ -match '^\[bitmap-lru\]' }).Count -ne 2) { throw 'Missing both capacities.' }
+            } finally { Pop-Location }
+          }
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: bitmap-singleflight-ab-${{ github.run_id }}
+          path: artifacts/bitmap-flight/
+          if-no-files-found: error
+          retention-days: 14
