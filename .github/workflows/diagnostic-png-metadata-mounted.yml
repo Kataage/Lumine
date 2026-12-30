@@ -1,0 +1,112 @@
+name: diagnostic-png-metadata-mounted
+on:
+  push:
+    branches: [diagnostic/805-png-metadata-mounted-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-real-cache:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict identical benchmark on the two exact product revisions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "png-meta-mounted-$env:GITHUB_RUN_ID")
+          $out = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'artifacts/png-meta-mounted')
+          $tool = 'tools/Lumine.Viewer.Benchmarks'
+          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='80c6080a8b7c88f141213573f423e9eff2292316'})) {
+            $path = Join-Path $root.FullName $arm.Name
+            git worktree add --detach $path $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact worktree failed.' }
+            foreach ($file in @('Program.cs','BurstDensityProbe.cs','FrozenBurstResidency.cs','HeavyProvider.cs','LiveDensityProbe.cs','BitmapSaturationProbe.cs')) {
+              Copy-Item "$tool/$file" (Join-Path $path "$tool/$file")
+              if ((Get-FileHash "$tool/$file").Hash -ne (Get-FileHash (Join-Path $path "$tool/$file")).Hash) { throw 'Benchmark file differs.' }
+            }
+            Push-Location $path
+            try {
+              dotnet build "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release -warnaserror
+              if ($LASTEXITCODE -ne 0) { throw 'Strict benchmark build failed.' }
+            } finally { Pop-Location }
+          }
+          Push-Location (Join-Path $root.FullName 'A')
+          try {
+            dotnet run --project "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release --no-build -- --bitmap-saturation-root (Join-Path $root.FullName 'entropy') --bitmap-saturation-mode prepare | Tee-Object -FilePath (Join-Path $out.FullName 'inputs.txt')
+            if ($LASTEXITCODE -ne 0) { throw 'Actual GridSmall WebP fixture creation failed.' }
+            dotnet run --project "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release --no-build -- --live-density-root (Join-Path $root.FullName 'mounted') --live-density-prepare-only 1
+            if ($LASTEXITCODE -ne 0) { throw 'Mounted fixture creation failed.' }
+          } finally { Pop-Location }
+      - name: Cold source regeneration with unknown and persisted metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "png-meta-mounted-$env:GITHUB_RUN_ID"
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts/png-meta-mounted'
+          $tool = 'tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj'
+          $i = 0
+          foreach ($arm in @('A','B','B','A')) {
+            $i++
+            Push-Location (Join-Path $root $arm)
+            try {
+              $log = Join-Path $out "$i-$arm-cold.txt"
+              Write-Host "[png-meta-mounted-ab] round=$i arm=$arm"
+              dotnet run --project $tool -c Release --no-build -- --bitmap-saturation-root (Join-Path $root 'entropy') --bitmap-saturation-mode regenerate | Tee-Object -FilePath $log
+              if ($LASTEXITCODE -ne 0) { throw 'Actual source regeneration failed.' }
+              if (@(Get-Content $log | Where-Object { $_ -match '^\[key-cold-real\]' }).Count -ne 2) { throw 'Missing both metadata cases.' }
+            } finally { Pop-Location }
+          }
+      - name: Twelve counterbalanced mounted fixed and density-switch scroll pairs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "png-meta-mounted-$env:GITHUB_RUN_ID"
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts/png-meta-mounted'
+          $tool = 'tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj'
+          $i = 0
+          foreach ($mode in @('fixed','switch','fixed','fixed','switch','fixed','switch','fixed','fixed','switch','fixed','fixed')) {
+            $i++
+            $arms = if ($i % 2 -eq 1) { @('A','B') } else { @('B','A') }
+            foreach ($arm in $arms) {
+              Push-Location (Join-Path $root $arm)
+              try {
+                $json = Join-Path $out "$i-$mode-$arm.json"
+                $extra = @(); if ($mode -eq 'fixed') { $extra = @('--burst-density-start','immediate') }
+                Write-Host "[png-meta-mounted-mounted] pair=$i mode=$mode arm=$arm"
+                dotnet run --project $tool -c Release --no-build -- --burst-density-root (Join-Path $root 'mounted') --burst-density-mode $mode --burst-density-trace 0 --output $json @extra
+                if ($LASTEXITCODE -ne 0) { throw 'Mounted diagnostic failed.' }
+                $d = Get-Content $json -Raw | ConvertFrom-Json
+                if (-not $d.drained -or -not $d.geometry_verified -or $d.ThumbnailRequestsFailed -ne 0 -or $d.TileLoadFailures -ne 0 -or $d.steps.Count -ne 28) { throw 'Mounted acceptance failed.' }
+                $frames = @($d.steps | ForEach-Object { $_.First } | Where-Object { $_ -and $_.ExpectedToken -eq $_.ObservedToken })
+                $cells = @($frames | ForEach-Object { $_.Cells })
+                $correct = @($cells | Where-Object { $_.State -eq 'correct' }).Count
+                $blank = @($cells | Where-Object { $_.State -eq 'blank' }).Count
+                $other = $cells.Count - $correct - $blank
+                if ($frames.Count -ne 28 -or $cells.Count -ne 798 -or $other -ne 0) { throw "Raster identity validation failed." }
+                Write-Host "[png-meta-mounted-mounted-summary] pair=$i arm=$arm mode=$mode validated_frames=$($frames.Count) correct=$correct blank=$blank other=$other"
+              } finally { Pop-Location }
+            }
+          }
+          Push-Location (Join-Path $root 'A')
+          try {
+            dotnet run --project $tool -c Release --no-build -- --live-density-root (Join-Path $root 'mounted') --live-density-verify-only 1
+            if ($LASTEXITCODE -ne 0) { throw 'Mounted original integrity failed.' }
+            dotnet run --project $tool -c Release --no-build -- --bitmap-saturation-root (Join-Path $root 'entropy') --bitmap-saturation-mode verify | Tee-Object -FilePath (Join-Path $out 'verified.txt')
+            if ($LASTEXITCODE -ne 0) { throw 'Saturation input verification failed.' }
+            $before = @(Get-Content (Join-Path $out 'inputs.txt') | Where-Object { $_ -match '^\[bitmap-saturation-input\]' })
+            $after = @(Get-Content (Join-Path $out 'verified.txt') | Where-Object { $_ -match '^\[bitmap-saturation-input\]' })
+            if ($before.Count -ne 16 -or ($before -join "`n") -cne ($after -join "`n")) { throw 'Original source or exact encoded inputs altered.' }
+          } finally { Pop-Location }
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: thumbnail-png-meta-mounted-${{ github.run_id }}
+          path: artifacts/png-meta-mounted/
+          if-no-files-found: error
+          retention-days: 14
