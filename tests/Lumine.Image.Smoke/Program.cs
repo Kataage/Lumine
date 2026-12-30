@@ -1420,6 +1420,32 @@ try
         identityStat.Length,
         identityStat.LastWriteTimeUtc.Ticks);
     var identityMetadata = identitySnapshot.Metadata;
+    if (identityMetadata.UsedFullHash)
+    {
+        using var verificationStream = File.OpenRead(identityPath);
+        var expectedHash = "sha256:" + Convert.ToHexStringLower(
+            System.Security.Cryptography.SHA256.HashData(verificationStream));
+        Require(
+            identityMetadata.BytesHashed == identityStat.Length
+                && string.Equals(identityMetadata.SourceIdentity, expectedHash, StringComparison.Ordinal),
+            "Stable snapshot full-hash fallback differs from an independent file digest.");
+    }
+
+    if (OperatingSystem.IsWindows())
+    {
+        var writerRejected = false;
+        try
+        {
+            using var writer = new FileStream(identityPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+        }
+        catch (IOException)
+        {
+            writerRejected = true;
+        }
+
+        Require(writerRejected, "Stable snapshot permitted a writer while its guard was held.");
+    }
+
     identitySnapshot.Dispose();
 
     FileSourceIdentity? fileIdIdentityBefore = null;
