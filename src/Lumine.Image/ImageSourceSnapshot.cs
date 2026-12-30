@@ -183,7 +183,17 @@ public sealed class ImageSourceSnapshot : IDisposable
             var orientation = ReadOrientation(raw);
             var hasEmbeddedIcc = raw.Contains("icc-profile-data");
             var decodedSourceBytes = EstimateDecodedSourceBytes(raw);
-            using var oriented = raw.Autorot();
+            var format = DetectActualFormat(raw, fullPath);
+            // With no orientation field, libvips autorot is an identity
+            // copy (including a metadata-copy graph) on an ordinary PNG.
+            // Only dimensions/alpha are needed here; actual image rendering
+            // still uses the existing native autorotation pipeline.
+            using var oriented = format == "png"
+                && orientation == 1
+                && !raw.Contains("orientation")
+                    ? null
+                    : raw.Autorot();
+            var display = oriented ?? raw;
 
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -195,12 +205,12 @@ public sealed class ImageSourceSnapshot : IDisposable
                 expectedModifiedAtUtcTicks);
 
             var metadata = new SourceTechnicalMetadata(
-                oriented.Width,
-                oriented.Height,
+                display.Width,
+                display.Height,
                 raw.Width,
                 raw.Height,
-                oriented.HasAlpha(),
-                DetectActualFormat(raw, fullPath),
+                display.HasAlpha(),
+                format,
                 identity.Value,
                 identity.UsedFullHash,
                 identity.BytesHashed);
