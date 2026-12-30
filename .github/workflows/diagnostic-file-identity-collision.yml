@@ -1,0 +1,53 @@
+name: diagnostic-file-identity-collision
+on:
+  push:
+    branches: [diagnostic/805-file-identity-collision-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-native-file-identity:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict builds and genuine same-stat mutation observations
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'file-identity-collision'
+          $original = $PWD.Path
+          $project = 'tests/Lumine.Image.NativeAot.Smoke'
+          New-Item -ItemType Directory $root | Out-Null
+          New-Item -ItemType Directory artifacts/file-identity | Out-Null
+          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='C';Sha='127d8a46117860088af465fc4422cf7ba4a8637b'})) {
+            $checkout = Join-Path $root $arm.Name
+            git worktree add --detach $checkout $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $checkout rev-parse HEAD) -ne $arm.Sha) { throw 'Exact checkout failed.' }
+            foreach ($file in @('Program.cs','FileIdentityCollisionProbe.cs')) {
+              Copy-Item "$original/$project/$file" "$checkout/$project/$file"
+              if ((Get-FileHash "$original/$project/$file").Hash -ne (Get-FileHash "$checkout/$project/$file").Hash) { throw 'Harness differs.' }
+            }
+            Push-Location $checkout
+            dotnet publish "$project/Lumine.Image.NativeAot.Smoke.csproj" -c Release -r win-x64 --self-contained true -o "$root/$($arm.Name)-published" -warnaserror
+            if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
+            Pop-Location
+          }
+          $i=0
+          foreach ($arm in @('A','C','C','A')) {
+            $i++
+            Write-Host "[identity-ab] sample=$i arm=$arm"
+            & "$root/$arm-published/Lumine.Image.NativeAot.Smoke.exe" --file-identity-collision "$root/fixture-$i" | Tee-Object -FilePath "artifacts/file-identity/$i-$arm.txt"
+            if ($LASTEXITCODE -ne 0) { throw 'Identity witness failed.' }
+            if (@(Get-Content "artifacts/file-identity/$i-$arm.txt" | Where-Object { $_ -match '^\[identity-summary\]' }).Count -ne 4) { throw 'Coverage missing.' }
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: file-identity-${{ github.run_id }}
+          path: artifacts/file-identity/
+          if-no-files-found: error
