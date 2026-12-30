@@ -1,7 +1,7 @@
-name: diagnostic-png-metadata-mounted
+name: diagnostic-png-metadata-mounted-replication
 on:
   push:
-    branches: [diagnostic/805-png-metadata-mounted-dec30]
+    branches: [diagnostic/805-png-metadata-mounted-replication-dec30]
 permissions:
   contents: read
 jobs:
@@ -62,7 +62,7 @@ jobs:
               if (@(Get-Content $log | Where-Object { $_ -match '^\[key-cold-real\]' }).Count -ne 2) { throw 'Missing both metadata cases.' }
             } finally { Pop-Location }
           }
-      - name: Twelve counterbalanced mounted fixed and density-switch scroll pairs
+      - name: Sixteen counterbalanced mounted fixed and density-switch scroll pairs
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -70,7 +70,7 @@ jobs:
           $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts/png-meta-mounted'
           $tool = 'tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj'
           $i = 0
-          foreach ($mode in @('fixed','switch','fixed','fixed','switch','fixed','switch','fixed','fixed','switch','fixed','fixed')) {
+          foreach ($mode in @('fixed','switch','fixed','fixed','fixed','switch','fixed','fixed','switch','fixed','fixed','fixed','switch','fixed','fixed','fixed')) {
             $i++
             $arms = if ($i % 2 -eq 1) { @('A','B') } else { @('B','A') }
             foreach ($arm in $arms) {
