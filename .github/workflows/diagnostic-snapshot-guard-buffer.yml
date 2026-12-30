@@ -1,0 +1,62 @@
+name: diagnostic-snapshot-guard-buffer
+on:
+  push:
+    branches: [diagnostic/805-snapshot-guard-buffer-ab-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-native-snapshot-guard:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: NativeAOT exact paired builds and real snapshot witnesses
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'snapshot-guard-ab'
+          $project = 'tests/Lumine.Image.NativeAot.Smoke'
+          $original = $PWD.Path
+          New-Item -ItemType Directory $root | Out-Null
+          New-Item -ItemType Directory artifacts/snapshot-guard | Out-Null
+          foreach ($arm in @(@{Name='A';Sha='516ab9cb0011a6e7daffa44f63c6dddaaa40ace5'},@{Name='B';Sha='ab0c75420c702681b4949f7743b9875d076bd5fe'})) {
+            $checkout = Join-Path $root $arm.Name
+            git worktree add --detach $checkout $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $checkout rev-parse HEAD) -ne $arm.Sha) { throw 'Exact checkout failed.' }
+            foreach ($file in @('Program.cs','SnapshotGuardProbe.cs')) {
+              Copy-Item "$original/$project/$file" "$checkout/$project/$file"
+              if ((Get-FileHash "$original/$project/$file").Hash -ne (Get-FileHash "$checkout/$project/$file").Hash) { throw 'Harness differs.' }
+            }
+            Push-Location $checkout
+            dotnet publish "$project/Lumine.Image.NativeAot.Smoke.csproj" -c Release -r win-x64 --self-contained true -o "$root/$($arm.Name)-published" -warnaserror
+            if ($LASTEXITCODE -ne 0) { throw 'Strict publish failed.' }
+            Pop-Location
+          }
+          & "$root/A-published/Lumine.Image.NativeAot.Smoke.exe" --snapshot-guard-probe prepare "$root/input"
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture preparation failed.' }
+          $i = 0
+          $digests = @()
+          foreach ($arm in @('A','B','B','A')) {
+            $i++
+            $log = "artifacts/snapshot-guard/$i-$arm.txt"
+            Write-Host "[snapshot-guard-ab] sample=$i arm=$arm"
+            & "$root/$arm-published/Lumine.Image.NativeAot.Smoke.exe" --snapshot-guard-probe probe "$root/input" | Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { throw 'Snapshot witness failed.' }
+            $raw = Get-Content $log -Raw
+            if ($raw -notmatch '\[snapshot-guard\] source lock, wrong identity, stale length, cancellation PASS') { throw 'Missing guard witness.' }
+            if ($raw -notmatch '\[snapshot-guard-parity\] digest=([a-f0-9]{64}) files=5 fast=5') { throw 'Missing exact five-file fast-identity witness.' }
+            $digests += $Matches[1]
+          }
+          if (($digests | Sort-Object -Unique).Count -ne 1) { throw 'Exact source or metadata parity failed.' }
+          Write-Host '[snapshot-guard-ab] exact source and metadata parity across A/B/B/A PASS'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: snapshot-guard-ab-${{ github.run_id }}
+          path: artifacts/snapshot-guard/
+          if-no-files-found: error
