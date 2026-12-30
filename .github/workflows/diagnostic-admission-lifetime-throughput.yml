@@ -7,6 +7,10 @@ permissions:
 jobs:
   windows-native-admission-throughput:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [ABBA, BAAB]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
@@ -37,10 +41,17 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
             Pop-Location
           }
+          # Warm both executables with identical sources before measured samples.
+          foreach ($arm in @('A','B')) {
+            & "$root/$arm-published/Lumine.Image.NativeAot.Smoke.exe" --admission-throughput "$root/input" "$root/warm-$arm" | Out-File "artifacts/admission-throughput/warm-$arm.txt"
+            if ($LASTEXITCODE -ne 0) { throw 'Warm-up failed.' }
+          }
           $i = 0
           $expected = $null
           $sourceHashes = $null
-          foreach ($arm in @('A','B','B','A','B','A','A','B')) {
+          $order = if ('${{ matrix.order }}' -eq 'ABBA') { 'ABBABAABABBABAAB' } else { 'BAABABBABAABABBA' }
+          foreach ($letter in $order.ToCharArray()) {
+            $arm = [string]$letter
             $i++
             Write-Host "[admission-throughput-ab] sample=$i arm=$arm"
             $log = "artifacts/admission-throughput/$i-$arm.txt"
@@ -59,6 +70,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: admission-throughput-${{ github.run_id }}
+          name: admission-throughput-${{ github.run_id }}-${{ matrix.order }}
           path: artifacts/admission-throughput/
           if-no-files-found: error
