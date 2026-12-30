@@ -47,7 +47,7 @@ internal static class SimilarityBackgroundPersistenceSmoke
         Require(await repo.StoreSimilaritySignatureAsync(e,SimilaritySignatureStatus.Unsupported,null),"unsupported");
         var primary=(await repo.LoadSimilaritySnapshotAsync(lib.Id)).GetEvidence();
         // Recreate a real v16 catalog from known v17, without losing existing primary rows.
-        await Sql("DROP TABLE asset_similarity_background_signature; DELETE FROM schema_migrations WHERE version=17;");
+        await Sql("ALTER TABLE asset_technical_metadata DROP COLUMN verified_content_identity; DROP TABLE asset_similarity_background_signature; DELETE FROM schema_migrations WHERE version>=17;");
         await db.InitializeAsync();Require((await repo.LoadSimilaritySnapshotAsync(lib.Id)).GetEvidence()==primary,"migration changed primary");
         var empty=await repo.LoadSimilarityBackgroundSnapshotAsync(lib.Id);
         Require(empty.PrimaryReady==4&&empty.Analyzed==0&&empty.Unknown==4&&await Count()==0,"migration must not backfill");

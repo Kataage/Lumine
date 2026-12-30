@@ -43,7 +43,7 @@ internal static class SavedSearchPersistenceSmoke
         // Recreate actual v13 shape and inject late DDL conflict. Existing
         // source/user data and migration history must be unchanged on failure.
         await Execute(db, """
-            DROP TABLE asset_similarity_background_signature;
+            ALTER TABLE asset_technical_metadata DROP COLUMN verified_content_identity; DROP TABLE asset_similarity_background_signature;
             DROP TABLE asset_similarity_signature;
             DROP TABLE saved_search_catalog_identity;
             DROP TABLE saved_search_override;

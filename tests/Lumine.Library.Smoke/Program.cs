@@ -2990,7 +2990,7 @@ try
             v8Connection.CreateCommand();
         downgrade.CommandText =
             """
-            DROP TABLE asset_similarity_background_signature;
+            ALTER TABLE asset_technical_metadata DROP COLUMN verified_content_identity; DROP TABLE asset_similarity_background_signature;
             DROP TABLE asset_similarity_signature;
             DROP TABLE saved_search_catalog_identity;
             DROP TABLE saved_search_override;

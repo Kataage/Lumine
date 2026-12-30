@@ -47,7 +47,7 @@ internal static class GenerationSearchMigrationSmoke
         // Produce an exact v12 shape from the real migration chain, leaving all
         // source/user data intact. No handcrafted alternate legacy schema.
         await ExecuteAsync(db,"""
-            DROP TABLE asset_similarity_background_signature;
+            ALTER TABLE asset_technical_metadata DROP COLUMN verified_content_identity; DROP TABLE asset_similarity_background_signature;
             DROP TABLE asset_similarity_signature;
             DROP TABLE saved_search_catalog_identity;
             DROP TABLE saved_search_override;
