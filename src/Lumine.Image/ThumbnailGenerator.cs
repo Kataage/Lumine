@@ -332,7 +332,13 @@ internal sealed class ThumbnailGenerator
         CancellationToken cancellationToken)
     {
         phaseProbe?.SetPhase(ThumbnailWorkPhase.KeyGate);
-        var keyGate = AcquireKeyGate(cacheKey);
+        // All paths for a weak source/profile/revision share the same
+        // generation gate, regardless of whether its hash is already known.
+        // Publication and lookup still use only the actual witnessed key.
+        var gateKey = IsWeakMetadata(metadata)
+            ? ThumbnailCache.GetCacheKey(source with { VerifiedContentIdentity = null }, profile)
+            : cacheKey;
+        var keyGate = AcquireKeyGate(gateKey);
         try
         {
             var keyWaitStarted = Stopwatch.GetTimestamp();
@@ -393,7 +399,7 @@ internal sealed class ThumbnailGenerator
         }
         finally
         {
-            ReleaseKeyGate(cacheKey, keyGate);
+            ReleaseKeyGate(gateKey, keyGate);
         }
     }
 
