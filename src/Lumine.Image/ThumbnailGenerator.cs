@@ -93,19 +93,21 @@ internal sealed class ThumbnailGenerator
         ThumbnailCache.ValidateProfile(profile);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var metadata =
-            source.PersistedMetadata
-            ?? TryGetRememberedMetadata(source);
+        var metadata = source.PersistedMetadata;
         if (metadata is null)
         {
-            return null;
+            metadata = TryGetRememberedMetadata(source);
+            if (metadata is null)
+            {
+                return null;
+            }
+
+            source = source.WithMetadata(metadata);
         }
 
-        var prepared =
-            source.WithMetadata(metadata);
         var cacheKey =
             ThumbnailCache.GetCacheKey(
-                prepared,
+                source,
                 profile);
         var cached =
             TryOpenValid(
@@ -134,12 +136,18 @@ internal sealed class ThumbnailGenerator
         ThumbnailCache.ValidateProfile(profile);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var persisted = source.PersistedMetadata
-            ?? TryGetRememberedMetadata(source);
+        var persisted = source.PersistedMetadata;
+        if (persisted is null)
+        {
+            persisted = TryGetRememberedMetadata(source);
+            if (persisted is not null)
+            {
+                source = source.WithMetadata(persisted);
+            }
+        }
 
         if (persisted is not null)
         {
-            source = source.WithMetadata(persisted);
             var cacheKey = ThumbnailCache.GetCacheKey(source, profile);
             var cached = TryOpenValid(cacheKey, cancellationToken);
             if (cached is not null)
