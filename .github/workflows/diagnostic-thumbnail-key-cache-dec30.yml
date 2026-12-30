@@ -1,0 +1,64 @@
+name: diagnostic-thumbnail-key-cache-dec30
+on:
+  push:
+    branches: [diagnostic/805-thumbnail-key-cache-ab-dec30]
+permissions:
+  contents: read
+jobs:
+  windows-native-cache-key:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Exact parent and candidate, identical test harness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $A = '516ab9cb0011a6e7daffa44f63c6dddaaa40ace5'
+          $B = '23e9f481e8cfdd3a22f7c5c1d43e1ea010d22bdb'
+          $root = Join-Path $env:RUNNER_TEMP 'key-cache-ab'
+          $project = 'tests/Lumine.Image.NativeAot.Smoke'
+          $original = $PWD.Path
+          New-Item -ItemType Directory -Path $root | Out-Null
+          New-Item -ItemType Directory -Path artifacts/key-cache | Out-Null
+          foreach ($arm in @('A','B')) {
+            $revision = if ($arm -eq 'A') { $A } else { $B }
+            $checkout = Join-Path $root $arm
+            git worktree add --detach $checkout $revision
+            if ($LASTEXITCODE -ne 0) { throw 'worktree add failed' }
+            $actual = git -C $checkout rev-parse HEAD
+            if ($actual -ne $revision) { throw 'revision mismatch' }
+            foreach ($file in @('Program.cs','ThumbnailKeyCacheProbe.cs')) {
+              Copy-Item "$original/$project/$file" "$checkout/$project/$file"
+            }
+            Push-Location $checkout
+            dotnet publish "$project/Lumine.Image.NativeAot.Smoke.csproj" -c Release -r win-x64 --self-contained true -o "$root/$arm-published" -warnaserror
+            if ($LASTEXITCODE -ne 0) { throw 'strict NativeAOT publish failed' }
+            Pop-Location
+          }
+          $hashes = @()
+          $i = 0
+          foreach ($arm in @('A','B','B','A')) {
+            $i++
+            Write-Host "[key-cache-ab] sample=$i arm=$arm"
+            $log = "artifacts/key-cache/$i-$arm.txt"
+            & "$root/$arm-published/Lumine.Image.NativeAot.Smoke.exe" --thumbnail-key-cache-probe | Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { throw 'NativeAOT witness failed' }
+            $raw = Get-Content $log -Raw
+            if ($raw -notmatch '\[key-parity\] 300 legacy comparisons PASS' -or $raw -notmatch '\[key-real-hit\] exact digest, bounded memory and no source reopens PASS') { throw 'missing required witness' }
+            if ($raw -notmatch '\[key-real\].*digest=([a-f0-9]{64})') { throw 'missing digest' }
+            $hashes += $Matches[1]
+          }
+          if (($hashes | Sort-Object -Unique).Count -ne 1) { throw 'encoded output mismatch across arms' }
+          Write-Host '[key-cache-ab] exact encoded digest parity across A/B/B/A PASS'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: key-cache-ab-${{ github.run_id }}
+          path: artifacts/key-cache/
+          if-no-files-found: error
