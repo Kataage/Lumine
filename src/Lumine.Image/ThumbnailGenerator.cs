@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using Lumine.Core;
 using NetVips;
 
@@ -11,6 +13,9 @@ internal sealed class ThumbnailGenerator
     private readonly ThumbnailCache _cache;
     private readonly ThumbnailStorageMode _storageMode;
     private readonly long _memoryByteLimit;
+    private readonly string _sessionNonce = Guid.NewGuid().ToString("N");
+    private long _nextSessionEpoch;
+    private long _nextRasterEpoch;
     private readonly object _memoryGate = new();
     private readonly Dictionary<string, MemoryCacheEntry> _memoryCache =
         new(StringComparer.Ordinal);
@@ -106,9 +111,7 @@ internal sealed class ThumbnailGenerator
         }
 
         var cacheKey =
-            ThumbnailCache.GetCacheKey(
-                source,
-                profile);
+            GetLookupKey(source, profile, metadata);
         var cached =
             TryOpenValid(
                 cacheKey,
@@ -149,7 +152,7 @@ internal sealed class ThumbnailGenerator
 
         if (persisted is not null)
         {
-            var cacheKey = ThumbnailCache.GetCacheKey(source, profile);
+            var cacheKey = GetLookupKey(source, profile, persisted);
             var cached = TryOpenValid(cacheKey, cancellationToken);
             if (cached is not null)
             {
@@ -174,7 +177,8 @@ internal sealed class ThumbnailGenerator
                 source,
                 expectedSourceIdentity: expectedMetadata?.SourceIdentity,
                 cancellationToken: cancellationToken,
-                phaseProbe: phaseProbe);
+                phaseProbe: phaseProbe,
+                verifyWeakContent: RequiresWeakProof(expectedMetadata));
         }
         catch (Exception exception) when (expectedMetadata is not null && IsWeakMetadata(expectedMetadata)
             && exception is FileNotFoundException or DirectoryNotFoundException)
@@ -189,11 +193,38 @@ internal sealed class ThumbnailGenerator
             return offline with { SourceMetadata = expectedMetadata, SourceUnavailable = true };
         }
         using var ownedSnapshot = snapshot;
+        var actual = snapshot.Metadata;
         if (expectedMetadata is not null)
-            EnsureSameMetadata(source.SourcePath, expectedMetadata, snapshot.Metadata);
-        RememberMetadata(source, snapshot.Metadata);
-        var prepared = source.WithMetadata(snapshot.Metadata);
-        var preparedKey = ThumbnailCache.GetCacheKey(prepared, profile);
+            EnsureSameMetadata(source.SourcePath, expectedMetadata, actual);
+
+        if (_storageMode == ThumbnailStorageMode.MemoryOnly
+            && IsWeakMetadata(actual) && actual.VerifiedContentIdentity is null)
+        {
+            // A freshly decoded in-session raster is not durable content
+            // evidence. The exact bytes will still be required before using
+            // a persistent cache, a prior witness, or a detached edit.
+            var remembered = RememberFreshMemoryMetadata(source, actual);
+            if (remembered.VerifiedContentIdentity is not null)
+            {
+                // An exact proof arrived concurrently. Do not publish this
+                // raster under that proof without checking the guarded bytes.
+                var started = Stopwatch.GetTimestamp();
+                actual = actual with
+                {
+                    VerifiedContentIdentity = snapshot.GetVerifiedContentIdentity(cancellationToken)
+                };
+                Interlocked.Add(ref _metadataBytesHashed, snapshot.FileSize);
+                if (phaseProbe is not null)
+                    phaseProbe.SourceMetadataMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                EnsureSameMetadata(source.SourcePath, remembered, actual);
+                RememberMetadata(source, actual);
+            }
+            else actual = remembered;
+        }
+        else RememberMetadata(source, actual);
+
+        var prepared = source.WithMetadata(actual);
+        var preparedKey = GetLookupKey(prepared, profile, actual);
 
         var preparedCached = TryOpenValid(
             preparedKey,
@@ -203,13 +234,13 @@ internal sealed class ThumbnailGenerator
             Interlocked.Increment(ref _cacheHits);
             return preparedCached with
             {
-                SourceMetadata = snapshot.Metadata
+                SourceMetadata = actual
             };
         }
 
         return GetOrCreateForPreparedSource(
             prepared,
-            snapshot.Metadata,
+            actual,
             profile,
             preparedKey,
             snapshot,
@@ -227,7 +258,12 @@ internal sealed class ThumbnailGenerator
         CancellationToken cancellationToken)
     {
         phaseProbe?.SetPhase(ThumbnailWorkPhase.KeyGate);
-        var keyGate = AcquireKeyGate(cacheKey);
+        // A transient lookup epoch and an exact content key must not create
+        // distinct native generation gates for the same source/profile.
+        var gateKey = IsWeakMetadata(metadata)
+            ? ThumbnailCache.GetCacheKey(source with { VerifiedContentIdentity = null }, profile)
+            : cacheKey;
+        var keyGate = AcquireKeyGate(gateKey);
         try
         {
             var keyWaitStarted = Stopwatch.GetTimestamp();
@@ -266,15 +302,23 @@ internal sealed class ThumbnailGenerator
                     source,
                     metadata.SourceIdentity,
                     cancellationToken: cancellationToken,
-                    phaseProbe: phaseProbe);
+                    phaseProbe: phaseProbe,
+                    verifyWeakContent: RequiresWeakProof(metadata));
                 EnsureSameMetadata(
                     source.SourcePath,
                     metadata,
                     validated.Metadata);
 
+                // When encoded memory is evicted, a fresh actual decode gets
+                // a new presentation key even if the weak token is unchanged.
+                // A decoded viewer bitmap from the old render cannot collide.
+                var validatedMetadata = validated.Metadata with
+                {
+                    MemorySessionEpoch = metadata.MemorySessionEpoch
+                };
                 return Generate(
                     source,
-                    validated.Metadata,
+                    validatedMetadata,
                     profile,
                     cacheKey,
                     validated,
@@ -288,7 +332,7 @@ internal sealed class ThumbnailGenerator
         }
         finally
         {
-            ReleaseKeyGate(cacheKey, keyGate);
+            ReleaseKeyGate(gateKey, keyGate);
         }
     }
 
@@ -296,7 +340,8 @@ internal sealed class ThumbnailGenerator
         ThumbnailSource source,
         string? expectedSourceIdentity,
         ThumbnailGenerationPhaseProbe? phaseProbe,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool verifyWeakContent = true)
     {
         phaseProbe?.SetPhase(ThumbnailWorkPhase.SourceMetadata);
         Interlocked.Increment(ref _metadataProbes);
@@ -307,7 +352,7 @@ internal sealed class ThumbnailGenerator
             source.ModifiedAtUtcTicks,
             expectedSourceIdentity,
             cancellationToken,
-            verifyWeakContent: true);
+            verifyWeakContent: verifyWeakContent);
         if (phaseProbe is not null)
         {
             phaseProbe.SourceMetadataMilliseconds +=
@@ -453,21 +498,26 @@ internal sealed class ThumbnailGenerator
 
                 var width = thumbnail.Width;
                 var height = thumbnail.Height;
+                var presentationKey = GetPresentationKey(cacheKey, metadata);
                 StoreMemory(
                     cacheKey,
+                    presentationKey,
                     encoded,
                     width,
                     height);
 
                 var memoryResult = new ThumbnailResult(
-                    cacheKey,
+                    presentationKey,
                     string.Empty,
                     false,
                     width,
                     height,
                     encoded.LongLength,
                     metadata,
-                    encoded);
+                    encoded)
+                {
+                    SessionOnlyRaster = metadata.MemorySessionEpoch != 0
+                };
 
                 Interlocked.Increment(ref _generated);
                 return memoryResult;
@@ -579,18 +629,22 @@ internal sealed class ThumbnailGenerator
             Interlocked.Increment(ref _memoryCacheHits);
 
             return new ThumbnailResult(
-                cacheKey,
+                entry.PresentationKey,
                 string.Empty,
                 true,
                 entry.Width,
                 entry.Height,
                 entry.Encoded.LongLength,
-                EncodedBytes: entry.Encoded);
+                EncodedBytes: entry.Encoded)
+            {
+                SessionOnlyRaster = entry.SessionOnly
+            };
         }
     }
 
     private void StoreMemory(
         string cacheKey,
+        string presentationKey,
         byte[] encoded,
         int width,
         int height)
@@ -636,11 +690,62 @@ internal sealed class ThumbnailGenerator
             _memoryCache.Add(
                 cacheKey,
                 new MemoryCacheEntry(
+                    presentationKey,
+                    presentationKey != cacheKey,
                     encoded,
                     width,
                     height,
                     node));
             _memoryCacheBytes += encoded.LongLength;
+        }
+    }
+
+    private bool RequiresWeakProof(SourceTechnicalMetadata? expected) =>
+        _storageMode == ThumbnailStorageMode.PersistentDisk
+        || expected?.VerifiedContentIdentity is not null;
+
+    private string GetLookupKey(
+        ThumbnailSource source, ThumbnailProfile profile, SourceTechnicalMetadata metadata)
+    {
+        var key = ThumbnailCache.GetCacheKey(source, profile);
+        return metadata.MemorySessionEpoch == 0 ? key :
+            string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{key}|memory:{_sessionNonce}:{metadata.MemorySessionEpoch}");
+    }
+
+    private string GetPresentationKey(string lookupKey, SourceTechnicalMetadata metadata)
+    {
+        if (metadata.MemorySessionEpoch == 0) return lookupKey;
+        var payload = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{lookupKey}|raster:{Interlocked.Increment(ref _nextRasterEpoch)}");
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+    }
+
+    private SourceTechnicalMetadata RememberFreshMemoryMetadata(
+        ThumbnailSource source, SourceTechnicalMetadata actual)
+    {
+        var key = SourceMetadataKey.From(source);
+        lock (_metadataGate)
+        {
+            if (_metadataCache.TryGetValue(key, out var existing))
+            {
+                EnsureSameMetadata(source.SourcePath, actual, existing.Metadata);
+                if (existing.Metadata.VerifiedContentIdentity is not null
+                    || existing.Metadata.MemorySessionEpoch != 0)
+                {
+                    _metadataLru.Remove(existing.Node);
+                    _metadataLru.AddFirst(existing.Node);
+                    return existing.Metadata;
+                }
+            }
+
+            var transient = actual with
+            {
+                MemorySessionEpoch = Interlocked.Increment(ref _nextSessionEpoch)
+            };
+            // Monitor is reentrant; keep the new epoch and publication atomic.
+            RememberMetadata(source, transient);
+            return transient;
         }
     }
 
@@ -657,7 +762,10 @@ internal sealed class ThumbnailGenerator
         // observed revision lifetime. Do not use persisted weak cache content
         // before one actual guarded source read in this session.
         return remembered is not null
-            && remembered.VerifiedContentIdentity is not null
+            && (remembered.VerifiedContentIdentity is not null
+                || (_storageMode == ThumbnailStorageMode.MemoryOnly
+                    && expected.VerifiedContentIdentity is null
+                    && remembered.MemorySessionEpoch != 0))
             && MetadataMatches(expected, remembered)
                 ? remembered : null;
     }
@@ -800,6 +908,8 @@ internal sealed class ThumbnailGenerator
     }
 
     private sealed record MemoryCacheEntry(
+        string PresentationKey,
+        bool SessionOnly,
         byte[] Encoded,
         int Width,
         int Height,

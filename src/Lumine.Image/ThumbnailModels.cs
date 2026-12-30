@@ -118,6 +118,9 @@ public sealed record ThumbnailResult(
     // Last-known cached raster; the current source could not be opened.
     // This does not authorize an edit/export or establish a new witness.
     public bool SourceUnavailable { get; init; }
+    // A fresh weak-identity raster kept only for the observed browse session.
+    // It is not verified source content evidence or an export authorization.
+    public bool SessionOnlyRaster { get; init; }
 }
 
 public sealed record ThumbnailCacheStats(
