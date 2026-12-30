@@ -122,9 +122,12 @@ public sealed class ImageSourceSnapshot : IDisposable
                 expectedFileSize,
                 expectedModifiedAtUtcTicks);
 
-            var identity = FileSourceIdentityProbe.Read(
-                guard,
-                cancellationToken);
+            // A previously established content digest remains authoritative
+            // even when a fast file identity becomes available later.
+            var identity = FileSourceIdentityProbe.IsValid(expectedSourceIdentity)
+                && FileSourceIdentityProbe.GetKind(expectedSourceIdentity!) == FileSourceIdentityKind.Sha256
+                    ? FileSourceIdentityProbe.ReadContentHash(guard, cancellationToken)
+                    : FileSourceIdentityProbe.Read(guard, cancellationToken);
 
             if (!string.IsNullOrWhiteSpace(expectedSourceIdentity)
                 && !string.Equals(
@@ -221,6 +224,23 @@ public sealed class ImageSourceSnapshot : IDisposable
             guard.Dispose();
             throw;
         }
+    }
+
+    // The ordinary thumbnail identity intentionally remains a cheap change
+    // token. A detached edit/preview needs stronger evidence when only
+    // FILE_ID_INFO plus timestamps were available. The guard prevents writes
+    // while computing and using the digest.
+    internal string GetVerifiedContentIdentity(CancellationToken cancellationToken,
+        string? expectedVerifiedIdentity = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var kind = FileSourceIdentityProbe.GetKind(Metadata.SourceIdentity);
+        var requireHash = kind == FileSourceIdentityKind.WindowsFileId
+            || (FileSourceIdentityProbe.IsValid(expectedVerifiedIdentity)
+                && FileSourceIdentityProbe.GetKind(expectedVerifiedIdentity!) == FileSourceIdentityKind.Sha256);
+        return requireHash && kind != FileSourceIdentityKind.Sha256
+            ? FileSourceIdentityProbe.ReadContentHash(_guard, cancellationToken).Value
+            : Metadata.SourceIdentity;
     }
 
     public void Dispose() => _guard.Dispose();

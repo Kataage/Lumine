@@ -60,6 +60,11 @@ public static class ImageDerivativeExporter
             .ConfigureAwait(false);
         ValidateSingleEightBitRaster(prepared);
         var info = prepared.Info;
+        // The preview's geometry/mask belongs to this exact file content,
+        // not just the weak Windows file-ID and timestamp tuple.
+        var verifiedIdentity = await Task.Run(
+            () => prepared.Snapshot.GetVerifiedContentIdentity(cancellationToken),
+            cancellationToken).ConfigureAwait(false);
         var longest = Math.Max(info.Width, info.Height);
         var width = Math.Max(1, (int)Math.Min(info.Width, (long)info.Width * maximumDimension / longest));
         var height = Math.Max(1, (int)Math.Min(info.Height, (long)info.Height * maximumDimension / longest));
@@ -86,7 +91,7 @@ public static class ImageDerivativeExporter
         }, cancellationToken: cancellationToken).ConfigureAwait(false);
         if (nextRow != height) throw new InvalidDataException("Incomplete preview decode.");
         return new Preview(width, height, info.Width, info.Height,
-            info.SourceIdentity ?? throw new InvalidDataException("Missing source identity."), pixels);
+            verifiedIdentity, pixels);
     }
 
     private static void ValidateSingleEightBitRaster(FullResolutionPreparedSource prepared)

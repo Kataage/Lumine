@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -50,7 +51,7 @@ public static class FileSourceIdentityProbe
         cancellationToken.ThrowIfCancellationRequested();
 
         return ReadFast(stream, cancellationToken)
-            ?? ReadFullHash(stream, cancellationToken);
+            ?? ReadContentHash(stream, cancellationToken);
     }
 
     /// <summary>
@@ -236,51 +237,59 @@ public static class FileSourceIdentityProbe
             0);
     }
 
-    private static FileSourceIdentity ReadFullHash(
+    /// <summary>
+    /// Reads every byte through the caller's guarded file handle. Unlike the
+    /// Windows file-ID metadata token, this is a content digest. Restores
+    /// the stream position on success, failure or cancellation.
+    /// </summary>
+    public static FileSourceIdentity ReadContentHash(
         FileStream stream,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(stream);
+        cancellationToken.ThrowIfCancellationRequested();
+        const int chunkSize = 128 * 1024;
         var originalPosition = stream.Position;
+        var buffer = ArrayPool<byte>.Shared.Rent(chunkSize);
         try
         {
             stream.Position = 0;
-            using var incremental =
-                System.Security.Cryptography.IncrementalHash.CreateHash(
-                    System.Security.Cryptography.HashAlgorithmName.SHA256);
-            var buffer = new byte[128 * 1024];
+            using var incremental = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             long bytesHashed = 0;
 
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var read = stream.Read(
-                    buffer,
-                    0,
-                    buffer.Length);
+                var read = stream.Read(buffer.AsSpan(0, chunkSize));
                 if (read == 0)
                 {
                     break;
                 }
 
-                incremental.AppendData(
-                    buffer,
-                    0,
-                    read);
+                incremental.AppendData(buffer.AsSpan(0, read));
                 bytesHashed += read;
             }
 
-            var digest = Convert.ToHexString(
-                    incremental.GetHashAndReset())
-                .ToLowerInvariant();
+            cancellationToken.ThrowIfCancellationRequested();
+            Span<byte> digest = stackalloc byte[32];
+            if (!incremental.TryGetHashAndReset(digest, out var written) || written != digest.Length)
+                throw new CryptographicException("Unexpected SHA-256 digest length.");
 
             return new FileSourceIdentity(
-                $"{Sha256Prefix}{digest}",
+                Sha256Prefix + Convert.ToHexStringLower(digest),
                 true,
                 bytesHashed);
         }
         finally
         {
-            stream.Position = originalPosition;
+            try
+            {
+                stream.Position = originalPosition;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+            }
         }
     }
 

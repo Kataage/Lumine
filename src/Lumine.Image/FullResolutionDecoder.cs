@@ -16,7 +16,11 @@ public sealed record FullResolutionInfo(
     string? SourceIdentity = null,
     int? RawWidth = null,
     int? RawHeight = null,
-    string? Format = null);
+    string? Format = null)
+{
+    // Only a detached probe needs a separate token; prepared sources keep the read guard.
+    public string? VerifiedContentIdentity { get; init; }
+}
 
 public sealed record FullResolutionStripe(
     int Y,
@@ -91,7 +95,10 @@ public sealed class FullResolutionDecoder
         using var prepared = await PrepareAsync(
             source,
             cancellationToken).ConfigureAwait(false);
-        return prepared.Info;
+        var verified = await Task.Run(
+            () => prepared.Snapshot.GetVerifiedContentIdentity(cancellationToken),
+            cancellationToken).ConfigureAwait(false);
+        return prepared.Info with { VerifiedContentIdentity = verified };
     }
 
     public static Task DecodePreparedAsync(
@@ -215,6 +222,12 @@ public sealed class FullResolutionDecoder
 
         if (expectedInfo is not null)
         {
+            if (expectedInfo.VerifiedContentIdentity is { } verified
+                && !string.Equals(verified,
+                    snapshot.GetVerifiedContentIdentity(cancellationToken, verified),
+                    StringComparison.Ordinal))
+                throw new FullResolutionSourceChangedException(source.SourcePath,
+                    "The detached probe's verified content identity changed.");
             EnsureExpectedInfo(
                 source.SourcePath,
                 expectedInfo,
