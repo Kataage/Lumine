@@ -1,7 +1,7 @@
-name: diagnostic-cancelled-admission-mounted
+name: diagnostic-cancelled-admission-mounted-replication
 on:
   push:
-    branches: [diagnostic/805-cancelled-admission-mounted-dec30]
+    branches: [diagnostic/805-cancelled-admission-mounted-replication-dec31]
 permissions:
   contents: read
 jobs:
@@ -49,12 +49,14 @@ jobs:
           $out = Join-Path $PWD 'artifacts/admission-mounted'
           $tool = 'tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj'
           $trials = @(
+            @{Route='switch';Cap='default'}, @{Route='switch';Cap='4'},
+            @{Route='switch';Cap='4'}, @{Route='switch';Cap='default'},
             @{Route='fixed';Cap='default'}, @{Route='fixed';Cap='4'},
             @{Route='switch';Cap='default'}, @{Route='switch';Cap='4'},
-            @{Route='fixed';Cap='4'}, @{Route='fixed';Cap='default'},
-            @{Route='fixed';Cap='default'}, @{Route='fixed';Cap='4'},
             @{Route='switch';Cap='4'}, @{Route='switch';Cap='default'},
-            @{Route='fixed';Cap='4'}, @{Route='fixed';Cap='default'}
+            @{Route='fixed';Cap='4'}, @{Route='fixed';Cap='default'},
+            @{Route='switch';Cap='default'}, @{Route='switch';Cap='4'},
+            @{Route='switch';Cap='4'}, @{Route='switch';Cap='default'}
           )
           $i = 0
           $defaultOrder = 0
