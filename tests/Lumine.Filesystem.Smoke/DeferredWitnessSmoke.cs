@@ -53,7 +53,7 @@ internal static class DeferredWitnessSmoke
             {VerifiedContentIdentity=shaA};
         Require(await repo.UpdateTechnicalMetadataAsync(library.Id,seed.Id,seed.SourceRevision,
             seed.FileSize,seed.ModifiedAtUtc.UtcDateTime.Ticks,sourceStamp),"Witness seed failed.");
-        var service=new WindowsLibrarySyncService(repo,reconcile);
+        var service=new WindowsLibrarySyncService(db);
         // Session 1: startup must defer content despite exact metadata tuple,
         // and a closed session must leave the pending generation durable.
         long? firstGeneration;
