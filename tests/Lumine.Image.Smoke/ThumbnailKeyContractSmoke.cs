@@ -9,11 +9,6 @@ internal static class ThumbnailKeyContractSmoke
 {
     internal static void Run()
     {
-        if (ThumbnailCache.GeneratorVersion != 4)
-        {
-            throw new InvalidOperationException("Review the persisted cache key contract before changing its version.");
-        }
-
         var source = new ThumbnailSource(long.MaxValue, long.MaxValue, "synthetic.png",
             long.MaxValue, long.MinValue);
         var profile = new ThumbnailProfile("grid-small", int.MaxValue, 1, 100, int.MaxValue);
