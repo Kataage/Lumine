@@ -11871,6 +11871,18 @@ try
                                     == new Thickness(0)),
                         "Settings regressed from four quiet grouped sections back to card-heavy or ad-hoc surfaces.");
 
+                    var dataSettingsGroup = settingsGroups.Single(group =>
+                        AutomationProperties.GetName(group) == "設定グループ ライブラリとデータ");
+                    foreach (var label in new[] { "モザイク", "透かし" })
+                    {
+                        Require(dataSettingsGroup.GetVisualDescendants().OfType<Button>().Count(button =>
+                            AutomationProperties.GetName(button) == label + "出力先を選択") == 1 &&
+                            dataSettingsGroup.GetVisualDescendants().OfType<Button>().Count(button =>
+                            AutomationProperties.GetName(button) == label + "出力先設定を解除") == 1,
+                            "Derivative export destinations must be distinct accessible commands in the existing data group.");
+                    }
+
+
 
                     var scanExtensionControls =
                         window.WorkspacePageForSmoke

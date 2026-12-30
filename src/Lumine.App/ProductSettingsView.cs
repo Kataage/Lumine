@@ -175,17 +175,13 @@ internal static class ProductSettingsView
                 saveDecodedBudget,
                 clearCache,
                 initiallyExpandedSections?.Contains("詳細設定") == true));
-        if (chooseExportFolder is not null && saveExportFolder is not null)
-        {
-            root.Children.Add(CreateDerivativeExportSettings(
-                snapshot, chooseExportFolder, saveExportFolder));
-        }
         root.Children.Add(
             CreateStorageSettings(
                 snapshot,
                 showDiagnostics,
                 initiallyExpandedSections?.Contains(
-                    "保存場所と診断の詳細") == true));
+                    "保存場所と診断の詳細") == true,
+                chooseExportFolder, saveExportFolder));
 
         var scroll =
             new ScrollViewer
@@ -1426,6 +1422,8 @@ internal static class ProductSettingsView
         Func<ImageDerivativeKind, string?, Task> save)
     {
         var content = CreateCardStack();
+        content.Children.Add(CreateSectionHeader("画像の書き出し",
+            "モザイクと透かしの保存先を個別に設定します。元画像や既存ファイルは上書きしません。"));
         var status = new TextBlock
         {
             Foreground = LumineDesign.MutedForeground,
@@ -1444,8 +1442,8 @@ internal static class ProductSettingsView
                 TextWrapping = TextWrapping.Wrap
             };
             AutomationProperties.SetName(value, label + "出力先フォルダー");
-            var chooseButton = new Button { Content = "フォルダーを選択…" };
-            var clearButton = new Button { Content = "設定を解除" };
+            var chooseButton = LumineDesign.ConfigureSecondaryButton(new Button { Content = "フォルダーを選択…" });
+            var clearButton = LumineDesign.ConfigureTertiaryButton(new Button { Content = "設定を解除" });
             AutomationProperties.SetName(chooseButton, label + "出力先を選択");
             AutomationProperties.SetName(clearButton, label + "出力先設定を解除");
             actions.Add(chooseButton);
@@ -1476,7 +1474,7 @@ internal static class ProductSettingsView
             }
             chooseButton.Click += async (_, _) => await ChangeAsync(clear: false);
             clearButton.Click += async (_, _) => await ChangeAsync(clear: true);
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = LumineDesign.Space8 };
+            var buttons = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = LumineDesign.Space8, LineSpacing = LumineDesign.Space4 };
             buttons.Children.Add(chooseButton);
             buttons.Children.Add(clearButton);
             var row = CreateCardStack();
@@ -1486,14 +1484,15 @@ internal static class ProductSettingsView
             content.Children.Add(CreateSettingsDivider());
         }
         content.Children.Add(status);
-        return CreateSettingsSection("画像の書き出し",
-            "モザイクと透かしの保存先を個別に設定します。元画像や既存ファイルは上書きしません。", content);
+        return content;
     }
 
     private static StackPanel CreateStorageSettings(
         ProductSettingsSnapshot snapshot,
         Func<Task> showDiagnostics,
-        bool expandDetails = false)
+        bool expandDetails = false,
+        Func<ImageDerivativeKind, Task<string?>>? chooseExportFolder = null,
+        Func<ImageDerivativeKind, string?, Task>? saveExportFolder = null)
     {
         var content = CreateCardStack();
 
@@ -1516,6 +1515,14 @@ internal static class ProductSettingsView
                 FontSize = LumineDesign.CaptionFontSize,
                 TextWrapping = TextWrapping.Wrap
             });
+
+        // Output destinations belong to the existing data section rather
+        // than adding a fifth top-level settings surface.
+        if (chooseExportFolder is not null && saveExportFolder is not null)
+        {
+            content.Children.Add(CreateSettingsDivider());
+            content.Children.Add(CreateDerivativeExportSettings(snapshot, chooseExportFolder, saveExportFolder));
+        }
 
         var details =
             CreateCardStack();
@@ -1637,7 +1644,7 @@ internal static class ProductSettingsView
 
         return CreateSettingsSection(
             "ライブラリとデータ",
-            "元画像はそのまま参照し、Lumineの管理データだけを保存します。",
+            "元画像はそのまま参照し、管理データと新規書き出し先を設定します。",
             content);
     }
 
