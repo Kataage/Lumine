@@ -84,6 +84,7 @@ internal static class Program
                 {
                     await VerifyDecodedCacheAsync(tempRoot, thumbnailPath);
                     await VerifyDecodedCacheReleaseOrderAsync(thumbnailPath);
+                    await VerifyWarmCacheLeaseAsync(thumbnailPath);
                     await VerifyBoundedViewportDecodingAsync(tempRoot, thumbnailPath);
                     await VerifyDecodedCacheAsyncShutdown(
                         thumbnailPath);
@@ -764,6 +765,43 @@ internal static class Program
             && cache.Diagnostics.EstimatedBytes == 12,
             "LRU refactor exceeded the existing entry/byte budget.");
         Console.WriteLine("[bitmap-lru-order] pinned release order, case-insensitive touch and exact eviction PASS");
+    }
+
+    private static async Task VerifyWarmCacheLeaseAsync(string thumbnailPath)
+    {
+        var bytes = await File.ReadAllBytesAsync(thumbnailPath);
+        var thumb = new ViewerThumbnail("warm-fast", string.Empty, 1, 1,
+            EncodedBytes: bytes);
+        var cache = new DecodedBitmapCache(1, 4);
+        using var first = await cache.AcquireAsync(thumb);
+
+        using (var canceled = new CancellationTokenSource())
+        {
+            canceled.Cancel();
+            await ExpectCancellationAsync(cache.AcquireAsync(thumb, canceled.Token));
+        }
+
+        using var second = await cache.AcquireAsync(thumb);
+        Require(ReferenceEquals(first.Bitmap, second.Bitmap)
+            && cache.Diagnostics.EntryCount == 1
+            && cache.Diagnostics.ActiveDecodes == 0,
+            "Warm hit lost its resident identity or started a decode.");
+        first.Dispose();
+        await cache.DisposeAsync();
+        Require(second.Bitmap.PixelSize.Width == 1,
+            "Disposal invalidated a warm-hit lease.");
+        try
+        {
+            using var unexpected = await cache.AcquireAsync(thumb);
+            throw new InvalidOperationException("Disposed cache returned a warm lease.");
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        second.Dispose();
+        Require(cache.Diagnostics.EntryCount == 0 && cache.Diagnostics.EstimatedBytes == 0,
+            "Warm-hit lease retained a disposed bitmap.");
+        Console.WriteLine("[bitmap-warm-lease] resident identity, cancellation and disposal PASS");
     }
 
     private static async Task VerifyBoundedViewportDecodingAsync(

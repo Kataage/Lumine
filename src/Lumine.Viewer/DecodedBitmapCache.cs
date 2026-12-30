@@ -248,6 +248,16 @@ public sealed class DecodedBitmapCache : IDisposable, IAsyncDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            cancellationToken.ThrowIfCancellationRequested();
+            // A resident bitmap requires only a lease. Do not register an
+            // async decode operation or allocate a linked cancellation
+            // source for an immediate hit. Disposal retains leased entries.
+            if (_entries.TryGetValue(key, out var resident))
+            {
+                AcquireLeaseLocked(resident);
+                return new DecodedBitmapLease(this, key, resident.Bitmap);
+            }
+
             RegisterOperationLocked();
         }
 
