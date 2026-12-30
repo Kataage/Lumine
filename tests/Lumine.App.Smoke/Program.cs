@@ -11873,7 +11873,7 @@ try
 
                     var dataSettingsGroup = settingsGroups.Single(group =>
                         AutomationProperties.GetName(group) == "設定グループ ライブラリとデータ");
-                    foreach (var label in new[] { "モザイク", "透かし" })
+                    void RequireDerivativeDestinationCommands(string label)
                     {
                         Require(dataSettingsGroup.GetVisualDescendants().OfType<Button>().Count(button =>
                             AutomationProperties.GetName(button) == label + "出力先を選択") == 1 &&
@@ -11881,6 +11881,8 @@ try
                             AutomationProperties.GetName(button) == label + "出力先設定を解除") == 1,
                             "Derivative export destinations must be distinct accessible commands in the existing data group.");
                     }
+                    RequireDerivativeDestinationCommands("モザイク");
+                    RequireDerivativeDestinationCommands("透かし");
 
 
 
