@@ -16,4 +16,7 @@
     <ProjectReference Include="../../src/Lumine.Library/Lumine.Library.csproj" />
     <ProjectReference Include="../../src/Lumine.Viewer/Lumine.Viewer.csproj" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(LumineDiagnosticResidentProbe)' == 'true'">
+    <DefineConstants>$(DefineConstants);RESIDENT_PROBE</DefineConstants>
+  </PropertyGroup>
 </Project>

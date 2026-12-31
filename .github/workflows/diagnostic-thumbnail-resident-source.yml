@@ -28,7 +28,7 @@ jobs:
             $path = Join-Path $root $arm.Name
             git worktree add --detach $path $arm.Sha
             if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact checkout failed.' }
-            foreach ($file in @('Program.cs','BurstDensityProbe.cs','FrozenBurstResidency.cs','HeavyProvider.cs','LiveDensityProbe.cs','BitmapSaturationProbe.cs')) {
+            foreach ($file in @('Program.cs','BurstDensityProbe.cs','FrozenBurstResidency.cs','HeavyProvider.cs','LiveDensityProbe.cs','BitmapSaturationProbe.cs','Lumine.Viewer.Benchmarks.csproj')) {
               Copy-Item "$original/$tool/$file" "$path/$tool/$file"
               if ((Get-FileHash "$original/$tool/$file").Hash -ne (Get-FileHash "$path/$tool/$file").Hash) { throw 'Harness differs.' }
             }
@@ -36,7 +36,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Product source was altered.' }
             Push-Location $path
             $define=@()
-            if ($arm.Name -eq 'B') { $define=@('-p:DefineConstants=RESIDENT_PROBE') }
+            if ($arm.Name -eq 'B') { $define=@('-p:LumineDiagnosticResidentProbe=true') }
             dotnet build "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release -warnaserror @define
             if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
             Pop-Location

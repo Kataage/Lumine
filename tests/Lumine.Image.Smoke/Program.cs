@@ -2403,16 +2403,17 @@ try
             && resident.EncodedBytes.AsSpan().SequenceEqual(warm.EncodedBytes),
             "Cache-only probe did not return exact warm bytes.");
         Require(probePipeline.TryGetResidentMemoryThumbnail(probeSource, ThumbnailProfiles.GridMedium) is null
-            && probePipeline.TryGetResidentMemoryThumbnail(probeSource with { SourceRevision = 2 }, ThumbnailProfiles.GridSmall) is null,
+            && probePipeline.TryGetResidentMemoryThumbnail(probeSource with { SourceRevision = 2 }, ThumbnailProfiles.GridSmall) is null
+            && probePipeline.TryGetResidentMemoryThumbnail(probeSource with { SourcePath = Path.Combine(root, "not-observed.png") }, ThumbnailProfiles.GridSmall) is null
+            && probePipeline.TryGetResidentMemoryThumbnail(probeSource.WithMetadata(warm.SourceMetadata!) with { SourcePath = Path.Combine(root, "not-observed.png") }, ThumbnailProfiles.GridSmall) is null,
             "Cache-only probe accepted a different profile or revision.");
         probeHealthy = false;
         Require(probePipeline.TryGetResidentMemoryThumbnail(probeSource, ThumbnailProfiles.GridSmall) is null,
             "Cache-only probe accepted unhealthy observation.");
         probeHealthy = true;
         probeEpoch++;
-        if (warm.SessionObservationEpoch.HasValue)
-            Require(probePipeline.TryGetResidentMemoryThumbnail(probeSource, ThumbnailProfiles.GridSmall) is null,
-                "Cache-only probe accepted stale session observation.");
+        Require(probePipeline.TryGetResidentMemoryThumbnail(probeSource, ThumbnailProfiles.GridSmall) is null,
+            "Cache-only probe accepted stale session observation.");
         var after = probePipeline.Diagnostics;
         Require(before.SourceOpens == after.SourceOpens
             && before.Generated == after.Generated && before.MetadataBytesHashed == after.MetadataBytesHashed,

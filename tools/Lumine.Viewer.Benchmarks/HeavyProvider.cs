@@ -24,7 +24,9 @@ internal sealed class HeavyProvider : IViewerAssetProvider, IPromotableViewerThu
     private readonly ConcurrentQueue<TraceRow> _trace = new();
     private readonly long _origin = Stopwatch.GetTimestamp();
     private long _fullAdmissionObserved;
+#if RESIDENT_PROBE
     private long _residentHits;
+#endif
 
     private HeavyProvider(string root, ViewerAsset[] assets)
     {
@@ -194,6 +196,25 @@ internal sealed class HeavyProvider : IViewerAssetProvider, IPromotableViewerThu
             if (before.SourceOpens != after.SourceOpens || before.Generated != after.Generated
                 || before.MetadataBytesHashed != after.MetadataBytesHashed)
                 throw new InvalidOperationException("Resident probe did extra source work.");
+            // Separately document the pre-existing ordinary cache behavior:
+            // an ID/stat/revision alias with a nonexistent path. The candidate
+            // must NOT extend that authority into its new bypass.
+            var alias = new ThumbnailSource(warm.Id, warm.SourceRevision,
+                Path.Combine(root, "not-observed-path.png"), warm.FileSize, warm.ModifiedAtUtcTicks);
+            if (provider._pipeline.TryGetResidentMemoryThumbnail(alias, ThumbnailProfiles.GridSmall) is not null)
+                throw new InvalidOperationException("Strict resident path witness accepted alias.");
+            var beforeAlias = provider._pipeline.Diagnostics;
+            try
+            {
+                var ordinary = await provider._pipeline.RequestAsync(alias, ThumbnailProfiles.GridSmall).ConfigureAwait(false);
+                var afterAlias = provider._pipeline.Diagnostics;
+                Console.WriteLine($"[ordinary-existing-path-gap] cache_hit={ordinary.CacheHit} source_opens={afterAlias.SourceOpens - beforeAlias.SourceOpens} path_exists={File.Exists(alias.SourcePath)}");
+            }
+            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+            {
+                Console.WriteLine("[ordinary-existing-path-gap] rejected");
+            }
+
             using var missCancellation = new CancellationTokenSource();
             var miss = session.GetThumbnailAsync(await provider.GetAssetAsync(2).ConfigureAwait(false),
                 ViewerThumbnailPriority.Background, missCancellation.Token).AsTask();
@@ -300,7 +321,12 @@ internal sealed class HeavyProvider : IViewerAssetProvider, IPromotableViewerThu
         _pipeline.WorkerCount, _pipeline.QueueCapacity, _pipeline.ReservedInteractiveWorkers,
         StorageMode = (int)_pipeline.StorageMode, ThumbnailProfiles.GridSmall.Quality,
         ThumbnailProfiles.GridSmall.MaxWidth, ThumbnailProfiles.GridSmall.MaxHeight,
-        FullAdmissionObserved = Interlocked.Read(ref _fullAdmissionObserved), ResidentHits = Interlocked.Read(ref _residentHits),
+        FullAdmissionObserved = Interlocked.Read(ref _fullAdmissionObserved),
+#if RESIDENT_PROBE
+        ResidentHits = Interlocked.Read(ref _residentHits),
+#else
+        ResidentHits = 0L,
+#endif
         Pipeline = _pipeline.Diagnostics, Memory = _pipeline.MemoryCacheStats,
         Queue = _pipeline.QueueSnapshot, Requests = _trace.ToArray()
     };

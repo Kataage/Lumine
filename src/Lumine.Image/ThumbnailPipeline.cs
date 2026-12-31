@@ -188,7 +188,7 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         ThrowIfDisposed();
-        return _generator.TryGetMemoryCached(source, profile, cancellationToken);
+        return _generator.TryGetMemoryCached(source, profile, requireObservedPath: true, cancellationToken);
     }
 
     private async Task<ThumbnailResult> RequestCoreAsync(
@@ -205,6 +205,7 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
             _generator.TryGetMemoryCached(
                 source,
                 profile,
+                requireObservedPath: false,
                 cancellationToken);
         if (immediate is not null)
         {

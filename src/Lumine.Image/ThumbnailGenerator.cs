@@ -95,6 +95,7 @@ internal sealed class ThumbnailGenerator
     public ThumbnailResult? TryGetMemoryCached(
         ThumbnailSource source,
         ThumbnailProfile profile,
+        bool requireObservedPath,
         CancellationToken cancellationToken)
     {
         if (_storageMode != ThumbnailStorageMode.MemoryOnly || !CanReuseSessionObservation)
@@ -107,7 +108,19 @@ internal sealed class ThumbnailGenerator
         cancellationToken.ThrowIfCancellationRequested();
 
         var metadata = source.PersistedMetadata;
-        if (metadata is null || IsWeakMetadata(metadata))
+        if (requireObservedPath)
+        {
+            // A stable persisted identity alone is not an observed path/epoch
+            // witness. Only metadata established by a guarded source read at
+            // this exact path can authorize bypassing viewer admission.
+            var remembered = TryGetRememberedMetadata(source, requireObservedPath: true);
+            if (remembered is null || remembered.MemoryObservationEpoch != MemoryObservationEpoch
+                || (metadata is not null && !MetadataMatches(metadata, remembered)))
+                return null;
+            metadata = remembered;
+            source = source.WithMetadata(metadata);
+        }
+        else if (metadata is null || IsWeakMetadata(metadata))
         {
             metadata = ResolveRememberedMetadata(source, metadata);
             if (metadata is null)
@@ -128,6 +141,7 @@ internal sealed class ThumbnailGenerator
                 cacheKey,
                 cancellationToken);
         if (cached is null || !IsRememberedProofCurrent(metadata)
+            || (requireObservedPath && metadata.MemoryObservationEpoch != MemoryObservationEpoch)
             || (cached.SessionObservationEpoch is { } observed && observed != MemoryObservationEpoch))
         {
             return null;
@@ -857,13 +871,14 @@ internal sealed class ThumbnailGenerator
     }
 
     private SourceTechnicalMetadata? TryGetRememberedMetadata(
-        ThumbnailSource source)
+        ThumbnailSource source, bool requireObservedPath = false)
     {
         var key = SourceMetadataKey.From(source);
 
         lock (_metadataGate)
         {
-            if (!_metadataCache.TryGetValue(key, out var entry))
+            if (!_metadataCache.TryGetValue(key, out var entry)
+                || (requireObservedPath && !string.Equals(entry.ObservedPath, source.SourcePath, StringComparison.Ordinal)))
             {
                 return null;
             }
@@ -891,6 +906,7 @@ internal sealed class ThumbnailGenerator
             if (_metadataCache.TryGetValue(key, out var existing))
             {
                 existing.Metadata = metadata;
+                existing.ObservedPath = source.SourcePath;
                 _metadataLru.Remove(existing.Node);
                 _metadataLru.AddFirst(existing.Node);
                 return;
@@ -899,7 +915,7 @@ internal sealed class ThumbnailGenerator
             var node = _metadataLru.AddFirst(key);
             _metadataCache.Add(
                 key,
-                new MetadataCacheEntry(metadata, node));
+                new MetadataCacheEntry(metadata, source.SourcePath, node));
 
             while (_metadataCache.Count > MetadataMemoryCacheLimit)
             {
@@ -931,9 +947,12 @@ internal sealed class ThumbnailGenerator
 
     private sealed class MetadataCacheEntry(
         SourceTechnicalMetadata metadata,
+        string observedPath,
         LinkedListNode<SourceMetadataKey> node)
     {
         public SourceTechnicalMetadata Metadata { get; set; } = metadata;
+
+        public string ObservedPath { get; set; } = observedPath;
 
         public LinkedListNode<SourceMetadataKey> Node { get; } = node;
     }
