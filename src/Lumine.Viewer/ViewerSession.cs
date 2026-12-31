@@ -25,7 +25,7 @@ public sealed class ViewerSession : IAsyncDisposable
     private readonly IViewerAssetProvider _assets;
     private readonly IViewerThumbnailProvider _thumbnails;
     private readonly object _gate = new();
-    private readonly Dictionary<long, InFlightRequest> _inFlight = [];
+    private readonly Dictionary<ThumbnailRequestKey, InFlightRequest> _inFlight = [];
     private readonly HashSet<InFlightRequest> _activeRequests = [];
     private readonly CancellationTokenSource _shutdown = new();
     private readonly SemaphoreSlim _backgroundSourceSlots;
@@ -105,6 +105,7 @@ public sealed class ViewerSession : IAsyncDisposable
     internal Task<long> WaitForObservationChangeAsync(long observedEpoch, CancellationToken token) =>
         ((IViewerThumbnailObservationProvider)_thumbnails).WaitForObservationChangeAsync(observedEpoch, token);
 
+
     public ViewerRuntimeDiagnostics Diagnostics
     {
         get
@@ -139,7 +140,7 @@ public sealed class ViewerSession : IAsyncDisposable
             var now = System.Diagnostics.Stopwatch.GetTimestamp();
             return _inFlight.Select(pair =>
                     new ViewerInFlightRequestSnapshot(
-                        pair.Key,
+                        pair.Key.AssetId,
                         pair.Value.Priority,
                         pair.Value.Waiters,
                         (long)System.Diagnostics.Stopwatch.GetElapsedTime(
@@ -256,66 +257,66 @@ public sealed class ViewerSession : IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        var key = ThumbnailRequestKey.FromAsset(asset, ObservationEpoch);
         InFlightRequest request;
+        var promote = false;
 
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            if (_inFlight.TryGetValue(asset.Id, out var existing))
+            if (_inFlight.TryGetValue(key, out var existing)
+                && !(priority == ViewerThumbnailPriority.Interactive
+                    && existing.Priority != ViewerThumbnailPriority.Interactive))
             {
-                if (priority == ViewerThumbnailPriority.Interactive
-                    && existing.Priority
-                        != ViewerThumbnailPriority.Interactive)
-                {
-                    // User-selected preview work must not inherit the queue
-                    // position of an older Grid/prefetch request. Keep the
-                    // old request alive for its existing waiters, but publish
-                    // a new Interactive request as the shared request for
-                    // subsequent waiters. Image Core's cache-key gate
-                    // prevents duplicate generation for the same profile.
-                    request = CreateRequestLocked(
-                        asset,
-                        priority);
-                    _inFlight[asset.Id] = request;
-                    return AwaitSharedAsync(
-                        asset.Id,
-                        request,
-                        cancellationToken);
-                }
-
-                // Upgrade the same request while waiting for Viewer
-                // admission or, for a capable provider, in its native
-                // queue. Already-running native work stays untouched.
-                if (priority == ViewerThumbnailPriority.Foreground
-                    && existing.Priority == ViewerThumbnailPriority.Background)
-                {
-                    existing.PromotePendingBackground();
-                }
-
+                // Register the visible waiter before sending the one-way
+                // promotion signal. The old speculative waiter can detach
+                // concurrently without cancelling shared native work.
                 existing.Waiters++;
-                Interlocked.Increment(
-                    ref _thumbnailRequestsCoalesced);
+                Interlocked.Increment(ref _thumbnailRequestsCoalesced);
                 request = existing;
-                return AwaitSharedAsync(
-                    asset.Id,
-                    request,
-                    cancellationToken);
+                promote = priority == ViewerThumbnailPriority.Foreground
+                    && existing.Priority == ViewerThumbnailPriority.Background;
             }
-
-            request = CreateRequestLocked(
-                asset,
-                priority);
-            _inFlight[asset.Id] = request;
+            else
+            {
+                // Interactive work can supersede a Grid request for the
+                // same source; existing waiters retain their original request.
+                request = CreateRequestLocked(key, asset, priority);
+                _inFlight[key] = request;
+            }
         }
 
-        return AwaitSharedAsync(
-            asset.Id,
-            request,
-            cancellationToken);
+        // Provider promotion callbacks must not run under the session lock.
+        if (promote)
+        {
+            request.PromotePendingBackground();
+        }
+
+        return AwaitSharedAsync(key, request, cancellationToken);
+    }
+
+    // A library ID is stable across replacement/rename and does not
+    // identify a specific source result. Do not join a previous snapshot,
+    // including when the file stat/path changes before revision advances.
+    private readonly record struct ThumbnailRequestKey(
+        long AssetId,
+        long SourceRevision,
+        string RelativePath,
+        long FileSize,
+        long ModifiedAtUtcTicks,
+        string? SourceIdentity,
+        string? VerifiedContentIdentity,
+        long? ObservationEpoch)
+    {
+        public static ThumbnailRequestKey FromAsset(ViewerAsset asset, long? observationEpoch) =>
+            new(asset.Id, asset.SourceRevision, asset.RelativePath,
+                asset.FileSize, asset.ModifiedAtUtcTicks, asset.SourceIdentity,
+                asset.VerifiedContentIdentity, observationEpoch);
     }
 
     private InFlightRequest CreateRequestLocked(
+        ThumbnailRequestKey key,
         ViewerAsset asset,
         ViewerThumbnailPriority priority)
     {
@@ -345,7 +346,7 @@ public sealed class ViewerSession : IAsyncDisposable
         _activeRequests.Add(request);
         request.CleanupTask =
             ObserveRequestCompletionAsync(
-                asset.Id,
+                key,
                 request);
         if (priority == ViewerThumbnailPriority.Background)
         {
@@ -393,18 +394,24 @@ public sealed class ViewerSession : IAsyncDisposable
                     endExclusive - start,
                     256)));
 
-            for (var index = start;
-                 index < endExclusive;
-                 index++)
+            try
             {
-                operationToken.ThrowIfCancellationRequested();
-                tasks.Add(PrefetchOneAsync(
-                    index,
-                    operationToken));
+                for (var index = start;
+                     index < endExclusive;
+                     index++)
+                {
+                    operationToken.ThrowIfCancellationRequested();
+                    tasks.Add(PrefetchOneAsync(
+                        index,
+                        operationToken));
+                }
             }
-
-            await Task.WhenAll(tasks)
-                .ConfigureAwait(false);
+            finally
+            {
+                // Cancellation during enumeration must not retire the
+                // operation (or its linked token) before started tasks drain.
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+            }
         }
         finally
         {
@@ -661,7 +668,7 @@ public sealed class ViewerSession : IAsyncDisposable
     }
 
     private async Task ObserveRequestCompletionAsync(
-        long assetId,
+        ThumbnailRequestKey key,
         InFlightRequest request)
     {
         try
@@ -681,11 +688,11 @@ public sealed class ViewerSession : IAsyncDisposable
 
                 if (request.Waiters == 0
                     && _inFlight.TryGetValue(
-                        assetId,
+                        key,
                         out var current)
                     && ReferenceEquals(current, request))
                 {
-                    _inFlight.Remove(assetId);
+                    _inFlight.Remove(key);
                 }
             }
 
@@ -694,7 +701,7 @@ public sealed class ViewerSession : IAsyncDisposable
     }
 
     private async ValueTask<ViewerThumbnail> AwaitSharedAsync(
-        long assetId,
+        ThumbnailRequestKey key,
         InFlightRequest request,
         CancellationToken cancellationToken)
     {
@@ -704,25 +711,33 @@ public sealed class ViewerSession : IAsyncDisposable
         }
         finally
         {
+            var cancel = false;
             lock (_gate)
             {
                 request.Waiters--;
 
                 if (request.Waiters == 0)
                 {
-                    if (!request.Task.IsCompleted)
+                    cancel = !request.Task.IsCompleted;
+                    if (cancel)
                     {
-                        request.Cancel();
                         Interlocked.Increment(
                             ref _thumbnailRequestsCancelled);
                     }
 
-                    if (_inFlight.TryGetValue(assetId, out var current)
+                    if (_inFlight.TryGetValue(key, out var current)
                         && ReferenceEquals(current, request))
                     {
-                        _inFlight.Remove(assetId);
+                        _inFlight.Remove(key);
                     }
                 }
+            }
+
+            if (cancel)
+            {
+                // Unpublish before invoking provider callbacks. A new
+                // waiter cannot join the now unowned source request.
+                request.Cancel();
             }
         }
     }
@@ -760,11 +775,11 @@ public sealed class ViewerSession : IAsyncDisposable
             {
                 backgroundPromotion?.Cancel();
             }
-            catch (ObjectDisposedException)
+            catch
             {
-                // The already completed request may be cleaned up
-                // concurrently. The foreground waiter observes its
-                // completed result without a duplicate provider call.
+                // Promotion callbacks are outside session ownership, and
+                // completion can concurrently dispose the promotion token.
+                // The registered waiter must still observe the result.
             }
         }
 

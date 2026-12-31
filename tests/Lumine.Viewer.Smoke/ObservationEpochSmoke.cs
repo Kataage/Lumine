@@ -61,6 +61,78 @@ internal static class ObservationEpochSmoke
             await viewer.DrainBitmapReleasesAsync();
         }
         Console.WriteLine("Observation epoch mounted retirement OK");
+        await VerifyDelayedOldEpochAsync(thumbnailPath);
+        await VerifyRepeatedStaleProofAsync(thumbnailPath);
+    }
+
+    private static async Task VerifyDelayedOldEpochAsync(string path)
+    {
+        var provider = new Provider(path, holdInitial: true);
+        await using var session = new ViewerSession(
+            new DirectFixtureAssetProvider(1), provider,
+            new ViewerOptions { PrefetchRows = 0 });
+        var viewer = new ThumbnailViewerControl(session);
+        var window = new Window { Width = 800, Height = 700, Content = viewer };
+        window.Show();
+        try
+        {
+            await UntilAsync(() => provider.OldRequests > 0);
+            if (viewer.GetReadyTileTiming(0) is not null)
+                throw new InvalidOperationException("Old gate did not hold source completion.");
+            provider.Advance();
+            // Old native work deliberately ignores cancellation to mimic
+            // a decode that cannot be preempted. New foreground must proceed.
+            await UntilAsync(() => provider.NewRequests > 0 && viewer.GetReadyTileTiming(0) is not null,
+                () => FormattableString.Invariant($"Fresh source blocked: old={provider.OldRequests} new={provider.NewRequests} old-completed={provider.OldCompletions}"));
+            if (provider.OldCompletions != 0)
+                throw new InvalidOperationException("Old source gate unexpectedly opened.");
+            var fresh = viewer.GetReadyTileTiming(0);
+            provider.ReleaseOld();
+            await UntilAsync(() => provider.OldCompletions == provider.OldRequests);
+            await viewer.DrainBitmapReleasesAsync();
+            if (viewer.GetReadyTileTiming(0) != fresh || !viewer.IsAssetWarmForSmoke(0))
+                throw new InvalidOperationException("Late old epoch mutated fresh visible raster.");
+        }
+        finally
+        {
+            provider.ReleaseOld();
+            viewer.PrepareForDetach();
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
+            await viewer.DrainBitmapReleasesAsync();
+        }
+        Console.WriteLine("Delayed old-epoch source cannot block or publish over foreground OK");
+    }
+
+    private static async Task VerifyRepeatedStaleProofAsync(string path)
+    {
+        var provider = new Provider(path, returnStale: true);
+        await using var session = new ViewerSession(
+            new DirectFixtureAssetProvider(1), provider,
+            new ViewerOptions { PrefetchRows = 0 });
+        var viewer = new ThumbnailViewerControl(session);
+        var window = new Window { Width = 800, Height = 700, Content = viewer };
+        window.Show();
+        try
+        {
+            await UntilAsync(() => viewer.IsRealizedTileFailedForSmoke(0),
+                () => FormattableString.Invariant($"Repeated stale proof stranded tile: requests={provider.WeakRequests}"));
+            var requests = provider.WeakRequests;
+            if (requests < 2 || viewer.GetReadyTileTiming(0) is not null || viewer.IsAssetWarmForSmoke(0))
+                throw new InvalidOperationException("Retired result was accepted or retry not attempted.");
+            await Task.Delay(100);
+            Dispatcher.UIThread.RunJobs();
+            if (provider.WeakRequests != requests)
+                throw new InvalidOperationException("Repeated stale proof produced unbounded retry.");
+        }
+        finally
+        {
+            viewer.PrepareForDetach();
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
+            await viewer.DrainBitmapReleasesAsync();
+        }
+        Console.WriteLine("Repeated stale proof fails closed with bounded retry OK");
     }
 
     private static async Task UntilAsync(Func<bool> predicate, Func<string>? diagnostic = null)
@@ -81,11 +153,20 @@ internal static class ObservationEpochSmoke
         }
     }
 
-    private sealed class Provider(string path) : IViewerThumbnailObservationProvider
+    private sealed class Provider(string path, bool holdInitial = false, bool returnStale = false) : IViewerThumbnailObservationProvider
     {
         private readonly object _gate = new();
-        private long _epoch;
+        private readonly bool _returnStale = returnStale;
+        private long _epoch = returnStale ? 1 : 0;
         private TaskCompletionSource<long>? _waiter;
+        private readonly TaskCompletionSource _oldRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _oldRequests;
+        private int _oldCompletions;
+        private int _newRequests;
+        public int OldRequests => Volatile.Read(ref _oldRequests);
+        public int OldCompletions => Volatile.Read(ref _oldCompletions);
+        public int NewRequests => Volatile.Read(ref _newRequests);
+        public void ReleaseOld() => _oldRelease.TrySetResult();
         private int _weakRequests;
         private int _strongRequests;
         public int WeakRequests => Volatile.Read(ref _weakRequests);
@@ -114,7 +195,7 @@ internal static class ObservationEpochSmoke
             }
         }
 
-        public ValueTask<ViewerThumbnail> RequestAsync(ViewerAsset asset,
+        public async ValueTask<ViewerThumbnail> RequestAsync(ViewerAsset asset,
             ViewerThumbnailPriority priority, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -122,13 +203,22 @@ internal static class ObservationEpochSmoke
             {
                 Interlocked.Increment(ref _weakRequests);
                 var epoch = Interlocked.Read(ref _epoch);
-                return ValueTask.FromResult(new ViewerThumbnail(
+                if (holdInitial && epoch == 0)
+                {
+                    Interlocked.Increment(ref _oldRequests);
+                    // Intentional negative-control source ignores cancellation.
+                    await _oldRelease.Task.ConfigureAwait(false);
+                    Interlocked.Increment(ref _oldCompletions);
+                }
+                else if (epoch > 0)
+                    Interlocked.Increment(ref _newRequests);
+                return new ViewerThumbnail(
                     FormattableString.Invariant($"weak-{epoch}"), path, 1, 1)
-                    { SessionObservationEpoch = epoch });
+                    { SessionObservationEpoch = _returnStale ? 0 : epoch };
             }
 
             Interlocked.Increment(ref _strongRequests);
-            return ValueTask.FromResult(new ViewerThumbnail("strong", path, 1, 1));
+            return new ViewerThumbnail("strong", path, 1, 1);
         }
     }
 }
