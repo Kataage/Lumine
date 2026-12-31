@@ -127,7 +127,8 @@ internal sealed class ThumbnailGenerator
             TryOpenValid(
                 cacheKey,
                 cancellationToken);
-        if (cached is null || !CanReuseSessionObservation || (cached.SessionObservationEpoch is { } observed && observed != MemoryObservationEpoch))
+        if (cached is null || !IsRememberedProofCurrent(metadata)
+            || (cached.SessionObservationEpoch is { } observed && observed != MemoryObservationEpoch))
         {
             return null;
         }
@@ -178,7 +179,8 @@ internal sealed class ThumbnailGenerator
         {
             var cacheKey = GetLookupKey(source, profile, persisted);
             var cached = TryOpenValid(cacheKey, cancellationToken);
-            if (cached is not null && (cached.SessionObservationEpoch is not { } observed || observed == MemoryObservationEpoch))
+            if (cached is not null && IsRememberedProofCurrent(persisted)
+                && (cached.SessionObservationEpoch is not { } observed || observed == MemoryObservationEpoch))
             {
                 Interlocked.Increment(ref _cacheHits);
                 return cached with { SourceMetadata = persisted };
@@ -313,7 +315,11 @@ internal sealed class ThumbnailGenerator
                 var cached = TryOpenValid(
                     cacheKey,
                     cancellationToken);
-                if (cached is not null)
+                // A current guarded snapshot can authorize its current
+                // exact key. Otherwise revalidate remembered proof again
+                // after acquiring the generation gate; an observation gap
+                // may have occurred while this request waited.
+                if (cached is not null && (snapshot is not null || IsRememberedProofCurrent(metadata)))
                 {
                     Interlocked.Increment(ref _cacheHits);
                     return cached with { SourceMetadata = metadata };
@@ -662,6 +668,10 @@ internal sealed class ThumbnailGenerator
                 return null;
             }
 
+            if (entry.SessionObservationEpoch is { } observed
+                && (!CanReuseSessionObservation || observed != MemoryObservationEpoch))
+                return null;
+
             _memoryLru.Remove(entry.Node);
             _memoryLru.AddFirst(entry.Node);
             Interlocked.Increment(ref _memoryCacheHits);
@@ -739,6 +749,10 @@ internal sealed class ThumbnailGenerator
             _memoryCacheBytes += encoded.LongLength;
         }
     }
+
+    private bool IsRememberedProofCurrent(SourceTechnicalMetadata metadata) =>
+        CanReuseSessionObservation
+        && (!IsWeakMetadata(metadata) || metadata.MemoryObservationEpoch == MemoryObservationEpoch);
 
     private bool RequiresWeakProof(SourceTechnicalMetadata? expected, ThumbnailProfile profile) =>
         _storageMode == ThumbnailStorageMode.PersistentDisk
@@ -865,14 +879,15 @@ internal sealed class ThumbnailGenerator
         ThumbnailSource source,
         SourceTechnicalMetadata metadata)
     {
-        // An older guarded completion must never restore a session proof
-        // across a newer coverage boundary, even when its digest is exact.
-        if (IsWeakMetadata(metadata) && metadata.MemoryObservationEpoch != MemoryObservationEpoch)
-            return;
         var key = SourceMetadataKey.From(source);
 
         lock (_metadataGate)
         {
+            // Do not allow an older guarded completion to replace a newer
+            // observation's remembered proof after lock contention.
+            if (IsWeakMetadata(metadata) && metadata.MemoryObservationEpoch != MemoryObservationEpoch)
+                return;
+
             if (_metadataCache.TryGetValue(key, out var existing))
             {
                 existing.Metadata = metadata;
