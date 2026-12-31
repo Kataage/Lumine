@@ -52,6 +52,29 @@ internal static class ObservationCoverageSmoke
             await processor.WaitForContentObservationChangeAsync(observed, token);
         }
 
+        // Force the second overflow exactly between consuming the first
+        // flag and draining its queue. The second sentinel is discarded by
+        // that drain, so no unrelated mutation can wake its recovery.
+        var reconciliations = processor.Diagnostics.Reconciliations;
+        var injected = 0;
+        processor.BeforeOverflowDrainForSmoke = () =>
+        {
+            if (Interlocked.Exchange(ref injected, 1) == 0)
+                processor.Publish([new DirectoryChange(DirectoryChangeKind.Overflow, string.Empty, null, DateTimeOffset.UtcNow)]);
+        };
+        processor.Publish([new DirectoryChange(DirectoryChangeKind.Overflow, string.Empty, null, DateTimeOffset.UtcNow)]);
+        while (true)
+        {
+            var observed = processor.ContentObservationEpoch;
+            if (Volatile.Read(ref injected) == 1
+                && processor.Diagnostics.Reconciliations >= reconciliations + 2
+                && processor.CanReuseSessionObservation)
+                break;
+            await processor.WaitForContentObservationChangeAsync(observed, token);
+        }
+        processor.BeforeOverflowDrainForSmoke = null;
+        Console.WriteLine("Overflow sentinel drained race recovered without unrelated event OK");
+
         // Terminal monitoring loss cannot be repaired by a one-off scan.
         var beforeFailure = processor.ContentObservationEpoch;
         var failed = processor.WaitForContentObservationChangeAsync(beforeFailure, token);

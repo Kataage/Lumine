@@ -232,6 +232,10 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
 
     public Task Completion => _processorTask;
 
+    // Isolated concurrency witness: production leaves this unset. Invoked
+    // after taking the overflow flag, immediately before draining old events.
+    internal Action? BeforeOverflowDrainForSmoke { get; set; }
+
     public LibrarySyncDiagnostics Diagnostics =>
         new(
             Interlocked.Read(ref _eventsObserved),
@@ -431,17 +435,28 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
             CoalesceCapacity,
             StringComparer.OrdinalIgnoreCase);
 
-        while (await _queue.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        while (true)
         {
+            // A second overflow can be published while the first drain
+            // removes its sentinel. Consume pending flags even when there
+            // are no further queue items to wake WaitToReadAsync.
             if (Interlocked.Exchange(ref _overflowRequested, 0) != 0)
             {
                 // Discard events known to precede the overflow, then reconcile.
                 // Events arriving while reconciliation runs remain queued and
                 // are processed afterward.
+                BeforeOverflowDrainForSmoke?.Invoke();
                 DrainQueue();
                 await ReconcileAsync(cancellationToken).ConfigureAwait(false);
                 continue;
             }
+
+            if (!await _queue.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+                break;
+            // A producer may have requested recovery while the reader was
+            // asleep. Re-enter the flag path before applying any event.
+            if (Volatile.Read(ref _overflowRequested) != 0)
+                continue;
 
             coalesced.Clear();
 
