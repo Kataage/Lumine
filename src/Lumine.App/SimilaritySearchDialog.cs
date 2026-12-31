@@ -159,6 +159,7 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
         body.Children.Add(searchHelp);
         body.Children.Add(Heading("候補"));
         body.Children.Add(_coverage);
+        _list.Classes.Add("lumine-similarity-candidates");
         AutomationProperties.SetName(_list,"画像候補");
         _list.SelectionChanged+=(_,_)=>SelectionChanged();
         body.Children.Add(_list);

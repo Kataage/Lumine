@@ -3,6 +3,8 @@ using System.Globalization;
 using System.Text;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
+using Avalonia.Media;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using Lumine.App;
@@ -22,6 +24,38 @@ internal static class SimilarityCandidateLimitUiSmoke
             Require(sw.Elapsed<TimeSpan.FromSeconds(12),why);
             await Task.Delay(15);
         }
+    }
+
+    internal static ListBoxItem SelectedRow(ListBox list) =>
+        list.GetVisualDescendants().OfType<ListBoxItem>().Single(item=>item.IsSelected);
+
+    internal static ContentPresenter SelectedPresenter(ListBox list) =>
+        SelectedRow(list).GetVisualDescendants().OfType<ContentPresenter>()
+            .Single(p=>p.Name=="PART_ContentPresenter");
+
+    internal static double SelectedContrast(ListBox list,Color expectedBackground)
+    {
+        var p=SelectedPresenter(list);
+        Require(p.Background is ISolidColorBrush bg&&bg.Color==expectedBackground
+            &&p.Foreground is ISolidColorBrush fg&&fg.Color.A==255,
+            "selected candidate uses scoped product colors");
+        var background=((ISolidColorBrush)p.Background!).Color;
+        var foreground=((ISolidColorBrush)p.Foreground!).Color;
+        static double Luminance(Color color)
+        {
+            static double Linear(byte value)
+            {
+                double v=value/255.0;
+                return v<=0.04045?v/12.92:Math.Pow((v+0.055)/1.055,2.4);
+            }
+            return 0.2126*Linear(color.R)+0.7152*Linear(color.G)+0.0722*Linear(color.B);
+        }
+        double contrast=(Math.Max(Luminance(background),Luminance(foreground))+0.05)/
+            (Math.Min(Luminance(background),Luminance(foreground))+0.05);
+        Require(contrast>=4.5&&p.BorderThickness.Left>=1&&p.BorderBrush is ISolidColorBrush border&&border.Color.A==255,
+            "selected small text contrast and non-fill selection outline");
+        Require(p.FontWeight==FontWeight.SemiBold,"selected row additionally uses semibold text");
+        return contrast;
     }
 
     // Only add valid tEXt metadata to the existing synthetic PNGs. IDAT,
@@ -197,6 +231,19 @@ internal static class SimilarityCandidateLimitUiSmoke
                 &&narrowWindow.GetVisualDescendants().OfType<TextBlock>().Any(c=>
                 c.Text?.Contains("検索元を回転・反転・切り抜いた仮説",StringComparison.Ordinal)==true),
                 "disclosure retains both complete explanations");
+            help.IsExpanded=false;
+            foreach(var input in Inputs())input.Text="0";
+            buttons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var narrowList=narrowWindow.GetVisualDescendants().OfType<ListBox>().Single(c=>AutomationProperties.GetName(c)=="画像候補");
+            await Until(()=>narrowList.Items.Count==64&&buttons[0].IsEnabled,"narrow selected candidate fixture search");
+            narrowList.SelectedIndex=0;
+            await Until(()=>narrowList.GetVisualDescendants().OfType<ListBoxItem>().Any(item=>item.IsSelected),"narrow selected row realized");
+            var selectedRow=SelectedRow(narrowList);
+            selectedRow.BringIntoView();
+            await Task.Delay(20);
+            double narrowContrast=SelectedContrast(narrowList,LumineDesign.InteractionSelectedColor);
+            capture(narrowWindow,"similarity-selected-narrow-text225");
+            Console.WriteLine(FormattableString.Invariant($"[similarity-selected-contrast] narrow225={narrowContrast:F3}:1"));
             Console.WriteLine("[similarity-search-hierarchy] narrow 225% inputs, mode order, concise warnings, full disclosure verified");
         }
         finally

@@ -674,6 +674,29 @@
     <Setter Property="BorderThickness" Value="0" />
   </Style>
 
+  <!-- Similarity rows alone retain the native item template and state
+       machine, but use the product's contrast-safe selected colors.
+       Reserve a stable 1-DIP selection outline without moving the text. -->
+  <Style Selector="ListBox.lumine-similarity-candidates ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+  <Style Selector="ListBox.lumine-similarity-candidates ListBoxItem:selected:not(:disabled) /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Lumine.InteractionSelected}" />
+    <Setter Property="Foreground" Value="{DynamicResource Lumine.Foreground}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Lumine.MutedForeground}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="ListBox.lumine-similarity-candidates ListBoxItem:selected:not(:disabled):pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Lumine.InteractionSelectedHover}" />
+  </Style>
+  <Style Selector="ListBox.lumine-similarity-candidates ListBoxItem:selected:not(:disabled):pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Lumine.InteractionPressed}" />
+  </Style>
+  <Style Selector="ListBox.lumine-similarity-candidates ListBoxItem:selected:not(:disabled):focus /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="BorderBrush" Value="{DynamicResource Lumine.Focus}" />
+  </Style>
+
   <Style Selector="ListBox.lumine-flat-list">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
