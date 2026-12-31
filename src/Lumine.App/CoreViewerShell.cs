@@ -1018,13 +1018,7 @@ internal sealed class CoreViewerShell : UserControl
         if (preserveInspectorDraft)
         {
             _contextDetail.RestoreGenerationReuseForPreservedDraft();
-            var session = _runtime.ViewerSession;
-            var previewAsset = await session.GetAssetAsync(primaryIndex);
-            if (!_detached && _contextSurface.IsVisible
-                && ReferenceEquals(session, _runtime.ViewerSession)
-                && _grid.SelectedAssetIndex == primaryIndex
-                && _contextDetail.AssetId == previewAsset.Id)
-                await _contextDetail.RestorePreviewForPreservedDraftAsync(session, previewAsset);
+            StartPreservedInspectorPreview(primaryIndex);
         }
 
         if (state.InspectorVisible
@@ -1036,7 +1030,7 @@ internal sealed class CoreViewerShell : UserControl
         {
             // Query ownership includes restoring the visible Inspector.
             // SelectionChanged may still be finishing unrelated summary work.
-            await LoadContextDetailAsync(primaryIndex, reuseCompleted: true);
+            _ = ObserveRestoredInspectorAsync(LoadContextDetailAsync(primaryIndex, reuseCompleted: true));
         }
 
         if (state.FocusedVisible)
@@ -1408,6 +1402,46 @@ internal sealed class CoreViewerShell : UserControl
         var task = LoadOwnedContextDetailAsync(session, index, version, cancellation.Token);
         _contextDetailLoadTask = task;
         return task;
+    }
+
+    internal Task AwaitContextDetailForSmokeAsync() => _contextDetailLoadTask ?? Task.CompletedTask;
+
+    private void StartPreservedInspectorPreview(long index)
+    {
+        if (_detached || !_contextSurface.IsVisible || _grid.SelectedAssetIndex != index) return;
+        var session = _runtime.ViewerSession;
+        var cancellation = new CancellationTokenSource();
+        _contextDetailLoadCancellation = cancellation;
+        _contextDetailLoadSession = session;
+        _contextDetailLoadIndex = index;
+        var version = _contextDetailLoadVersion;
+        var expectedId = _contextDetail.AssetId;
+        var task = RestoreOwnedInspectorPreviewAsync(session, index, version, expectedId, cancellation.Token);
+        _contextDetailLoadTask = task;
+        _ = ObserveRestoredInspectorAsync(task);
+    }
+
+    private async Task RestoreOwnedInspectorPreviewAsync(
+        ViewerSession session, long index, long version, long expectedId, CancellationToken token)
+    {
+        bool Current() => !token.IsCancellationRequested && !_detached && _contextSurface.IsVisible
+            && version == _contextDetailLoadVersion && ReferenceEquals(session, _runtime.ViewerSession)
+            && _grid.SelectedAssetIndex == index && _contextDetail.AssetId == expectedId;
+        try
+        {
+            var asset = await session.GetAssetAsync(index, token);
+            if (Current() && asset.Id == expectedId)
+                await _contextDetail.RestorePreviewForPreservedDraftAsync(session, asset, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (ObjectDisposedException) when (!Current()) { }
+    }
+
+    private static async Task ObserveRestoredInspectorAsync(Task task)
+    {
+        try { await task; }
+        catch (OperationCanceledException) { }
+        catch (Exception exception) { System.Diagnostics.Trace.TraceError(exception.ToString()); }
     }
 
     private async Task LoadOwnedContextDetailAsync(
