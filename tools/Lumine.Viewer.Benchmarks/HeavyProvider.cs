@@ -192,14 +192,15 @@ internal sealed class HeavyProvider : IViewerAssetProvider, IPromotableViewerThu
         {
             _trace.Enqueue(new TraceRow(asset.Id, (int)priority, status,
                 Stopwatch.GetElapsedTime(_origin, started).TotalMilliseconds,
-                Stopwatch.GetElapsedTime(started).TotalMilliseconds, timings));
+                Stopwatch.GetElapsedTime(started).TotalMilliseconds, timings,
+                foregroundPromotionToken.IsCancellationRequested));
         }
     }
 
     // Status 0 = generated, 1 = encoded memory hit, -1 = failed, -2 = cancelled.
     // Monotonic stamps are milliseconds relative to OriginTicks, not wall time.
     private sealed record TraceRow(long Id, int Priority, int Status, double StartMs,
-        double DurationMs, ThumbnailWorkTimings? Phases);
+        double DurationMs, ThumbnailWorkTimings? Phases, bool ForegroundPromoted);
 
     public object Diagnostics => new
     {

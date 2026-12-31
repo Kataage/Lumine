@@ -1,7 +1,7 @@
-name: diagnostic-session-raster-mounted
+name: diagnostic-integrated-prefetch-mounted
 on:
   push:
-    branches: [diagnostic/805-session-raster-mounted-dec31]
+    branches: [diagnostic/805-integrated-prefetch-mounted-dec31]
 permissions:
   contents: read
 jobs:
@@ -24,7 +24,7 @@ jobs:
           $original = $PWD.Path
           New-Item -ItemType Directory $root | Out-Null
           New-Item -ItemType Directory artifacts/admission-mounted | Out-Null
-          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='361558ad3ad491cc96acf86d912c8ee50ee4b80d'},@{Name='C';Sha='b24a6d8effa90b0f89128fa244e869cc724ca1fc'})) {
+          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='af13c0d49946c32cdb734c37e55d75a5b6a6456c'},@{Name='C';Sha='361558ad3ad491cc96acf86d912c8ee50ee4b80d'})) {
             $path = Join-Path $root $arm.Name
             git worktree add --detach $path $arm.Sha
             if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact checkout failed.' }
@@ -85,8 +85,10 @@ jobs:
                 $other = $cells.Count - $correct - $blank
                 if ($frames.Count -ne 28 -or $cells.Count -ne 798 -or $other -ne 0) { throw 'Wrong raster or missing frames.' }
                 if ($arm -eq 'B' -and ($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits -le 0 -or $d.provider.Pipeline.MetadataBytesHashed -ne 0)) { throw 'Fresh weak session source path not exercised.' }
-                if ($arm -eq 'C' -and ($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits -le 0 -or $d.provider.Pipeline.MetadataBytesHashed -le 0)) { throw 'Durable proof-first control not exercised.' }
-                Write-Host "[admission-mounted] pair=$i cap=$($trial.Cap) mode=$($trial.Route) arm=$arm validated_frames=$($frames.Count) correct=$correct blank=$blank other=$other full_observed=$($d.provider.FullAdmissionObserved) workers=$($d.provider.WorkerCount) weak=$($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits) hashed_bytes=$($d.provider.Pipeline.MetadataBytesHashed)"
+                if ($arm -eq 'C' -and ($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits -le 0 -or $d.provider.Pipeline.MetadataBytesHashed -ne 0)) { throw 'Fresh session control not exercised.' }
+                $promoted=@($d.provider.Requests | Where-Object { $_.ForegroundPromoted }).Count
+                $duplicateGenerated=@($d.provider.Requests | Where-Object { $_.Status -eq 0 } | Group-Object Id | Where-Object { $_.Count -gt 1 }).Count
+                Write-Host "[admission-mounted] pair=$i cap=$($trial.Cap) mode=$($trial.Route) arm=$arm validated_frames=$($frames.Count) correct=$correct blank=$blank other=$other full_observed=$($d.provider.FullAdmissionObserved) workers=$($d.provider.WorkerCount) weak=$($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits) hashed_bytes=$($d.provider.Pipeline.MetadataBytesHashed) promoted=$promoted duplicate_generated_ids=$duplicateGenerated"
               } finally { Pop-Location }
             }
           }
