@@ -81,6 +81,9 @@ public sealed class WindowsLibrarySyncSession : IAsyncDisposable
 
     public long ContentObservationEpoch => _processor.ContentObservationEpoch;
 
+    public Task<long> WaitForContentObservationChangeAsync(long observedEpoch, CancellationToken token) =>
+        _processor.WaitForContentObservationChangeAsync(observedEpoch, token);
+
     public Task<long> WaitForCatalogChangeAsync(long observedVersion, CancellationToken token) =>
         _processor.WaitForCatalogChangeAsync(observedVersion, token);
 

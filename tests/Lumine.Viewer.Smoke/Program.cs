@@ -82,6 +82,7 @@ internal static class Program
             await headless.Dispatch(
                 async () =>
                 {
+                    await ObservationEpochSmoke.RunAsync(thumbnailPath);
                     await VerifyDecodedCacheAsync(tempRoot, thumbnailPath);
                     await VerifyDecodedCacheReleaseOrderAsync(thumbnailPath);
                     await VerifyWarmCacheLeaseAsync(thumbnailPath);

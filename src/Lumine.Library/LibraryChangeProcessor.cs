@@ -27,6 +27,8 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
     private long _overflows;
     private long _reconciliations;
     private long _contentObservationEpoch;
+    private readonly object _contentObservationGate = new();
+    private TaskCompletionSource<long>? _contentObservationWaiter;
     private long _reconcileFailures;
     private long _renameOperations;
     private long _deletes;
@@ -74,6 +76,33 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
     // Begin and end of a reconciliation each retire session-only raster proof.
     // Ordinary per-path changes retain the existing source revision contract.
     internal long ContentObservationEpoch => Interlocked.Read(ref _contentObservationEpoch);
+
+    internal Task<long> WaitForContentObservationChangeAsync(long observedEpoch, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        Task<long> signal;
+        lock (_contentObservationGate)
+        {
+            var current = ContentObservationEpoch;
+            if (current != observedEpoch) return Task.FromResult(current);
+            _contentObservationWaiter ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            signal = _contentObservationWaiter.Task;
+        }
+        return signal.WaitAsync(token);
+    }
+
+    private void SignalContentObservationChange()
+    {
+        TaskCompletionSource<long>? waiter;
+        long epoch;
+        lock (_contentObservationGate)
+        {
+            epoch = Interlocked.Increment(ref _contentObservationEpoch);
+            waiter = _contentObservationWaiter;
+            _contentObservationWaiter = null;
+        }
+        waiter?.TrySetResult(epoch);
+    }
 
     internal long CatalogChangeVersion => Interlocked.Read(ref _catalogChangeVersion);
 
@@ -846,7 +875,7 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _reconciliations);
-        Interlocked.Increment(ref _contentObservationEpoch);
+        SignalContentObservationChange();
 
         try
         {
@@ -877,7 +906,7 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
         finally
         {
             // Retire even a render started during this reconciliation.
-            Interlocked.Increment(ref _contentObservationEpoch);
+            SignalContentObservationChange();
             // Reconciliation can change catalog rows without any event path.
             SignalCatalogChange();
         }

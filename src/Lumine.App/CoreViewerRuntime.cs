@@ -486,7 +486,8 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
                     pipeline,
                     normalizedRoot,
                     libraryService,
-                    library.Id);
+                    library.Id,
+                    syncSession);
             var detailProvider =
                 new ImageViewerDetailProvider(
                     pipeline,
@@ -823,7 +824,8 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
                     _thumbnailPipeline,
                     LibraryRoot,
                     LibraryService,
-                    Library.Id);
+                    Library.Id,
+                    _syncSession);
             var detailProvider =
                 new ImageViewerDetailProvider(
                     _thumbnailPipeline,

@@ -311,9 +311,10 @@ internal sealed class LibraryViewerQueryPageSource : IViewerPageSource, IDisposa
         };
 }
 
-internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailProvider
+internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailProvider, IViewerThumbnailObservationProvider
 {
     private readonly ThumbnailPipeline _pipeline;
+    private readonly WindowsLibrarySyncSession? _syncSession;
     private readonly string _libraryRoot;
     private readonly string _libraryRootPrefix;
     private readonly LibraryService? _library;
@@ -334,8 +335,10 @@ internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailP
         ThumbnailPipeline pipeline,
         string libraryRoot,
         LibraryService? library,
-        long libraryId)
+        long libraryId,
+        WindowsLibrarySyncSession? syncSession = null)
     {
+        _syncSession = syncSession;
         _pipeline = pipeline ?? throw new ArgumentNullException(nameof(pipeline));
         ArgumentException.ThrowIfNullOrWhiteSpace(libraryRoot);
 
@@ -353,6 +356,15 @@ internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailP
                 Path.AltDirectorySeparatorChar)
             + Path.DirectorySeparatorChar;
     }
+
+    public long? ObservationEpoch => _pipeline.StorageMode == ThumbnailStorageMode.MemoryOnly
+        ? _pipeline.MemoryObservationEpoch : null;
+
+    public bool CanObserveChanges => ObservationEpoch.HasValue && _syncSession is not null;
+
+    public Task<long> WaitForObservationChangeAsync(long observedEpoch, CancellationToken token) =>
+        (_syncSession ?? throw new InvalidOperationException("No observation source."))
+            .WaitForContentObservationChangeAsync(observedEpoch, token);
 
     public ValueTask<ViewerThumbnail> RequestAsync(
         ViewerAsset asset,
@@ -430,7 +442,8 @@ internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailP
                     timings.RenderEncodeMilliseconds)
                 : null)
         {
-            SourceUnavailable = result.SourceUnavailable
+            SourceUnavailable = result.SourceUnavailable,
+            SessionObservationEpoch = result.SessionObservationEpoch
         };
     }
 }

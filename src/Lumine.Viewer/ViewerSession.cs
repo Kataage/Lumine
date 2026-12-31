@@ -96,6 +96,15 @@ public sealed class ViewerSession : IAsyncDisposable
 
     public DecodedBitmapCache BitmapCache { get; }
 
+    public long? ObservationEpoch => (_thumbnails as IViewerThumbnailObservationProvider)?.ObservationEpoch;
+
+    internal bool CanObserveChanges => (_thumbnails as IViewerThumbnailObservationProvider)?.CanObserveChanges == true;
+
+    internal bool IsObservationCurrent(long? epoch) => !epoch.HasValue || epoch == ObservationEpoch;
+
+    internal Task<long> WaitForObservationChangeAsync(long observedEpoch, CancellationToken token) =>
+        ((IViewerThumbnailObservationProvider)_thumbnails).WaitForObservationChangeAsync(observedEpoch, token);
+
     public ViewerRuntimeDiagnostics Diagnostics
     {
         get
