@@ -1,7 +1,7 @@
 name: diagnostic-metadata-promotion
 on:
   push:
-    branches: [diagnostic/805-metadata-promotion-dec31]
+    branches: [diagnostic/805-queued-promotion-dec31]
 permissions:
   contents: read
 jobs:
@@ -22,3 +22,4 @@ jobs:
           dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-build | Tee-Object -FilePath metadata-promotion.log
           if ($LASTEXITCODE -ne 0) { throw 'App smoke failed.' }
           if ((Get-Content metadata-promotion.log | Where-Object { $_ -match '^\[metadata-promotion\] PASS' }).Count -ne 1) { throw 'Promotion proof missing.' }
+          if ((Get-Content metadata-promotion.log | Where-Object { $_ -match '^\[metadata-queued-promotion\] PASS' }).Count -ne 1) { throw 'Queued promotion proof missing.' }

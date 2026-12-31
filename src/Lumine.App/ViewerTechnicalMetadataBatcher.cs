@@ -33,7 +33,9 @@ internal readonly record struct ViewerTechnicalMetadataBatchDiagnostics(
     long SqliteServiceCalls,
     long BatchedCommitDurationTicks,
     long MaxBatchedCommitDurationTicks,
-    long BatchedCommitSamples);
+    long BatchedCommitSamples,
+    long PromotedQueuedWrites,
+    long PromotedQueueOvertakes);
 
 /// <summary>
 /// Fixed memory, exclusive millisecond buckets for successful post-COMMIT
@@ -142,6 +144,8 @@ internal sealed class ViewerTechnicalMetadataBatcher : IAsyncDisposable
     private long _batchedCommitDurationTicks;
     private long _maxBatchedCommitDurationTicks;
     private long _batchedCommitSamples;
+    private long _promotedQueuedWrites;
+    private long _promotedQueueOvertakes;
 
     private ViewerTechnicalMetadataBatcher(LibraryService library) =>
         _library = library;
@@ -212,7 +216,9 @@ internal sealed class ViewerTechnicalMetadataBatcher : IAsyncDisposable
             Interlocked.Read(ref _sqliteServiceCalls),
             Interlocked.Read(ref _batchedCommitDurationTicks),
             Interlocked.Read(ref _maxBatchedCommitDurationTicks),
-            Interlocked.Read(ref _batchedCommitSamples));
+            Interlocked.Read(ref _batchedCommitSamples),
+            Interlocked.Read(ref _promotedQueuedWrites),
+            Interlocked.Read(ref _promotedQueueOvertakes));
 
     /// <summary>
     /// Completing the task means SQLite COMMIT has finished, not that the work
@@ -220,9 +226,16 @@ internal sealed class ViewerTechnicalMetadataBatcher : IAsyncDisposable
     /// the next transaction; individual cancel tokens cannot abort a group
     /// containing independent background thumbnail requests.
     /// </summary>
+    internal Task<bool> WriteAsync(
+        long libraryId,
+        TechnicalMetadataBatchItem item,
+        CancellationToken cancellationToken) =>
+        WriteAsync(libraryId, item, default, cancellationToken);
+
     internal async Task<bool> WriteAsync(
         long libraryId,
         TechnicalMetadataBatchItem item,
+        CancellationToken foregroundPromotionToken,
         CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(libraryId);
@@ -239,7 +252,8 @@ internal sealed class ViewerTechnicalMetadataBatcher : IAsyncDisposable
             // Unlike an unbounded channel, this gates even callers waiting for
             // scheduling capacity and never launches one Task.Run per image.
             await _slots.WaitAsync(cancellationToken).ConfigureAwait(false);
-            var pending = new PendingWrite(libraryId, item, cancellationToken);
+            var pending = new PendingWrite(
+                libraryId, item, foregroundPromotionToken, cancellationToken);
             try
             {
                 lock (_gate)
@@ -295,12 +309,56 @@ internal sealed class ViewerTechnicalMetadataBatcher : IAsyncDisposable
                     return;
                 }
 
-                var libraryId = _pending.Peek().LibraryId;
-                while (selected.Count < LibraryRepository.MaxTechnicalMetadataBatchSize
-                       && _pending.Count > 0
-                       && _pending.Peek().LibraryId == libraryId)
+                // A prefetch may become visible *after* metadata ownership
+                // election. Reorder only entries still in the queue. The
+                // dequeued/active transaction keeps its original ownership.
+                // Normal entries retain their FIFO order, and a promoted
+                // group does not include unrelated background rows.
+                PendingWrite? firstPromoted = null;
+                foreach (var pending in _pending)
                 {
-                    selected.Add(_pending.Dequeue());
+                    if (pending.IsPromoted)
+                    {
+                        firstPromoted = pending;
+                        break;
+                    }
+                }
+
+                if (firstPromoted is not null)
+                {
+                    var queued = _pending.Count;
+                    var deferred = 0;
+                    for (var index = 0; index < queued; index++)
+                    {
+                        var pending = _pending.Dequeue();
+                        if (selected.Count < LibraryRepository.MaxTechnicalMetadataBatchSize
+                            && pending.LibraryId == firstPromoted.LibraryId
+                            && pending.IsPromoted)
+                        {
+                            selected.Add(pending);
+                            Interlocked.Increment(ref _promotedQueuedWrites);
+                            Interlocked.Add(ref _promotedQueueOvertakes, deferred);
+                        }
+                        else
+                        {
+                            _pending.Enqueue(pending);
+                            deferred++;
+                        }
+                    }
+                }
+
+                // A promotion might be cancelled by the caller between
+                // observation and selection. Ordinary dequeue then still
+                // makes progress and retires all cancelled queue positions.
+                if (selected.Count == 0)
+                {
+                    var libraryId = _pending.Peek().LibraryId;
+                    while (selected.Count < LibraryRepository.MaxTechnicalMetadataBatchSize
+                           && _pending.Count > 0
+                           && _pending.Peek().LibraryId == libraryId)
+                    {
+                        selected.Add(_pending.Dequeue());
+                    }
                 }
             }
 
@@ -509,11 +567,16 @@ internal sealed class ViewerTechnicalMetadataBatcher : IAsyncDisposable
     private sealed class PendingWrite(
         long libraryId,
         TechnicalMetadataBatchItem item,
+        CancellationToken foregroundPromotionToken,
         CancellationToken cancellationToken)
     {
         public long LibraryId { get; } = libraryId;
         public TechnicalMetadataBatchItem Item { get; } = item;
         public CancellationToken CancellationToken { get; } = cancellationToken;
+        public CancellationToken ForegroundPromotionToken { get; } = foregroundPromotionToken;
+        public bool IsPromoted =>
+            ForegroundPromotionToken.IsCancellationRequested
+            && !CancellationToken.IsCancellationRequested;
         public long AdmittedAtTimestamp { get; } = Stopwatch.GetTimestamp();
         public TaskCompletionSource<bool> Completion { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -21,13 +21,15 @@ internal static class ViewerMetadataPromotionSmoke
         Directory.CreateDirectory(root);
         File.Copy(sourcePath, Path.Combine(root, "promoted-before.png"));
         File.Copy(sourcePath, Path.Combine(root, "promoted-active.png"));
+        foreach (var name in new[] { "blocked", "ordinary-a", "ordinary-b", "queued-target", "queued-cancel" })
+            File.Copy(sourcePath, Path.Combine(root, name + ".png"));
         var service = new LibraryService(database);
         await service.InitializeAsync();
         var library = await service.RegisterLibraryAsync("Metadata promotion smoke", root);
         Require((await service.ScanAsync(library.Id)).Completed,
             "Promotion fixture scan incomplete.");
         var page = await service.GetAssetPageAsync(library.Id, 8);
-        Require(page.Items.Count == 2, "Promotion fixture count mismatch.");
+        Require(page.Items.Count == 7, "Promotion fixture count mismatch.");
 
         await using var pipeline = new ThumbnailPipeline(
             new ThumbnailCache(Path.Combine(parent, "metadata-promotion-cache")),
@@ -136,12 +138,142 @@ internal static class ViewerMetadataPromotionSmoke
                     == activeDirect.SuccessfulCommits
                 && ViewerImageMetadataBridge.MetadataPersistenceWrites == activeWrites + 1,
                 "Promotion after active write lost guarded metadata or duplicated commit ownership.");
+            await VerifyQueuedPromotionAsync(provider, service, library.Id, database,
+                page.Items.Select(ToViewerAsset).ToArray(), batcher);
             Console.WriteLine("[metadata-promotion] PASS live foreground route and active SQLite ownership");
         }
         finally
         {
             await ViewerTechnicalMetadataBatcher.RetireForAsync(service);
         }
+    }
+
+
+    private static async Task VerifyQueuedPromotionAsync(
+        ImageViewerThumbnailProvider provider,
+        LibraryService service,
+        long libraryId,
+        string database,
+        ViewerAsset[] assets,
+        ViewerTechnicalMetadataBatcher batcher)
+    {
+        ViewerAsset Asset(string name) => assets.Single(
+            item => item.RelativePath == name + ".png");
+
+        var initial = batcher.Diagnostics;
+        var direct = ViewerImageMetadataBridge.DirectWriteDiagnostics;
+        var writes = ViewerImageMetadataBridge.MetadataPersistenceWrites;
+        using var promotion = new CancellationTokenSource();
+        using var cancelledPromotion = new CancellationTokenSource();
+        using var cancelledRequest = new CancellationTokenSource();
+        Task<ViewerThumbnail> blocked;
+        Task<ViewerThumbnail> ordinaryA;
+        Task<ViewerThumbnail> ordinaryB;
+        Task<ViewerThumbnail> target;
+        var release = Stopwatch.StartNew();
+        await using (var writer = new SqliteConnection(
+            new SqliteConnectionStringBuilder
+            {
+                DataSource = database,
+                Pooling = false
+            }.ToString()))
+        {
+            await writer.OpenAsync();
+            using var transaction = writer.BeginTransaction();
+            await using (var command = writer.CreateCommand())
+            {
+                command.Transaction = transaction;
+                command.CommandText = """
+                    UPDATE libraries
+                    SET updated_at_utc_ticks = updated_at_utc_ticks
+                    WHERE id = $id;
+                    """;
+                command.Parameters.AddWithValue("$id", libraryId);
+                Require(await command.ExecuteNonQueryAsync() == 1,
+                    "Queued promotion fixture failed to hold writer.");
+            }
+
+            blocked = provider.RequestAsync(Asset("blocked"),
+                ViewerThumbnailPriority.Background).AsTask();
+            await WaitUntilAsync(() => batcher.HasActiveSqliteService,
+                "Queued promotion fixture did not enter active SQLite service.");
+
+            ordinaryA = provider.RequestAsync(Asset("ordinary-a"),
+                ViewerThumbnailPriority.Background).AsTask();
+            await WaitUntilAsync(() => batcher.Diagnostics.QueuedWrites == initial.QueuedWrites + 2,
+                "First normal prefetch did not reach the queue.");
+            ordinaryB = provider.RequestAsync(Asset("ordinary-b"),
+                ViewerThumbnailPriority.Background).AsTask();
+            await WaitUntilAsync(() => batcher.Diagnostics.QueuedWrites == initial.QueuedWrites + 3,
+                "Second normal prefetch did not reach the queue.");
+
+            target = provider.RequestPromotableBackgroundAsync(
+                Asset("queued-target"), promotion.Token).AsTask();
+            await WaitUntilAsync(() => batcher.Diagnostics.QueuedWrites == initial.QueuedWrites + 4,
+                "Target prefetch did not reach the queue.");
+            promotion.Cancel();
+
+            var cancelled = provider.RequestPromotableBackgroundAsync(
+                Asset("queued-cancel"), cancelledPromotion.Token, cancelledRequest.Token).AsTask();
+            await WaitUntilAsync(() => batcher.Diagnostics.QueuedWrites == initial.QueuedWrites + 5,
+                "Cancellation control did not reach the queue.");
+            cancelledPromotion.Cancel();
+            cancelledRequest.Cancel();
+            try
+            {
+                _ = await cancelled;
+                throw new InvalidOperationException("Cancelled queued request returned success.");
+            }
+            catch (OperationCanceledException) when (cancelledRequest.IsCancellationRequested)
+            {
+            }
+
+            Require(batcher.HasActiveSqliteService && !target.IsCompleted
+                && !ordinaryA.IsCompleted && !ordinaryB.IsCompleted
+                && !blocked.IsCompleted
+                && batcher.Diagnostics.PromotedQueuedWrites == initial.PromotedQueuedWrites
+                && ViewerImageMetadataBridge.DirectWriteDiagnostics.SuccessfulCommits == direct.SuccessfulCommits,
+                "Promotion bypassed or changed an existing active SQLite owner.");
+
+            release.Restart();
+            transaction.Commit();
+        }
+
+        var visible = await target;
+        var targetMs = release.Elapsed.TotalMilliseconds;
+        await Task.WhenAll(blocked, ordinaryA, ordinaryB);
+        await WaitUntilAsync(() => batcher.Diagnostics.CanceledBeforeWrite
+            == initial.CanceledBeforeWrite + 1, "Cancelled queued entry was not retired.");
+
+        var end = batcher.Diagnostics;
+        var stored = await service.GetAssetAsync(libraryId, Asset("queued-target").RelativePath);
+        var cancelledStored = await service.GetAssetAsync(libraryId, Asset("queued-cancel").RelativePath);
+        Require(visible.SourceMetadata is not null
+            && visible.EncodedBytes is { Length: > 0 }
+            && stored?.Width == visible.SourceMetadata.Width
+            && stored.Height == visible.SourceMetadata.Height
+            && stored.SourceRevision == Asset("queued-target").SourceRevision
+            && cancelledStored?.Width is null
+            && end.QueuedWrites == initial.QueuedWrites + 5
+            && end.PromotedQueuedWrites == initial.PromotedQueuedWrites + 1
+            && end.PromotedQueueOvertakes == initial.PromotedQueueOvertakes + 2
+            && end.SingleWriteCommits == initial.SingleWriteCommits + 2
+            && end.CommittedBatches == initial.CommittedBatches + 1
+            && end.AcceptedBatchedRows == initial.AcceptedBatchedRows + 2
+            && end.FailedGroups == initial.FailedGroups
+            && ViewerImageMetadataBridge.DirectWriteDiagnostics.SuccessfulCommits == direct.SuccessfulCommits
+            && ViewerImageMetadataBridge.MetadataPersistenceWrites == writes + 4,
+            "Queued promotion lost FIFO overtaking proof, cancellation, guarded metadata or one-owner commit.");
+        Console.WriteLine(System.FormattableString.Invariant(
+            $"[metadata-queued-promotion] PASS overtakes=2 promoted=1 cancelled=1 accepted=4 direct=0 target_after_release_ms={targetMs:F3}"));
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> predicate, string failure)
+    {
+        var deadline = Stopwatch.StartNew();
+        while (!predicate() && deadline.Elapsed < TimeSpan.FromSeconds(5))
+            await Task.Delay(10);
+        Require(predicate(), failure);
     }
 
     private static ViewerAsset ToViewerAsset(AssetInfo asset) => new(

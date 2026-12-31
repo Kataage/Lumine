@@ -986,7 +986,8 @@ internal static class ViewerImageMetadataBridge
                 // native thumbnail was pending. Decide at ownership election,
                 // not from the original admission priority. Once a route owns
                 // a write (or a waiter joins it), keep that route through
-                // completion; a late promotion cannot start a second COMMIT.
+                // completion; queued late promotion is handled by the batcher
+                // without starting a second COMMIT.
                 flightKey = (key, preferBatch && !foregroundPromotionToken.IsCancellationRequested);
                 if (InFlightMetadataWrites.TryGetValue(flightKey, out var pending))
                 {
@@ -1029,6 +1030,7 @@ internal static class ViewerImageMetadataBridge
                                 asset.FileSize,
                                 asset.ModifiedAtUtcTicks,
                                 technical),
+                            foregroundPromotionToken,
                             cancellationToken).ConfigureAwait(false);
                 }
                 else
