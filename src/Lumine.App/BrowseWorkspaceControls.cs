@@ -189,6 +189,7 @@ internal sealed record BrowseFilterState(
 internal sealed class BrowseWorkspaceControls : UserControl
 {
     private readonly Func<BrowseFilterState, Task> _filtersChanged;
+    private Task _filtersApplyTask = Task.CompletedTask;
     private readonly Func<BrowsePreferences, Task> _preferencesChanged;
     private readonly TextBox _search;
     private readonly ComboBox _sort;
@@ -1491,7 +1492,7 @@ internal sealed class BrowseWorkspaceControls : UserControl
         // Avoid the ordinary unchanged-filter debounce early return.
         if (State.EquivalentTo(nextState))
         {
-            await _filtersChanged(nextState);
+            await BeginFiltersApply(nextState);
             return;
         }
 
@@ -1557,7 +1558,7 @@ internal sealed class BrowseWorkspaceControls : UserControl
         _filterFlyout.Hide();
         // Explicit refresh bypasses equivalent-state suppression. No
         // automatic polling/count/rank on index publication or edits.
-        await _filtersChanged(State);
+        await BeginFiltersApply(State);
     }
 
     internal Window? AssignedTagDialogForSmoke => _assignedTagDialog;
@@ -1866,24 +1867,52 @@ internal sealed class BrowseWorkspaceControls : UserControl
             Preferences);
     }
 
-    private async Task SetStateAsync(
-        BrowseFilterState state)
+    private Task SetStateAsync(BrowseFilterState state)
     {
         ArgumentNullException.ThrowIfNull(state);
-        if (_transientDisposed) return;
+        if (_transientDisposed) return Task.CompletedTask;
 
         if (State.EquivalentTo(state))
         {
-            // ComboBox ItemsSource refreshes may emit SelectionChanged even
-            // when the effective browse constraint did not change. Treat
-            // those notifications as initialization/facet-refresh noise
-            // rather than rebuilding the Viewer sessions.
-            return;
+            // State is published to controls before the actual query
+            // completes. An equivalent caller must join that same pending
+            // publication, not return while the old grid is still active.
+            // Completed equivalents remain initialization/facet-refresh
+            // no-ops and never enqueue a duplicate Viewer query.
+            return _filtersApplyTask.IsCompleted ? Task.CompletedTask : _filtersApplyTask;
         }
 
         State = state;
         SynchronizeControls();
-        await _filtersChanged(State);
+        return BeginFiltersApply(State);
+    }
+
+    private Task BeginFiltersApply(BrowseFilterState state)
+    {
+        // Publish ownership first so even a reentrant equivalent callback
+        // joins the actual operation. A distinct newer state replaces this
+        // reference without changing prior callers' completion.
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _filtersApplyTask = completion.Task;
+        _ = ApplyOwnedFiltersAsync(state, completion);
+        return completion.Task;
+    }
+
+    private async Task ApplyOwnedFiltersAsync(BrowseFilterState state, TaskCompletionSource completion)
+    {
+        try
+        {
+            await _filtersChanged(state);
+            completion.TrySetResult();
+        }
+        catch (OperationCanceledException exception)
+        {
+            completion.TrySetCanceled(exception.CancellationToken);
+        }
+        catch (Exception exception)
+        {
+            completion.TrySetException(exception);
+        }
     }
 
     private void SynchronizeControls()

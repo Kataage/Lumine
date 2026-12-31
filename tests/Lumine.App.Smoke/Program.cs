@@ -1912,6 +1912,7 @@ try
 
     await headless.Dispatch(async () =>
     {
+        await BrowseEquivalentOwnerMountedSmoke.RunAsync(root);
         await ImageDerivativeDialogSmoke.RunAsync(root, visualOutputDirectory);
         return 0;
     }, CancellationToken.None);
@@ -4666,6 +4667,86 @@ try
                         ["renamed-short"],
                         StringComparer.Ordinal),
                     "Active Browse tag scope was not replaced case-insensitively after rename.");
+
+                // A clear-all chip can publish the control state synchronously
+                // while its actual query is waiting. Identical callers must
+                // await that owned query; distinct superseding states retain
+                // their own completion and propagate cancellation independently.
+                var firstFilterEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var firstFilterRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var secondFilterEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var secondFilterRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var supersededFilterCancellation = new CancellationTokenSource();
+                var filterCalls = 0;
+                var ownedFilterControls = new BrowseWorkspaceControls(
+                    new BrowseFilterState(RequiredTags: ["short"]),
+                    new BrowsePreferences(BrowseViewMode.Grid, 1, AssetSortOrder.ModifiedNewest),
+                    compactTags,
+                    new LibraryBrowseFacets(Array.Empty<string>(), Array.Empty<string>()),
+                    async _ =>
+                    {
+                        var call = ++filterCalls;
+                        if (call == 1)
+                        {
+                            firstFilterEntered.TrySetResult();
+                            await firstFilterRelease.Task;
+                        }
+                        else if (call == 2)
+                        {
+                            secondFilterEntered.TrySetResult();
+                            await secondFilterRelease.Task;
+                            supersededFilterCancellation.Token.ThrowIfCancellationRequested();
+                        }
+                        else
+                        {
+                            throw new InvalidOperationException("Equivalent Browse state enqueued duplicate query.");
+                        }
+                    },
+                    static _ => Task.CompletedTask);
+                var firstFilter = ownedFilterControls.ClearTagScopesAsync();
+                await firstFilterEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var equivalentFirst = ownedFilterControls.ClearTagScopesAsync();
+                Task? secondFilter = null, equivalentSecond = null;
+                try
+                {
+                    Require(!equivalentFirst.IsCompleted && filterCalls == 1,
+                        "Equivalent Browse state returned before active filter query completed.");
+                    secondFilter = ownedFilterControls.ToggleTagScopeAsync("renamed-short");
+                    await secondFilterEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    equivalentSecond = ownedFilterControls.RemoveTagScopeAsync("not-present");
+                    Require(!equivalentSecond.IsCompleted && filterCalls == 2,
+                        "Equivalent newer Browse state failed to join its owned query.");
+                    firstFilterRelease.TrySetResult();
+                    await Task.WhenAll(firstFilter, equivalentFirst);
+                    Require(!equivalentSecond.IsCompleted,
+                        "Prior Browse query completion released a newer equivalent waiter.");
+                    supersededFilterCancellation.Cancel();
+                    secondFilterRelease.TrySetResult();
+                    foreach (var pending in new Task[] { secondFilter, equivalentSecond })
+                    {
+                        try
+                        {
+                            await pending;
+                            throw new InvalidOperationException("Cancelled Browse query did not propagate cancellation.");
+                        }
+                        catch (OperationCanceledException) when (supersededFilterCancellation.IsCancellationRequested) { }
+                    }
+                    await ownedFilterControls.RemoveTagScopeAsync("not-present");
+                    Require(filterCalls == 2, "Completed equivalent Browse state repeated query.");
+                    Console.WriteLine("[browse-equivalent-owner] same state joins pending query, distinct state/cancellation remain isolated");
+                }
+                finally
+                {
+                    firstFilterRelease.TrySetResult();
+                    secondFilterRelease.TrySetResult();
+                    await firstFilter;
+                    if (secondFilter is not null)
+                    {
+                        try { await secondFilter; }
+                        catch (OperationCanceledException) when (supersededFilterCancellation.IsCancellationRequested) { }
+                    }
+                    ownedFilterControls.DisposeTransientWork();
+                }
 
                 // The Library→Browse command grammar must reflow at
                 // large Windows text rather than clip Search, Filter
