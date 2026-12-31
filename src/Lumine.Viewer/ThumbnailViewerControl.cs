@@ -2165,6 +2165,20 @@ public sealed class ThumbnailViewerControl : UserControl
     // first task (including an already-completed warm cache) unless the
     // actual visible boundary or direction changed. With no visible
     // geometry yet, allow the attached-row fallback to be superseded.
+    internal static int? ResolveCoveredLookaheadEdgeForSmoke(
+        int first,
+        int last,
+        int direction,
+        bool ordinaryPlan,
+        bool currentPlan) =>
+        ordinaryPlan
+        && currentPlan
+        && first >= 0
+        && last >= first
+        && direction is -1 or 1
+            ? direction < 0 ? first : last
+            : null;
+
     internal static bool ShouldReuseScheduledLookaheadForSmoke(
         bool hasScheduledTask,
         int visibleEdge,
@@ -2368,7 +2382,11 @@ public sealed class ThumbnailViewerControl : UserControl
             _lookaheadDirection,
             delay,
             farSeekTargetIndex,
-            _lookaheadCancellation.Token);
+            reconcileCoveredEdge: !isLargeJump
+                && farSeekTargetIndex < 0
+                && delay <= session.Options.PrefetchDelay,
+            observationEpoch: session.ObservationEpoch,
+            cancellationToken: _lookaheadCancellation.Token);
         TrackTileLoad(_lookaheadTask);
     }
 
@@ -2379,6 +2397,8 @@ public sealed class ThumbnailViewerControl : UserControl
         int direction,
         TimeSpan delay,
         long farSeekTargetIndex,
+        bool reconcileCoveredEdge,
+        long? observationEpoch,
         CancellationToken cancellationToken)
     {
         try
@@ -2431,6 +2451,25 @@ public sealed class ThumbnailViewerControl : UserControl
                     {
                         var first = GetFirstVisibleRowIndex();
                         var last = GetLastVisibleRowIndex();
+                        // Row attachments can schedule against a partially
+                        // realized viewport. This task will load the *resolved*
+                        // geometry, so record the covered edge rather than
+                        // repeatedly cancelling against the old attachment.
+                        // Only the current ordinary lookahead may publish it.
+                        var coveredEdge = ResolveCoveredLookaheadEdgeForSmoke(
+                            first, last, direction, reconcileCoveredEdge,
+                            ReferenceEquals(_session, session)
+                                && _columns == columns
+                                && _lookaheadDirection == direction
+                                && !cancellationToken.IsCancellationRequested
+                                && _lookaheadCancellation?.Token == cancellationToken
+                                && session.IsObservationCurrent(observationEpoch));
+                        if (coveredEdge is { } edge)
+                        {
+                            _lastLookaheadOffsetEdge = edge;
+                            _lastLookaheadOffsetDirection = direction;
+                        }
+
                         var outside = ResolveOffscreenLookaheadRowsForSmoke(
                             attachedRow, first, last);
                         return (

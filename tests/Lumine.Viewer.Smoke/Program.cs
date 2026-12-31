@@ -70,6 +70,7 @@ internal static class Program
 
         try
         {
+            VerifyCoveredLookaheadEdge();
             VerifyBitmapLookaheadBoundaryHeading();
             VerifyViewportRequestPlanner();
             VerifyViewportRequestCoordinator();
@@ -144,6 +145,34 @@ internal static class Program
         {
             throw new InvalidOperationException(message);
         }
+    }
+
+    private static void VerifyCoveredLookaheadEdge()
+    {
+        // Initial attachment may record an incomplete edge (1).
+        // The delayed geometry snapshot already covers edge 4.
+        var forward = ThumbnailViewerControl.ResolveCoveredLookaheadEdgeForSmoke(
+            0, 4, 1, true, true);
+        Require(forward == 4
+            && ThumbnailViewerControl.ShouldRefreshViewportEdgeForSmoke(1, 4, 1, 1)
+            && !ThumbnailViewerControl.ShouldRefreshViewportEdgeForSmoke(1, 4, forward.GetValueOrDefault(), 1)
+            && ThumbnailViewerControl.ShouldRefreshViewportEdgeForSmoke(1, 5, forward.GetValueOrDefault(), 1),
+            "Resolved forward lookahead must avoid a redundant restart without delaying actual progress.");
+
+        var reverse = ThumbnailViewerControl.ResolveCoveredLookaheadEdgeForSmoke(
+            6, 10, -1, true, true);
+        Require(reverse == 6
+            && !ThumbnailViewerControl.ShouldRefreshViewportEdgeForSmoke(-1, 6, reverse.GetValueOrDefault(), -1)
+            && ThumbnailViewerControl.ShouldRefreshViewportEdgeForSmoke(-1, 5, reverse.GetValueOrDefault(), -1)
+            && ThumbnailViewerControl.ShouldRefreshViewportEdgeForSmoke(1, 10, reverse.GetValueOrDefault(), -1),
+            "Resolved reverse lookahead must still respond to actual progress and direction changes.");
+
+        Require(ThumbnailViewerControl.ResolveCoveredLookaheadEdgeForSmoke(0, 4, 1, false, true) is null
+            && ThumbnailViewerControl.ResolveCoveredLookaheadEdgeForSmoke(0, 4, 1, true, false) is null
+            && ThumbnailViewerControl.ResolveCoveredLookaheadEdgeForSmoke(-1, 4, 1, true, true) is null
+            && ThumbnailViewerControl.ResolveCoveredLookaheadEdgeForSmoke(4, 2, -1, true, true) is null
+            && ThumbnailViewerControl.ResolveCoveredLookaheadEdgeForSmoke(0, 4, 0, true, true) is null,
+            "Far-seek, stale generation, unresolved or invalid geometry must not publish an edge.");
     }
 
     private static void VerifyBitmapLookaheadBoundaryHeading()
