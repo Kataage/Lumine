@@ -1912,6 +1912,7 @@ try
 
     await headless.Dispatch(async () =>
     {
+        await RuntimeMonitoringStatusSmoke.RunAsync(root);
         await ImageDerivativeDialogSmoke.RunAsync(root, visualOutputDirectory);
         return 0;
     }, CancellationToken.None);
