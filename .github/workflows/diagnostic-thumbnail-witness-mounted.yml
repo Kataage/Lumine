@@ -1,13 +1,13 @@
-name: diagnostic-integrated-prefetch-mounted
+name: diagnostic-resolved-edge-exact-mounted
 on:
   push:
-    branches: [diagnostic/805-integrated-prefetch-mounted-dec31]
+    branches: [diagnostic/805-resolved-edge-exact-dec31]
 permissions:
   contents: read
 jobs:
   windows-mounted-queue:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 27
     steps:
       - uses: actions/checkout@v7
         with:
@@ -24,7 +24,7 @@ jobs:
           $original = $PWD.Path
           New-Item -ItemType Directory $root | Out-Null
           New-Item -ItemType Directory artifacts/admission-mounted | Out-Null
-          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='af13c0d49946c32cdb734c37e55d75a5b6a6456c'},@{Name='C';Sha='361558ad3ad491cc96acf86d912c8ee50ee4b80d'})) {
+          foreach ($arm in @(@{Name='A';Sha='b86ca97b3866f8cd96088972cf06ce60fc70c7c1'},@{Name='B';Sha='e2f2705206081ab34c080e248b6c3d3b71a5feb9'})) {
             $path = Join-Path $root $arm.Name
             git worktree add --detach $path $arm.Sha
             if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact checkout failed.' }
@@ -32,6 +32,8 @@ jobs:
               Copy-Item "$original/$tool/$file" "$path/$tool/$file"
               if ((Get-FileHash "$original/$tool/$file").Hash -ne (Get-FileHash "$path/$tool/$file").Hash) { throw 'Harness differs.' }
             }
+            git -C $path diff --quiet -- src tests
+            if ($LASTEXITCODE -ne 0) { throw 'Product source was altered.' }
             Push-Location $path
             dotnet build "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release -warnaserror
             if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
@@ -48,23 +50,26 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'admission-mounted'
           $out = Join-Path $PWD 'artifacts/admission-mounted'
           $tool = 'tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj'
+          # 24 counterbalanced pairs: eight fixed per capacity, four
+          # density/reversal routes per capacity. Both arms use exact
+          # product source with no injected diagnostics.
           $trials = @(
-            @{Route='switch';Cap='default'}, @{Route='switch';Cap='4'},
-            @{Route='fixed';Cap='4'}, @{Route='fixed';Cap='default'},
-            @{Route='fixed';Cap='default'}, @{Route='fixed';Cap='4'},
-            @{Route='switch';Cap='4'}, @{Route='switch';Cap='default'},
-            @{Route='fixed';Cap='4'}, @{Route='fixed';Cap='default'},
-            @{Route='switch';Cap='default'}, @{Route='switch';Cap='4'},
-            @{Route='switch';Cap='4'}, @{Route='switch';Cap='default'},
-            @{Route='fixed';Cap='default'}, @{Route='fixed';Cap='4'}
+            @{Route='fixed';Cap='default'}, @{Route='fixed';Cap='4'}, @{Route='switch';Cap='default'}, @{Route='fixed';Cap='4'},
+            @{Route='fixed';Cap='default'}, @{Route='switch';Cap='4'}, @{Route='fixed';Cap='default'}, @{Route='fixed';Cap='4'},
+            @{Route='switch';Cap='4'}, @{Route='fixed';Cap='4'}, @{Route='fixed';Cap='default'}, @{Route='switch';Cap='default'},
+            @{Route='fixed';Cap='4'}, @{Route='fixed';Cap='default'}, @{Route='switch';Cap='4'}, @{Route='fixed';Cap='default'},
+            @{Route='fixed';Cap='4'}, @{Route='switch';Cap='default'}, @{Route='fixed';Cap='default'}, @{Route='fixed';Cap='4'},
+            @{Route='switch';Cap='default'}, @{Route='fixed';Cap='4'}, @{Route='fixed';Cap='default'}, @{Route='switch';Cap='4'}
           )
           $i = 0
-          $defaultOrder = 0
-          $limitedOrder = 0
+          $ordersByMode = @{}
           foreach ($trial in $trials) {
             $i++
-            if ($trial.Cap -eq '4') { $limitedOrder++; $n = $limitedOrder } else { $defaultOrder++; $n = $defaultOrder }
-            $orders=@('ABC','BCA','CAB','CBA','ACB','BAC')
+            $key = "$($trial.Route)-$($trial.Cap)"
+            if (-not $ordersByMode.ContainsKey($key)) { $ordersByMode[$key] = 0 }
+            $ordersByMode[$key]++
+            $n = $ordersByMode[$key]
+            $orders=@('AB','BA')
             $arms=$orders[($n-1) % $orders.Count].ToCharArray() | ForEach-Object { [string]$_ }
             $env:LUMINE_DIAGNOSTIC_SOURCE_QUEUE_CAPACITY = $trial.Cap
             foreach ($arm in $arms) {
@@ -85,9 +90,17 @@ jobs:
                 $other = $cells.Count - $correct - $blank
                 if ($frames.Count -ne 28 -or $cells.Count -ne 798 -or $other -ne 0) { throw 'Wrong raster or missing frames.' }
                 if ($arm -eq 'B' -and ($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits -le 0 -or $d.provider.Pipeline.MetadataBytesHashed -ne 0)) { throw 'Fresh weak session source path not exercised.' }
-                if ($arm -eq 'C' -and ($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits -le 0 -or $d.provider.Pipeline.MetadataBytesHashed -ne 0)) { throw 'Fresh session control not exercised.' }
                 $promoted=@($d.provider.Requests | Where-Object { $_.ForegroundPromoted }).Count
                 $duplicateGenerated=@($d.provider.Requests | Where-Object { $_.Status -eq 0 } | Group-Object Id | Where-Object { $_.Count -gt 1 }).Count
+                $newBlank=0
+                foreach ($step in $d.steps) {
+                  $newBlank += @($step.First.Cells | Where-Object { $_.State -eq 'blank' -and $step.NewIds -contains $_.ExpectedId }).Count
+                }
+                $repeatBlank=$blank-$newBlank
+                $lateness=@($d.steps | ForEach-Object { [double]$_.LatenessMs } | Sort-Object)
+                $p95=$lateness[[int][Math]::Ceiling(0.95*$lateness.Count)-1]
+                $cancelled=@($d.provider.Requests | Where-Object { $_.Status -eq -2 }).Count
+                Write-Host "[exact-edge] pair=$i arm=$arm new_blank=$newBlank repeat_blank=$repeatBlank input_p95_ms=$p95 opens=$($d.provider.Pipeline.SourceOpens) source_open_cancel=$($d.provider.Pipeline.SourceOpenCancellations) provider_cancel=$cancelled scheduled=$($d.lookahead.Scheduled) requests=$($d.sources.Total)"
                 Write-Host "[admission-mounted] pair=$i cap=$($trial.Cap) mode=$($trial.Route) arm=$arm validated_frames=$($frames.Count) correct=$correct blank=$blank other=$other full_observed=$($d.provider.FullAdmissionObserved) workers=$($d.provider.WorkerCount) weak=$($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits) hashed_bytes=$($d.provider.Pipeline.MetadataBytesHashed) promoted=$promoted duplicate_generated_ids=$duplicateGenerated"
               } finally { Pop-Location }
             }
@@ -100,6 +113,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: admission-mounted-${{ github.run_id }}
+          name: resolved-edge-exact-${{ github.run_id }}
           path: artifacts/admission-mounted/
           if-no-files-found: error
