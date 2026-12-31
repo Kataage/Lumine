@@ -1,0 +1,120 @@
+name: diagnostic-current-cold-display-stages
+on:
+  push:
+    branches: [diagnostic/805-aa-current-display-stages-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-current-display:
+    runs-on: windows-latest
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Exact product and isolated stage witness, identical external harness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'current-display'
+          $tool = 'tools/Lumine.Viewer.Benchmarks'
+          $original = $PWD.Path
+          $base = 'aa494a2e4fff3aec4176e8e75612dd4ddc1c1c98'
+          $witness = (git rev-parse HEAD).Trim()
+          New-Item -ItemType Directory $root | Out-Null
+          New-Item -ItemType Directory artifacts/current-display | Out-Null
+          foreach ($build in @(@{Name='exact';Sha=$base},@{Name='overlay';Sha=$witness})) {
+            $path = Join-Path $root $build.Name
+            git worktree add --detach $path $build.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $build.Sha) { throw 'Exact checkout failed.' }
+            foreach ($file in @('Program.cs','BurstDensityProbe.cs','FrozenBurstResidency.cs','HeavyProvider.cs','LiveDensityProbe.cs','BitmapSaturationProbe.cs','ColdDisplayHarnessProbe.cs')) {
+              Copy-Item "$original/$tool/$file" "$path/$tool/$file"
+              if ((Get-FileHash "$original/$tool/$file").Hash -ne (Get-FileHash "$path/$tool/$file").Hash) { throw 'Harness differs.' }
+            }
+            git -C $path diff --quiet -- src tests
+            if ($LASTEXITCODE -ne 0) { throw 'Checked-out source was altered by harness.' }
+            if ($build.Name -eq 'overlay') {
+              $changed = @(git -C $path diff --name-only $base -- src tests)
+              if ($changed.Count -ne 2 -or $changed -notcontains 'src/Lumine.Viewer/ThumbnailViewerControl.cs' -or $changed -notcontains 'src/Lumine.Viewer/ViewerColdDisplayTrace.cs') { throw 'Unexpected product overlay changes.' }
+            }
+            Push-Location $path
+            dotnet build "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release -warnaserror
+            if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
+            Pop-Location
+          }
+          Push-Location (Join-Path $root 'exact')
+          dotnet run --project "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release --no-build -- --live-density-root (Join-Path $root 'fixtures') --live-density-prepare-only 1
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture generation failed.' }
+          Pop-Location
+      - name: Measure fixed immediate route, exact/off/stage/draw, both queue capacities
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'current-display'
+          $out = Join-Path $PWD 'artifacts/current-display'
+          $tool = 'tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj'
+          $trials = @(
+            @{Cap='default';Order=@('exact','off','stage','draw')},
+            @{Cap='4';Order=@('draw','stage','off','exact')},
+            @{Cap='default';Order=@('stage','draw','exact','off')},
+            @{Cap='4';Order=@('off','exact','draw','stage')},
+            @{Cap='default';Order=@('draw','stage','off','exact')},
+            @{Cap='4';Order=@('exact','off','stage','draw')}
+          )
+          $i=0
+          foreach ($trial in $trials) {
+            $i++
+            $env:LUMINE_DIAGNOSTIC_SOURCE_QUEUE_CAPACITY = $trial.Cap
+            foreach ($arm in $trial.Order) {
+              $build = if ($arm -eq 'exact') {'exact'} else {'overlay'}
+              $env:LUMINE_DIAGNOSTIC_DISPLAY_TRACE = $arm
+              Push-Location (Join-Path $root $build)
+              try {
+                $json=Join-Path $out "$i-$($trial.Cap)-$arm.json"
+                dotnet run --project $tool -c Release --no-build -- --burst-density-root (Join-Path $root 'fixtures') --burst-density-mode fixed --burst-density-trace 0 --burst-density-start immediate --output $json
+                if ($LASTEXITCODE -ne 0) { throw 'Mounted diagnostic failed.' }
+                $d=Get-Content $json -Raw | ConvertFrom-Json
+                if (-not $d.drained -or -not $d.geometry_verified -or $d.ThumbnailRequestsFailed -ne 0 -or $d.TileLoadFailures -ne 0 -or $d.steps.Count -ne 28) { throw 'Mounted acceptance failed.' }
+                if ($trial.Cap -eq '4' -and $d.provider.QueueCapacity -ne 4) { throw 'Constraint absent.' }
+                if ($trial.Cap -eq 'default' -and $d.provider.QueueCapacity -le 4) { throw 'Default source queue absent.' }
+                $frames=@($d.steps | ForEach-Object { $_.First } | Where-Object {$_.ExpectedToken -eq $_.ObservedToken})
+                $cells=@($frames | ForEach-Object {$_.Cells})
+                $blanks=@($cells | Where-Object {$_.State -eq 'blank'}).Count
+                $wrong=@($cells | Where-Object {$_.State -notin @('blank','correct')}).Count
+                if ($frames.Count -ne 28 -or $cells.Count -ne 798 -or $wrong -ne 0) { throw 'Wrong raster or missing frames.' }
+                if (@($d.settled.Cells | Where-Object {$_.State -ne 'correct'}).Count -ne 0) { throw 'Settled raster wrong.' }
+                if ($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits -le 0 -or $d.provider.Pipeline.MetadataBytesHashed -ne 0) { throw 'Weak session path not exercised.' }
+                $dups=@($d.provider.Requests | Where-Object {$_.Status -eq 0} | Group-Object Id | Where-Object {$_.Count -gt 1}).Count
+                if ($dups -ne 0) { throw 'Duplicate successful generation.' }
+                if ($arm -in @('stage','draw')) {
+                  $trace=$d.display_trace
+                  if ($null -eq $trace -or $trace.Dropped -ne 0 -or $trace.Pending -ne 0 -or $trace.Frequency -ne $d.TickFrequency -or $trace.Events.Count -eq 0) { throw 'Invalid stage trace.' }
+                  if (@($trace.Events | Where-Object {$_.Kind -eq 'TileAssigned'}).Count -eq 0) { throw 'No assignment positive witness.' }
+                  if (@($trace.Events | Where-Object {$_.Kind -eq 'TileAssignmentMismatch'}).Count -ne 0) { throw 'Image.Source assignment mismatch.' }
+                  if ($arm -eq 'draw' -and @($trace.Events | Where-Object {$_.Kind -eq 'Draw' -and $_.A -eq 1 -and $_.B -eq 0}).Count -eq 0) { throw 'No current Draw positive witness.' }
+                  if ($arm -eq 'stage' -and @($trace.Events | Where-Object {$_.Kind -eq 'Draw'}).Count -ne 0) { throw 'Stage wrapped Draw unexpectedly.' }
+                  if (@($frames | Where-Object {$null -eq $_.BeforeDisplay -or $null -eq $_.AfterDisplay}).Count -ne 0) { throw 'Missing geometry bracket.' }
+                  $events=$trace.Events.Count
+                } else {
+                  if ($null -ne $d.display_trace) { throw 'Trace-off enabled unexpectedly.' }
+                  $events=0
+                }
+                Write-Host "[cold-display] pair=$i cap=$($trial.Cap) arm=$arm cells=$($cells.Count) blank=$blanks wrong=$wrong events=$events source_opens=$($d.provider.Pipeline.SourceOpens)"
+              } finally { Pop-Location }
+            }
+          }
+          Remove-Item Env:LUMINE_DIAGNOSTIC_SOURCE_QUEUE_CAPACITY
+          Remove-Item Env:LUMINE_DIAGNOSTIC_DISPLAY_TRACE
+          Push-Location (Join-Path $root 'exact')
+          dotnet run --project $tool -c Release --no-build -- --live-density-root (Join-Path $root 'fixtures') --live-density-verify-only 1
+          if ($LASTEXITCODE -ne 0) { throw 'Original fixture integrity failed.' }
+          Pop-Location
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: current-display-stages-${{ github.run_id }}
+          path: artifacts/current-display/
+          if-no-files-found: error

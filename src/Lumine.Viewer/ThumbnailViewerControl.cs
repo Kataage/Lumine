@@ -100,6 +100,7 @@ public sealed class ThumbnailViewerControl : UserControl
     // realized row. Fast scroll repeatedly supersedes the previous range.
     private CancellationTokenSource? _lookaheadCancellation;
     private Task? _lookaheadTask;
+    private ViewerColdDisplayTrace? _coldDisplayProbe;
     // Monotonic admission timestamp distinguishes a seek's pending quiet
     // period from already-running I/O when genuine wheel input arrives.
     private long _lookaheadScheduledAt;
@@ -580,6 +581,25 @@ public sealed class ThumbnailViewerControl : UserControl
         }
 
         return details.Count == 0 ? "none" : string.Join(",", details);
+    }
+
+    // Diagnostic branch only: numeric observations, with no changes to
+    // request timing, queue admission, or composition fencing.
+    public void EnableColdDisplayProbeForDiagnostics(bool observeDraw)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        _coldDisplayProbe = new ViewerColdDisplayTrace(observeDraw);
+    }
+
+    public object SnapshotColdDisplayEventsForDiagnostics() =>
+        _coldDisplayProbe?.Snapshot() ?? throw new InvalidOperationException("Cold display trace not enabled.");
+
+    public object SnapshotColdDisplayGeometryForDiagnostics(Visual root)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        return this.GetVisualDescendants().OfType<ViewerTileControl>()
+            .Where(tile => ViewerColdDisplayTrace.IsTarget(tile.Index))
+            .Select(tile => tile.ColdDisplayGeometry(root)).ToArray();
     }
 
     public ViewerReadyTileTiming? GetReadyTileTiming(long index)
@@ -2591,6 +2611,8 @@ public sealed class ThumbnailViewerControl : UserControl
                             state.ActiveBitmapDecodes))
                     {
                         admittedInitialBitmapPlan = true;
+                        _coldDisplayProbe?.RecordPlan(warmStartIndex, "InitialBitmapPlanAdmitted",
+                            state.AttachedTiles, state.ReadyTiles, state.ActiveBitmapDecodes);
                         Interlocked.Increment(
                             ref _lookaheadPredecodeEligible);
                         Interlocked.Exchange(
@@ -2697,7 +2719,15 @@ public sealed class ThumbnailViewerControl : UserControl
             }
 
             if (!admittedInitialBitmapPlan && warmStartIndex >= 0 && warmStartIndex < session.Count)
+            {
                 Interlocked.Exchange(ref _lateLookaheadAdmissionMissTarget, warmStartIndex);
+                if (_coldDisplayProbe is { } probe)
+                {
+                    var miss = session.Diagnostics;
+                    probe.RecordPlan(warmStartIndex, "InitialBitmapPlanMissed",
+                        miss.AttachedTiles, miss.ReadyTiles, miss.ActiveBitmapDecodes);
+                }
+            }
 
             // The near requests were started before Bitmap warmup; join
             // them now so any source error is still reported, without
@@ -2726,6 +2756,8 @@ public sealed class ThumbnailViewerControl : UserControl
                             state.ActiveBitmapDecodes))
                     {
                         attemptedEarlyNearest = true;
+                        _coldDisplayProbe?.RecordPlan(warmStartIndex, "EarlyNearestAdmitted",
+                            state.AttachedTiles, state.ReadyTiles, state.ActiveBitmapDecodes);
                         Interlocked.Increment(ref _earlyNearestRowsAttempted);
                         Interlocked.Increment(ref _lookaheadPredecodeEligible);
                         Interlocked.Exchange(ref _lookaheadLastPredecodeStartIndex, warmStartIndex);
@@ -3273,18 +3305,23 @@ public sealed class ThumbnailViewerControl : UserControl
         CancellationToken cancellationToken)
     {
         DecodedBitmapLease? lease = null;
+        var probe = _coldDisplayProbe;
+        var attempt = probe?.Begin(index, "PredecodeStart") ?? 0;
         try
         {
             var asset = await session.GetAssetAsync(
                 index, cancellationToken).ConfigureAwait(false);
+            probe?.Record(index, attempt, "PredecodeMetadata", asset.Id, asset.SourceRevision);
             var thumbnail = await session.GetThumbnailAsync(
                 asset,
                 ViewerThumbnailPriority.Background,
                 cancellationToken).ConfigureAwait(false);
+            probe?.Record(index, attempt, "PredecodeSource", asset.Id, asset.SourceRevision);
             if (!session.IsObservationCurrent(thumbnail.SessionObservationEpoch)) return;
             lease = await session.BitmapCache.AcquireAsync(
                 thumbnail,
                 cancellationToken).ConfigureAwait(false);
+            probe?.Record(index, attempt, "PredecodeLease", asset.Id, asset.SourceRevision);
 
             // A decoded resident and its lightweight descriptor must
             // become available together on the UI dispatcher.
@@ -3300,6 +3337,9 @@ public sealed class ThumbnailViewerControl : UserControl
                             index,
                             asset,
                             thumbnail);
+                        if (probe is not null && _warmPresentations.TryGetValue(index, out var warm)
+                            && SameSource(warm.Asset, asset))
+                            probe.Record(index, attempt, "PredecodeDescriptor", asset.Id, asset.SourceRevision);
                         Interlocked.Increment(
                             ref _lookaheadBitmapsPredecoded);
                     }
@@ -3311,6 +3351,7 @@ public sealed class ThumbnailViewerControl : UserControl
         catch (OperationCanceledException)
             when (cancellationToken.IsCancellationRequested)
         {
+            probe?.Record(index, attempt, "PredecodeCancelled");
         }
         catch (ObjectDisposedException)
             when (cancellationToken.IsCancellationRequested)
@@ -3418,6 +3459,9 @@ public sealed class ThumbnailViewerControl : UserControl
         private long? _presentedObservationEpoch;
         private long? _retriedStaleObservationEpoch;
         private long _loadStartedAt;
+        private long _coldDisplayAttempt;
+        private long _coldDisplayAssignedAttempt;
+        private ViewerColdDisplayDrawImage? _coldDisplayDraw;
         public ViewerReadyTileTiming? ReadyTimingForDiagnostics { get; private set; }
         private bool _hovered;
         private bool _pressed;
@@ -3622,6 +3666,20 @@ public sealed class ThumbnailViewerControl : UserControl
         }
 
         public long Index => _index;
+
+        internal ViewerColdDisplayGeometry ColdDisplayGeometry(Visual root)
+        {
+            var origin = _image.TranslatePoint(default, root);
+            var imageBounds = origin is { } p
+                ? new ViewerColdDisplayRect(p.X, p.Y, _image.Bounds.Width, _image.Bounds.Height)
+                : (ViewerColdDisplayRect?)null;
+            return new ViewerColdDisplayGeometry(Stopwatch.GetTimestamp(), _index, _asset?.Id,
+                _asset?.SourceRevision, _coldDisplayAttempt, _coldDisplayAssignedAttempt,
+                _isAttached, _isReady, _image.Source is not null,
+                IsArrangeValid && _image.IsArrangeValid, _image.IsEffectivelyVisible,
+                _coldDisplayDraw is not null && ReferenceEquals(_image.Source, _coldDisplayDraw),
+                imageBounds);
+        }
 
         public bool IsReady => _isReady;
 
@@ -4042,6 +4100,11 @@ public sealed class ThumbnailViewerControl : UserControl
             _isLoading = true;
             _pendingObservationEpoch = _session.ObservationEpoch;
             _loadStartedAt = Stopwatch.GetTimestamp();
+            var probe = _owner._coldDisplayProbe;
+            var attempt = probe?.Begin(_index, "TileStart") ?? 0;
+            _coldDisplayAttempt = attempt;
+            if (attempt != 0 && probe is not null)
+                probe.Record(_index, attempt, _owner._warmPresentations.ContainsKey(_index) ? "DescriptorPresent" : "DescriptorMissing");
             _owner._tileLoadsStarted++;
             _loadCancellation =
                 new CancellationTokenSource();
@@ -4056,6 +4119,7 @@ public sealed class ThumbnailViewerControl : UserControl
             {
                 _presentedObservationEpoch = observationEpoch;
                 _asset = warmAsset;
+                probe?.Record(_index, attempt, "WarmHit", warmAsset.Id, warmAsset.SourceRevision);
                 ReplaceBitmapLease(
                     warmLease);
                 ApplyPresentation(
@@ -4081,8 +4145,9 @@ public sealed class ThumbnailViewerControl : UserControl
                 return;
             }
 
+            probe?.Record(_index, attempt, "WarmMiss");
             var load =
-                LoadAsync(token);
+                LoadAsync(token, attempt);
             _owner.TrackTileLoad(load);
         }
 
@@ -4093,6 +4158,8 @@ public sealed class ThumbnailViewerControl : UserControl
                 _owner._tileLoadsCancelled++;
             }
 
+            _owner._coldDisplayProbe?.Record(_index, _coldDisplayAttempt, "TileCancel");
+            _coldDisplayAttempt = 0;
             _loadCancellation?.Cancel();
             _loadCancellation?.Dispose();
             _loadCancellation = null;
@@ -4293,7 +4360,32 @@ public sealed class ThumbnailViewerControl : UserControl
         {
             var previous = _bitmapLease;
             _bitmapLease = next;
-            _image.Source = next?.Bitmap;
+            _coldDisplayDraw?.Retire();
+            _coldDisplayDraw = null;
+            _coldDisplayAssignedAttempt = 0;
+            var probe = _owner._coldDisplayProbe;
+            var attempt = _coldDisplayAttempt;
+            if (next is not null && attempt != 0 && probe is { ObserveDraw: true }
+                && _image.Source is null
+                && _asset is { } drawAsset)
+            {
+                _coldDisplayDraw = new ViewerColdDisplayDrawImage(next.Bitmap, probe,
+                    _index, attempt, drawAsset.Id, drawAsset.SourceRevision);
+            }
+            _image.Source = _coldDisplayDraw is not null ? _coldDisplayDraw : next?.Bitmap;
+            if (next is not null && attempt != 0 && probe is not null && _asset is { } assignedAsset)
+            {
+                var matched = _coldDisplayDraw is null
+                    ? ReferenceEquals(_image.Source, next.Bitmap)
+                    : ReferenceEquals(_image.Source, _coldDisplayDraw);
+                if (matched)
+                {
+                    _coldDisplayAssignedAttempt = attempt;
+                    _coldDisplayDraw?.Seal();
+                }
+                probe.Record(_index, attempt, matched ? "TileAssigned" : "TileAssignmentMismatch",
+                    assignedAsset.Id, assignedAsset.SourceRevision);
+            }
 
             if (previous is not null)
             {
@@ -4331,6 +4423,8 @@ public sealed class ThumbnailViewerControl : UserControl
             }
 
             _isReady = true;
+            if (_asset is { } readyAsset)
+                _owner._coldDisplayProbe?.Record(_index, _coldDisplayAttempt, "TileReady", readyAsset.Id, readyAsset.SourceRevision);
             _retriedStaleObservationEpoch = null;
             _session.NotifyTileReady();
         }
@@ -4375,7 +4469,8 @@ public sealed class ThumbnailViewerControl : UserControl
         }
 
         private async Task LoadAsync(
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            long probeAttempt)
         {
             DecodedBitmapLease? lease = null;
 
@@ -4387,6 +4482,8 @@ public sealed class ThumbnailViewerControl : UserControl
                         cancellationToken)
                         .ConfigureAwait(false);
                 var afterMetadata = Stopwatch.GetTimestamp();
+                var probe = _owner._coldDisplayProbe;
+                probe?.Record(_index, probeAttempt, "TileMetadata", asset.Id, asset.SourceRevision);
                 var thumbnail =
                     await _session.GetThumbnailAsync(
                         asset,
@@ -4394,6 +4491,7 @@ public sealed class ThumbnailViewerControl : UserControl
                         cancellationToken)
                         .ConfigureAwait(false);
                 var afterSource = Stopwatch.GetTimestamp();
+                probe?.Record(_index, probeAttempt, "TileSource", asset.Id, asset.SourceRevision);
                 if (!_session.IsObservationCurrent(thumbnail.SessionObservationEpoch))
                 {
                     await Dispatcher.UIThread.InvokeAsync(() =>
@@ -4409,6 +4507,7 @@ public sealed class ThumbnailViewerControl : UserControl
                             cancellationToken)
                         .ConfigureAwait(false);
                 var afterBitmap = Stopwatch.GetTimestamp();
+                probe?.Record(_index, probeAttempt, "TileLease", asset.Id, asset.SourceRevision);
 
                 await Dispatcher.UIThread.InvokeAsync(
                     () =>
