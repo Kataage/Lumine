@@ -13,6 +13,8 @@ internal sealed class ThumbnailGenerator
     private readonly ThumbnailCache _cache;
     private readonly ThumbnailStorageMode _storageMode;
     private readonly long _memoryByteLimit;
+    private readonly Func<long>? _memoryObservationEpoch;
+    public long MemoryObservationEpoch => _memoryObservationEpoch?.Invoke() ?? 0;
     private readonly string _sessionNonce = Guid.NewGuid().ToString("N");
     private long _nextSessionEpoch;
     private long _nextRasterEpoch;
@@ -45,12 +47,14 @@ internal sealed class ThumbnailGenerator
     public ThumbnailGenerator(
         ThumbnailCache cache,
         ThumbnailStorageMode storageMode,
-        long memoryByteLimit)
+        long memoryByteLimit,
+        Func<long>? memoryObservationEpoch = null)
     {
         _cache = cache ?? throw new ArgumentNullException(nameof(cache));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(memoryByteLimit);
         _storageMode = storageMode;
         _memoryByteLimit = memoryByteLimit;
+        _memoryObservationEpoch = memoryObservationEpoch;
     }
 
     public ThumbnailMemoryCacheStats MemoryCacheStats
@@ -139,6 +143,8 @@ internal sealed class ThumbnailGenerator
         ThumbnailCache.ValidateProfile(profile);
         cancellationToken.ThrowIfCancellationRequested();
 
+        // Capture the observation boundary before opening any source bytes.
+        var observationEpoch = MemoryObservationEpoch;
         var expectedMetadata = source.PersistedMetadata;
         var persisted = expectedMetadata;
         if (persisted is null || IsWeakMetadata(persisted))
@@ -203,7 +209,7 @@ internal sealed class ThumbnailGenerator
             // A freshly decoded in-session raster is not durable content
             // evidence. The exact bytes will still be required before using
             // a persistent cache, a prior witness, or a detached edit.
-            var remembered = RememberFreshMemoryMetadata(source, actual);
+            var remembered = RememberFreshMemoryMetadata(source, actual, observationEpoch);
             if (remembered.VerifiedContentIdentity is not null)
             {
                 // An exact proof arrived concurrently. Do not publish this
@@ -314,7 +320,8 @@ internal sealed class ThumbnailGenerator
                 // A decoded viewer bitmap from the old render cannot collide.
                 var validatedMetadata = validated.Metadata with
                 {
-                    MemorySessionEpoch = metadata.MemorySessionEpoch
+                    MemorySessionEpoch = metadata.MemorySessionEpoch,
+                    MemoryObservationEpoch = metadata.MemoryObservationEpoch
                 };
                 return Generate(
                     source,
@@ -502,6 +509,7 @@ internal sealed class ThumbnailGenerator
                 StoreMemory(
                     cacheKey,
                     presentationKey,
+                    metadata.MemorySessionEpoch != 0 ? metadata.MemoryObservationEpoch : null,
                     encoded,
                     width,
                     height);
@@ -516,7 +524,8 @@ internal sealed class ThumbnailGenerator
                     metadata,
                     encoded)
                 {
-                    SessionOnlyRaster = metadata.MemorySessionEpoch != 0
+                    SessionOnlyRaster = metadata.MemorySessionEpoch != 0,
+                    SessionObservationEpoch = metadata.MemorySessionEpoch != 0 ? metadata.MemoryObservationEpoch : null
                 };
 
                 Interlocked.Increment(ref _generated);
@@ -637,7 +646,8 @@ internal sealed class ThumbnailGenerator
                 entry.Encoded.LongLength,
                 EncodedBytes: entry.Encoded)
             {
-                SessionOnlyRaster = entry.SessionOnly
+                SessionOnlyRaster = entry.SessionObservationEpoch.HasValue,
+                SessionObservationEpoch = entry.SessionObservationEpoch
             };
         }
     }
@@ -645,6 +655,7 @@ internal sealed class ThumbnailGenerator
     private void StoreMemory(
         string cacheKey,
         string presentationKey,
+        long? sessionObservationEpoch,
         byte[] encoded,
         int width,
         int height)
@@ -691,7 +702,7 @@ internal sealed class ThumbnailGenerator
                 cacheKey,
                 new MemoryCacheEntry(
                     presentationKey,
-                    presentationKey != cacheKey,
+                    sessionObservationEpoch,
                     encoded,
                     width,
                     height,
@@ -722,17 +733,18 @@ internal sealed class ThumbnailGenerator
     }
 
     private SourceTechnicalMetadata RememberFreshMemoryMetadata(
-        ThumbnailSource source, SourceTechnicalMetadata actual)
+        ThumbnailSource source, SourceTechnicalMetadata actual, long observationEpoch)
     {
         var key = SourceMetadataKey.From(source);
         lock (_metadataGate)
         {
             if (_metadataCache.TryGetValue(key, out var existing))
             {
-                EnsureSameMetadata(source.SourcePath, actual, existing.Metadata);
                 if (existing.Metadata.VerifiedContentIdentity is not null
-                    || existing.Metadata.MemorySessionEpoch != 0)
+                    || (existing.Metadata.MemorySessionEpoch != 0
+                        && existing.Metadata.MemoryObservationEpoch == observationEpoch))
                 {
+                    EnsureSameMetadata(source.SourcePath, actual, existing.Metadata);
                     _metadataLru.Remove(existing.Node);
                     _metadataLru.AddFirst(existing.Node);
                     return existing.Metadata;
@@ -741,7 +753,8 @@ internal sealed class ThumbnailGenerator
 
             var transient = actual with
             {
-                MemorySessionEpoch = Interlocked.Increment(ref _nextSessionEpoch)
+                MemorySessionEpoch = Interlocked.Increment(ref _nextSessionEpoch),
+                MemoryObservationEpoch = observationEpoch
             };
             // Monitor is reentrant; keep the new epoch and publication atomic.
             RememberMetadata(source, transient);
@@ -756,6 +769,9 @@ internal sealed class ThumbnailGenerator
         ThumbnailSource source, SourceTechnicalMetadata? expected)
     {
         var remembered = TryGetRememberedMetadata(source);
+        if (remembered is { MemorySessionEpoch: not 0 }
+            && remembered.MemoryObservationEpoch != MemoryObservationEpoch)
+            return null;
         if (expected is null)
             return remembered;
         // The bounded cache establishes verification within this generator's
@@ -909,7 +925,7 @@ internal sealed class ThumbnailGenerator
 
     private sealed record MemoryCacheEntry(
         string PresentationKey,
-        bool SessionOnly,
+        long? SessionObservationEpoch,
         byte[] Encoded,
         int Width,
         int Height,

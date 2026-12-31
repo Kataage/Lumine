@@ -79,6 +79,8 @@ public sealed class WindowsLibrarySyncSession : IAsyncDisposable
     // transaction fence. Existing source-stamp guards still protect writes.
     public long CatalogChangeVersion => _processor.CatalogChangeVersion;
 
+    public long ContentObservationEpoch => _processor.ContentObservationEpoch;
+
     public Task<long> WaitForCatalogChangeAsync(long observedVersion, CancellationToken token) =>
         _processor.WaitForCatalogChangeAsync(observedVersion, token);
 

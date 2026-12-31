@@ -458,7 +458,8 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
                 thumbnailCache,
                 ThumbnailPipelineOptions.FromResourcePolicy(
                     resourcePolicy,
-                    thumbnailStorageMode));
+                    thumbnailStorageMode,
+                    () => syncSession.ContentObservationEpoch));
 
             var viewerOptions =
                 ViewerOptions.FromResourcePolicy(

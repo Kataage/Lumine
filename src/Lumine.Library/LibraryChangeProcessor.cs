@@ -26,6 +26,7 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
     private long _eventsCoalesced;
     private long _overflows;
     private long _reconciliations;
+    private long _contentObservationEpoch;
     private long _reconcileFailures;
     private long _renameOperations;
     private long _deletes;
@@ -69,6 +70,10 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
         }
         waiter?.TrySetResult(version);
     }
+
+    // Begin and end of a reconciliation each retire session-only raster proof.
+    // Ordinary per-path changes retain the existing source revision contract.
+    internal long ContentObservationEpoch => Interlocked.Read(ref _contentObservationEpoch);
 
     internal long CatalogChangeVersion => Interlocked.Read(ref _catalogChangeVersion);
 
@@ -841,6 +846,7 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _reconciliations);
+        Interlocked.Increment(ref _contentObservationEpoch);
 
         try
         {
@@ -870,6 +876,8 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
         }
         finally
         {
+            // Retire even a render started during this reconciliation.
+            Interlocked.Increment(ref _contentObservationEpoch);
             // Reconciliation can change catalog rows without any event path.
             SignalCatalogChange();
         }

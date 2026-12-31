@@ -19,6 +19,7 @@ public sealed record SourceTechnicalMetadata(
     public string? VerifiedContentIdentity { get; init; }
     // Private browsing-session lookup epoch, never persisted as source proof.
     internal long MemorySessionEpoch { get; init; }
+    internal long MemoryObservationEpoch { get; init; }
 }
 
 public sealed class ImageSourceSnapshot : IDisposable

@@ -121,6 +121,7 @@ public sealed record ThumbnailResult(
     // A fresh weak-identity raster kept only for the observed browse session.
     // It is not verified source content evidence or an export authorization.
     public bool SessionOnlyRaster { get; init; }
+    public long? SessionObservationEpoch { get; init; }
 }
 
 public sealed record ThumbnailCacheStats(
@@ -195,9 +196,13 @@ public sealed class ThumbnailPipelineOptions
     public long EncodedMemoryByteLimit { get; init; } =
         CoreResourcePolicy.Default.EncodedThumbnailMemoryByteLimit;
 
+    // Null outside a watched application session; no filesystem work on lookup.
+    public Func<long>? MemoryObservationEpoch { get; init; }
+
     public static ThumbnailPipelineOptions FromResourcePolicy(
         CoreResourcePolicy policy,
-        ThumbnailStorageMode storageMode = ThumbnailStorageMode.PersistentDisk)
+        ThumbnailStorageMode storageMode = ThumbnailStorageMode.PersistentDisk,
+        Func<long>? memoryObservationEpoch = null)
     {
         ArgumentNullException.ThrowIfNull(policy);
 
@@ -207,7 +212,8 @@ public sealed class ThumbnailPipelineOptions
             QueueCapacity = policy.ThumbnailQueueCapacity,
             MaxForegroundBurst = policy.ThumbnailForegroundBurst,
             StorageMode = storageMode,
-            EncodedMemoryByteLimit = policy.EncodedThumbnailMemoryByteLimit
+            EncodedMemoryByteLimit = policy.EncodedThumbnailMemoryByteLimit,
+            MemoryObservationEpoch = memoryObservationEpoch
         };
     }
 }

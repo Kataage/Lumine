@@ -85,7 +85,8 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
         _generator = new ThumbnailGenerator(
             cache,
             options.StorageMode,
-            options.EncodedMemoryByteLimit);
+            options.EncodedMemoryByteLimit,
+            options.MemoryObservationEpoch);
         _maintenance = options.StorageMode == ThumbnailStorageMode.PersistentDisk
             ? new ThumbnailCacheMaintenance(
                 cache,
@@ -117,6 +118,8 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
     public ThumbnailStorageMode StorageMode { get; }
 
     public long EncodedMemoryByteLimit { get; }
+
+    public long MemoryObservationEpoch => _generator.MemoryObservationEpoch;
 
     public ThumbnailMemoryCacheStats MemoryCacheStats =>
         _generator.MemoryCacheStats;
