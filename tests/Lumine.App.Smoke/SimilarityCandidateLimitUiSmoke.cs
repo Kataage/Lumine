@@ -160,8 +160,15 @@ internal static class SimilarityCandidateLimitUiSmoke
             var namesOfInputs=new[]{"dHash64距離上限","pHash63距離上限","pHash255距離上限"};
             TextBox[] Inputs()=>narrowWindow.GetVisualDescendants().OfType<TextBox>()
                 .Where(c=>namesOfInputs.Contains(AutomationProperties.GetName(c),StringComparer.Ordinal)).ToArray();
-            await Until(()=>Inputs().Length==3&&Inputs().All(c=>c.Bounds.Width>0)
-                && Inputs().Select(c=>Grid.GetRow((StackPanel)c.Parent!)).SequenceEqual(new[]{0,1,2}),
+            bool FieldsStacked()
+            {
+                var inputs=Inputs();
+                return inputs.Length==3&&inputs.All(c=>c.Bounds.Width>0)
+                    && Grid.GetRow((StackPanel)inputs[0].Parent!)==0
+                    && Grid.GetRow((StackPanel)inputs[1].Parent!)==1
+                    && Grid.GetRow((StackPanel)inputs[2].Parent!)==2;
+            }
+            await Until(FieldsStacked,
                 "narrow 225% hash inputs have distinct full-width rows");
             var modes=new[]{"類似画像を検索","派生画像を検索","変形仮説を優先して検索","完全重複候補を検索","背景違い候補を検索"};
             var buttons=narrowWindow.GetVisualDescendants().OfType<Button>().Where(b=>modes.Contains(b.Content as string,StringComparer.Ordinal)).ToArray();
@@ -174,6 +181,14 @@ internal static class SimilarityCandidateLimitUiSmoke
                 &&narrowWindow.GetVisualDescendants().OfType<TextBlock>().Any(c=>
                 c.Text?.Contains("変形仮説は派生の証明ではありません",StringComparison.Ordinal)==true),
                 "default disclosure preserves essential search safety warnings");
+            var distanceWarning=narrowWindow.GetVisualDescendants().OfType<TextBlock>().Single(c=>
+                c.Text?.Contains("距離0は画素やバイト列の一致を証明しません",StringComparison.Ordinal)==true);
+            Require(distanceWarning.TextWrapping==Avalonia.Media.TextWrapping.Wrap
+                && distanceWarning.Bounds.Height>distanceWarning.FontSize*2
+                && distanceWarning.Bounds.Width<=narrowWindow.Bounds.Width,
+                "long distance warning wraps fully at narrow text scale");
+            Inputs()[0].BringIntoView();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             capture(narrowWindow,"similarity-search-narrow-text225");
             help.IsExpanded=true;
             await Until(()=>narrowWindow.GetVisualDescendants().OfType<TextBlock>().Any(c=>
