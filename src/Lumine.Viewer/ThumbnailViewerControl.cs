@@ -3377,6 +3377,7 @@ public sealed class ThumbnailViewerControl : UserControl
         private bool _isAttached;
         private long? _pendingObservationEpoch;
         private long? _presentedObservationEpoch;
+        private long? _retriedStaleObservationEpoch;
         private long _loadStartedAt;
         public ViewerReadyTileTiming? ReadyTimingForDiagnostics { get; private set; }
         private bool _hovered;
@@ -3976,6 +3977,25 @@ public sealed class ThumbnailViewerControl : UserControl
                 StartLoad();
         }
 
+        private void RejectStaleObservation(CancellationToken token)
+        {
+            if (token.IsCancellationRequested || !_isAttached) return;
+            var current = _session.ObservationEpoch;
+            if (!_session.IsObservationCurrent(_pendingObservationEpoch)
+                || (current.HasValue && current != _retriedStaleObservationEpoch))
+            {
+                _retriedStaleObservationEpoch = current;
+                StartLoad();
+                return;
+            }
+            // A provider must not keep returning retired proof under the
+            // same current request epoch. Fail closed rather than repeatedly
+            // scheduling the same work or leaving a permanent loading tile.
+            var failure = new IOException("Thumbnail source observation expired.");
+            _session.NotifyTileLoadFailed(failure);
+            ShowFailure(failure);
+        }
+
         private void StartLoad()
         {
             CancelLoad();
@@ -4272,6 +4292,7 @@ public sealed class ThumbnailViewerControl : UserControl
             }
 
             _isReady = true;
+            _retriedStaleObservationEpoch = null;
             _session.NotifyTileReady();
         }
 
@@ -4338,7 +4359,7 @@ public sealed class ThumbnailViewerControl : UserControl
                 {
                     await Dispatcher.UIThread.InvokeAsync(() =>
                     {
-                        if (!cancellationToken.IsCancellationRequested) InvalidateObservation(_session);
+                        RejectStaleObservation(cancellationToken);
                     });
                     return;
                 }
@@ -4358,7 +4379,7 @@ public sealed class ThumbnailViewerControl : UserControl
 
                         if (!_session.IsObservationCurrent(thumbnail.SessionObservationEpoch))
                         {
-                            InvalidateObservation(_session);
+                            RejectStaleObservation(cancellationToken);
                             return;
                         }
                         var next = lease;
