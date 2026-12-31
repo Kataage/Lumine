@@ -68,6 +68,10 @@ internal static class SimilarityRegistrationUiSmoke
                 HasText("表示画像は補正前")&&HasText("順位・同一性・派生方向を確定するものではありません"),"display actual shift, overlap, residual and scope");
             Require((await repo.LoadSimilaritySnapshotAsync(library.Id)).GetEvidence(default)==ready.GetEvidence(default),"comparison no catalog writes");
             var details=window.GetVisualDescendants().OfType<TextBlock>().Single(t=>t.Text?.Contains("位置ずれ補正：",StringComparison.Ordinal)==true);
+            var inheritedPreviewLabel=window.GetVisualDescendants().OfType<TextBlock>().Single(t=>t.Text=="検索元画像");
+            Require(details.FontSize>=inheritedPreviewLabel.FontSize&&Math.Abs(details.FontSize-LumineDesign.BodyFontSize)<0.01,
+                "comparison evidence must retain inherited baseline body readability");
+            Console.WriteLine(FormattableString.Invariant($"[similarity-body-size] inheritedPreviewLabel={inheritedPreviewLabel.FontSize:F1}; evidenceBody={details.FontSize:F1}"));
             details.BringIntoView();
             await Task.Delay(40);capture(window,"similarity-registration-review");
             normal.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

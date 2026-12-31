@@ -210,7 +210,7 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
         RefreshButtons();
     }
     private static TextBlock Heading(string text)=>new(){Text=text,TextWrapping=TextWrapping.Wrap,Foreground=LumineDesign.Foreground,FontWeight=FontWeight.SemiBold,FontSize=LumineDesign.DialogTitleFontSize};
-    private static TextBlock Text(string text)=>new(){Text=text,TextWrapping=TextWrapping.Wrap,Foreground=LumineDesign.Foreground,FontSize=LumineDesign.CaptionFontSize};
+    private static TextBlock Text(string text)=>new(){Text=text,TextWrapping=TextWrapping.Wrap,Foreground=LumineDesign.Foreground,FontSize=LumineDesign.BodyFontSize};
     private static TextBox Radius(string placeholder)=>LumineDesign.ConfigureTextBox(new TextBox{PlaceholderText=placeholder,MaxLength=3});
     private static StackPanel Field(string title,Control input)
     {

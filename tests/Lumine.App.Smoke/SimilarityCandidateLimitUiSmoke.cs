@@ -184,6 +184,7 @@ internal static class SimilarityCandidateLimitUiSmoke
             var distanceWarning=narrowWindow.GetVisualDescendants().OfType<TextBlock>().Single(c=>
                 c.Text?.Contains("距離0は画素やバイト列の一致を証明しません",StringComparison.Ordinal)==true);
             Require(distanceWarning.TextWrapping==Avalonia.Media.TextWrapping.Wrap
+                && Math.Abs(distanceWarning.FontSize-LumineDesign.BodyFontSize)<0.01
                 && distanceWarning.Bounds.Height>distanceWarning.FontSize*2
                 && distanceWarning.Bounds.Width<=narrowWindow.Bounds.Width,
                 "long distance warning wraps fully at narrow text scale");
