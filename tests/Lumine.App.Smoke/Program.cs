@@ -5374,6 +5374,92 @@ try
                 && !shell.ContextDetail.PreviewStatusVisibleForSmoke,
                 "Inspector did not restore the first real preview after ownership regression.");
 
+            // The real Inspector source/cache path is exercised, but attach
+            // a session-only epoch to the fixture result to deterministically
+            // exercise retirement even on runners with strong NTFS proof.
+            var previewEpoch = shellRuntime.ViewerSession.ObservationEpoch
+                ?? throw new InvalidOperationException("Memory-only Inspector fixture has no observation epoch.");
+            var heldPreviewEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var heldPreviewRelease = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var heldPreviewCalls = 0;
+            var newPreviewCalls = 0;
+            shell.HideContextDetail();
+            shell.ContextDetail.InspectorThumbnailLookupForSmoke = async (session, asset, token) =>
+            {
+                var sourceEpoch = session.ObservationEpoch;
+                var thumbnail = await session.GetThumbnailAsync(
+                    asset, ViewerThumbnailPriority.Interactive, token);
+                if (sourceEpoch == previewEpoch && Interlocked.Increment(ref heldPreviewCalls) == 1)
+                {
+                    heldPreviewEntered.TrySetResult();
+                    // Deliberately hold the old completion even after its
+                    // preview attempt is cancelled by the observation event.
+                    await heldPreviewRelease.Task;
+                }
+                else
+                {
+                    Interlocked.Increment(ref newPreviewCalls);
+                }
+                return thumbnail with { SessionObservationEpoch = sourceEpoch };
+            };
+            Task? heldPreviewOpen = null;
+            async Task AwaitInspectorEpochAsync(long expected)
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                while (!shell.ContextDetail.HasPreview
+                    || shell.ContextDetail.PreviewObservationEpochForSmoke != expected)
+                {
+                    deadline.Token.ThrowIfCancellationRequested();
+                    Dispatcher.UIThread.RunJobs();
+                    await Task.Delay(10, deadline.Token);
+                }
+            }
+            try
+            {
+                heldPreviewOpen = shell.ShowContextDetailAsync();
+                await heldPreviewEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await shellRuntime.SyncSession.ReconcileNowAsync();
+                var freshEpoch = shellRuntime.ViewerSession.ObservationEpoch
+                    ?? throw new InvalidOperationException("Inspector observation epoch disappeared.");
+                Require(freshEpoch > previewEpoch, "Reconciliation did not advance Inspector epoch.");
+                await AwaitInspectorEpochAsync(freshEpoch);
+                Require(!heldPreviewOpen.IsCompleted && Volatile.Read(ref newPreviewCalls) > 0,
+                    "Current Inspector preview waited on held old-epoch source completion.");
+                heldPreviewRelease.TrySetResult();
+                await heldPreviewOpen;
+                Require(shell.ContextDetail.HasPreview
+                    && shell.ContextDetail.PreviewObservationEpochForSmoke == freshEpoch
+                    && !shell.ContextDetail.PreviewStatusVisibleForSmoke,
+                    "Late retired Inspector source overwrote the fresh preview.");
+
+                var savedNotes = shell.ContextDetail.NotesText;
+                var savedRating = shell.ContextDetail.RatingText;
+                await shellRuntime.SyncSession.ReconcileNowAsync();
+                var refreshedEpoch = shellRuntime.ViewerSession.ObservationEpoch
+                    ?? throw new InvalidOperationException("Refreshed Inspector epoch disappeared.");
+                await AwaitInspectorEpochAsync(refreshedEpoch);
+                Require(refreshedEpoch > freshEpoch
+                    && shell.ContextDetail.NotesText == savedNotes
+                    && shell.ContextDetail.RatingText == savedRating
+                    && !shell.ContextDetail.IsDirty,
+                    "Active Inspector observation refresh altered editor state.");
+                Console.WriteLine("[inspector-observation] delayed old source could not block/overwrite fresh preview; active gap refreshed only raster");
+            }
+            finally
+            {
+                heldPreviewRelease.TrySetResult();
+                if (heldPreviewOpen is not null) await heldPreviewOpen;
+                shell.ContextDetail.InspectorThumbnailLookupForSmoke = null;
+            }
+            // Restore ordinary real-provider semantics for existing geometry and
+            // editor checks; no fixture epoch injection remains installed.
+            shell.HideContextDetail();
+            await shell.ShowContextDetailAsync();
+            Require(shell.ContextDetail.HasPreview && !shell.ContextDetail.PreviewStatusVisibleForSmoke,
+                "Inspector real preview did not recover after observation witness.");
+
             var expectedContextPath =
                 Path.GetFullPath(
                     Path.Combine(
@@ -6827,8 +6913,9 @@ try
                 && shell.ContextDetail.RatingText == "★2"
                 && shell.ContextDetail.TagsText.Contains(
                     "edited-tag",
-                    StringComparison.Ordinal),
-                "Restoring the same selected asset during Browse query rebind discarded the unsaved Inspector draft.");
+                    StringComparison.Ordinal)
+                && shell.ContextDetail.HasPreview,
+                "Restoring the same selected asset during Browse query rebind discarded the unsaved Inspector draft or preview.");
 
             var resetAfterRebind =
                 shell.ContextDetail.GetVisualDescendants()

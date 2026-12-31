@@ -120,6 +120,18 @@ internal sealed class ContextualAssetDetailPanel : UserControl
     private readonly HashSet<Task> _pendingPreviewReleases = [];
     private readonly List<DecodedBitmapLease> _unfencedPreviewLeases = [];
     private DecodedBitmapLease? _previewLease;
+    private ViewerSession? _previewSession;
+    private ViewerAsset? _previewAsset;
+    private CancellationTokenSource? _previewObservationCancellation;
+    private Task? _previewObservationTask;
+    private CancellationTokenSource? _previewRequestCancellation;
+    private Task? _previewRequestTask;
+    private long? _previewPendingEpoch;
+    private long? _previewPresentedEpoch;
+    private long _previewVersion;
+    internal Func<ViewerSession, ViewerAsset, CancellationToken, Task<ViewerThumbnail>>?
+        InspectorThumbnailLookupForSmoke { get; set; }
+    internal long? PreviewObservationEpochForSmoke => _previewPresentedEpoch;
     private Compositor? _compositor;
     private Exception? _previewReleaseFailure;
     private CancellationTokenSource? _loadCancellation;
@@ -1776,9 +1788,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         SetEditorEnabled(false);
         _saveStatus.Text = "整理情報を読み込んでいます…";
 
-        await LoadPreviewAsync(
-            asset,
-            token);
+        await StartPreviewAsync(_runtime.ViewerSession, asset, cancellationToken);
 
         try
         {
@@ -2023,6 +2033,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
 
     public void ShowNoSelection()
     {
+        InvalidatePreview();
         _loadCancellation?.Cancel();
         _loadCancellation?.Dispose();
         _loadCancellation = null;
@@ -2067,7 +2078,6 @@ internal sealed class ContextualAssetDetailPanel : UserControl
         _previewStatus.Text = string.Empty;
         _previewStatus.IsVisible = false;
         SelectTab(0);
-        ReplacePreviewLease(null);
 
         _loadingEditor = true;
         try
@@ -2171,12 +2181,12 @@ internal sealed class ContextualAssetDetailPanel : UserControl
     public void PrepareForDetach()
     {
         InvalidateGenerationReuse();
+        InvalidatePreview();
         _loadCancellation?.Cancel();
         _loadCancellation?.Dispose();
         _loadCancellation = null;
         _exifLoadVersion++;
         _exifLoadingAssetId = 0;
-        ReplacePreviewLease(null);
         KeyDown -= OnKeyDown;
         AttachedToVisualTree -= OnAttachedToVisualTree;
     }
@@ -2217,58 +2227,184 @@ internal sealed class ContextualAssetDetailPanel : UserControl
             ?? _compositor;
     }
 
-    private async Task LoadPreviewAsync(
-        ViewerAsset asset,
-        CancellationToken cancellationToken)
+    // Preview ownership is independent of the Inspector editor/EXIF token:
+    // a catalog rebind may preserve the unsaved editor draft but cannot
+    // retain an old session's asynchronous raster request or native lease.
+    internal void InvalidatePreview()
     {
-        DecodedBitmapLease? lease = null;
+        _previewVersion++;
+        RetirePreviewRequest();
+        if (_previewObservationCancellation is { } observation)
+        {
+            var task = _previewObservationTask ?? Task.CompletedTask;
+            _previewObservationCancellation = null;
+            _previewObservationTask = null;
+            observation.Cancel();
+            TrackPreviewWork(RetireCancellationAsync(task, observation));
+        }
+        _previewSession = null;
+        _previewAsset = null;
+        _previewPendingEpoch = null;
+        _previewPresentedEpoch = null;
+        ReplacePreviewLease(null);
+        _previewStatus.Text = string.Empty;
+        _previewStatus.IsVisible = false;
+    }
 
+    internal Task RestorePreviewForPreservedDraftAsync(
+        ViewerSession session, ViewerAsset asset) =>
+        StartPreviewAsync(session, asset, CancellationToken.None);
+
+    private async Task StartPreviewAsync(
+        ViewerSession session, ViewerAsset asset, CancellationToken selectionToken)
+    {
+        InvalidatePreview();
+        selectionToken.ThrowIfCancellationRequested();
+        if (!ReferenceEquals(session, _runtime.ViewerSession) || _assetId != asset.Id)
+            return;
+        _previewSession = session;
+        _previewAsset = asset;
+        var version = _previewVersion;
+        var observedEpoch = session.ObservationEpoch;
+        var observation = CancellationTokenSource.CreateLinkedTokenSource(selectionToken);
+        _previewObservationCancellation = observation;
+        var scopeToken = observation.Token;
+        StartPreviewRequest(session, asset, version, scopeToken);
+        if (observedEpoch is long epoch)
+            _previewObservationTask = ObservePreviewEpochAsync(session, asset, version, epoch, scopeToken);
+
+        // The initial caller still awaits the active preview, even when a
+        // rare observation transition replaces its first request.
+        while (IsCurrentPreview(session, asset, version, scopeToken)
+            && _previewRequestTask is { } pending)
+        {
+            await pending;
+            if (ReferenceEquals(pending, _previewRequestTask)) break;
+        }
+    }
+
+    private bool IsCurrentPreview(ViewerSession session, ViewerAsset asset, long version, CancellationToken token) =>
+        !token.IsCancellationRequested && version == _previewVersion
+        && ReferenceEquals(session, _previewSession)
+        && ReferenceEquals(session, _runtime.ViewerSession)
+        && ReferenceEquals(asset, _previewAsset) && _assetId == asset.Id;
+
+    private void RetirePreviewRequest()
+    {
+        if (_previewRequestCancellation is not { } cancellation) return;
+        var task = _previewRequestTask ?? Task.CompletedTask;
+        _previewRequestCancellation = null;
+        _previewRequestTask = null;
+        cancellation.Cancel();
+        TrackPreviewWork(RetireCancellationAsync(task, cancellation));
+    }
+
+    private static async Task RetireCancellationAsync(Task task, CancellationTokenSource cancellation)
+    {
+        try { await task.ConfigureAwait(false); }
+        finally { cancellation.Dispose(); }
+    }
+
+    private void TrackPreviewWork(Task work)
+    {
+        lock (_previewReleaseGate) _pendingPreviewReleases.Add(work);
+        _ = ObservePreviewReleaseAsync(work);
+    }
+
+    private void StartPreviewRequest(ViewerSession session, ViewerAsset asset, long version, CancellationToken scopeToken)
+    {
+        if (!IsCurrentPreview(session, asset, version, scopeToken)) return;
+        RetirePreviewRequest();
+        _previewPresentedEpoch = null;
+        ReplacePreviewLease(null);
+        _previewStatus.Text = "プレビューを読み込んでいます…";
+        _previewStatus.IsVisible = true;
+        _previewPendingEpoch = session.ObservationEpoch;
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(scopeToken);
+        _previewRequestCancellation = cancellation;
+        var task = LoadPreviewAsync(session, asset, version, cancellation.Token);
+        _previewRequestTask = task;
+        TrackPreviewWork(task);
+    }
+
+    private async Task ObservePreviewEpochAsync(
+        ViewerSession session, ViewerAsset asset, long version, long epoch, CancellationToken token)
+    {
         try
         {
-            var thumbnail =
-                await _runtime.ViewerSession
-                    .GetThumbnailAsync(
-                        asset,
-                        ViewerThumbnailPriority.Interactive,
-                        cancellationToken);
-            lease =
-                await _runtime.ViewerSession.BitmapCache
-                    .AcquireAsync(
-                        thumbnail,
-                        cancellationToken);
+            while (!token.IsCancellationRequested)
+            {
+                epoch = await _runtime.SyncSession.WaitForContentObservationChangeAsync(epoch, token)
+                    .ConfigureAwait(false);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (!IsCurrentPreview(session, asset, version, token)) return;
+                    epoch = session.ObservationEpoch ?? epoch;
+                    if ((_previewPresentedEpoch is long presented && presented != epoch)
+                        || (_previewRequestTask is { IsCompleted: false }
+                            && _previewPendingEpoch != epoch))
+                        StartPreviewRequest(session, asset, version, token);
+                });
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+    }
 
-            cancellationToken.ThrowIfCancellationRequested();
-            if (_assetId != asset.Id)
+    private async Task LoadPreviewAsync(
+        ViewerSession session, ViewerAsset asset, long version, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            DecodedBitmapLease? lease = null;
+            try
+            {
+                if (!IsCurrentPreview(session, asset, version, cancellationToken)) return;
+                _previewPendingEpoch = session.ObservationEpoch;
+                var thumbnail = InspectorThumbnailLookupForSmoke is { } lookup
+                    ? await lookup(session, asset, cancellationToken)
+                    : await session.GetThumbnailAsync(asset, ViewerThumbnailPriority.Interactive, cancellationToken);
+                if (!IsCurrentPreview(session, asset, version, cancellationToken)) return;
+                if (thumbnail.SessionObservationEpoch is long resultEpoch && resultEpoch != session.ObservationEpoch)
+                    continue;
+                lease = await session.BitmapCache.AcquireAsync(thumbnail, cancellationToken);
+                if (!IsCurrentPreview(session, asset, version, cancellationToken)) return;
+                if (thumbnail.SessionObservationEpoch is long acquiredEpoch && acquiredEpoch != session.ObservationEpoch)
+                    continue;
+
+                var next = lease;
+                lease = null;
+                _previewPresentedEpoch = thumbnail.SessionObservationEpoch;
+                ReplacePreviewLease(next);
+                _previewStatus.Text = thumbnail.SourceUnavailable
+                    ? "元画像にアクセスできません。保存済みのキャッシュを表示しています。"
+                    : string.Empty;
+                _previewStatus.IsVisible = thumbnail.SourceUnavailable;
+                return;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 return;
             }
-
-            var next = lease;
-            lease = null;
-            ReplacePreviewLease(next);
-            _previewStatus.Text = string.Empty;
-            _previewStatus.IsVisible = false;
-        }
-        catch (OperationCanceledException)
-            when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (Exception exception)
-        {
-            System.Diagnostics.Trace.TraceError(
-                $"Inspector preview load failed for asset {asset.Id}: {exception}");
-
-            if (!cancellationToken.IsCancellationRequested && _assetId == asset.Id)
+            catch (Exception exception)
             {
-                ReplacePreviewLease(null);
-                _previewStatus.Text =
-                    "プレビューを表示できません。再選択すると再試行します。";
-                _previewStatus.IsVisible = true;
+                if (!IsCurrentPreview(session, asset, version, cancellationToken)) return;
+                System.Diagnostics.Trace.TraceError(
+                    $"Inspector preview load failed for asset {asset.Id}: {exception}");
+                break;
+            }
+            finally
+            {
+                lease?.Dispose();
             }
         }
-        finally
+        if (IsCurrentPreview(session, asset, version, cancellationToken))
         {
-            lease?.Dispose();
+            _previewPresentedEpoch = null;
+            ReplacePreviewLease(null);
+            _previewStatus.Text = "プレビューを表示できません。再選択すると再試行します。";
+            _previewStatus.IsVisible = true;
         }
     }
 

@@ -931,6 +931,7 @@ internal sealed class CoreViewerShell : UserControl
             OnSelectionChanged;
         _detail.UnbindGrid();
         _detail.PrepareForSessionRebind();
+        await _contextDetail.DrainPreviewBitmapReleasesAsync();
         await _grid.PrepareForSessionRebindAsync();
 
         return state;
@@ -991,7 +992,16 @@ internal sealed class CoreViewerShell : UserControl
         }
 
         if (preserveInspectorDraft)
+        {
             _contextDetail.RestoreGenerationReuseForPreservedDraft();
+            var session = _runtime.ViewerSession;
+            var previewAsset = await session.GetAssetAsync(primaryIndex);
+            if (!_detached && _contextSurface.IsVisible
+                && ReferenceEquals(session, _runtime.ViewerSession)
+                && _grid.SelectedAssetIndex == primaryIndex
+                && _contextDetail.AssetId == previewAsset.Id)
+                await _contextDetail.RestorePreviewForPreservedDraftAsync(session, previewAsset);
+        }
 
         if (state.InspectorVisible
             && primaryIndex < 0)
@@ -1310,6 +1320,7 @@ internal sealed class CoreViewerShell : UserControl
     private void InvalidateContextDetailLoad()
     {
         _contextDetail.InvalidateGenerationReuse();
+        _contextDetail.InvalidatePreview();
         _contextDetailLoadVersion++;
         var cancellation = _contextDetailLoadCancellation;
         var pending = _contextDetailLoadTask;
