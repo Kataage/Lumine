@@ -29,6 +29,24 @@ internal static class Program
             Convert.FromBase64String(
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="));
 
+        if (Environment.GetEnvironmentVariable("LUMINE_OBSERVATION_EPOCH_SMOKE") == "1")
+        {
+            try
+            {
+                await using var headless = HeadlessUnitTestSession.StartNew(typeof(TestApplication));
+                await headless.Dispatch(async () =>
+                {
+                    await ObservationEpochSmoke.RunAsync(thumbnailPath);
+                    return 0;
+                }, CancellationToken.None);
+            }
+            finally
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+            return;
+        }
+
         var lateIdleMode = Environment.GetEnvironmentVariable("LUMINE_LATE_IDLE_PRODUCT_GATE");
         if (lateIdleMode is not null)
         {
