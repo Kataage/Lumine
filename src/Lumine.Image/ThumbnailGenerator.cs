@@ -14,6 +14,8 @@ internal sealed class ThumbnailGenerator
     private readonly ThumbnailStorageMode _storageMode;
     private readonly long _memoryByteLimit;
     private readonly Func<long>? _memoryObservationEpoch;
+    private readonly Func<bool>? _canReuseSessionObservation;
+    private bool CanReuseSessionObservation => _canReuseSessionObservation?.Invoke() ?? true;
     public long MemoryObservationEpoch => _memoryObservationEpoch?.Invoke() ?? 0;
     private readonly string _sessionNonce = Guid.NewGuid().ToString("N");
     private long _nextSessionEpoch;
@@ -48,13 +50,15 @@ internal sealed class ThumbnailGenerator
         ThumbnailCache cache,
         ThumbnailStorageMode storageMode,
         long memoryByteLimit,
-        Func<long>? memoryObservationEpoch = null)
+        Func<long>? memoryObservationEpoch = null,
+        Func<bool>? canReuseSessionObservation = null)
     {
         _cache = cache ?? throw new ArgumentNullException(nameof(cache));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(memoryByteLimit);
         _storageMode = storageMode;
         _memoryByteLimit = memoryByteLimit;
         _memoryObservationEpoch = memoryObservationEpoch;
+        _canReuseSessionObservation = canReuseSessionObservation;
     }
 
     public ThumbnailMemoryCacheStats MemoryCacheStats
@@ -93,7 +97,7 @@ internal sealed class ThumbnailGenerator
         ThumbnailProfile profile,
         CancellationToken cancellationToken)
     {
-        if (_storageMode != ThumbnailStorageMode.MemoryOnly)
+        if (_storageMode != ThumbnailStorageMode.MemoryOnly || !CanReuseSessionObservation)
         {
             return null;
         }
@@ -123,7 +127,7 @@ internal sealed class ThumbnailGenerator
             TryOpenValid(
                 cacheKey,
                 cancellationToken);
-        if (cached is null || (cached.SessionObservationEpoch is { } observed && observed != MemoryObservationEpoch))
+        if (cached is null || !CanReuseSessionObservation || (cached.SessionObservationEpoch is { } observed && observed != MemoryObservationEpoch))
         {
             return null;
         }
@@ -165,6 +169,10 @@ internal sealed class ThumbnailGenerator
             && (persisted.MemoryObservationEpoch != MemoryObservationEpoch
                 || RequiresWeakProof(persisted, profile)))
             persisted = null;
+
+        // A lost monitor never authorizes a fast in-session cache hit.
+        // Open and verify the actual source before reusing a durable key.
+        if (!CanReuseSessionObservation) persisted = null;
 
         if (persisted is not null)
         {
@@ -209,9 +217,20 @@ internal sealed class ThumbnailGenerator
             return offline with { SourceMetadata = expectedMetadata, SourceUnavailable = true };
         }
         using var ownedSnapshot = snapshot;
-        var actual = snapshot.Metadata;
+        var actual = snapshot.Metadata with { MemoryObservationEpoch = observationEpoch };
         if (expectedMetadata is not null)
             EnsureSameMetadata(source.SourcePath, expectedMetadata, actual);
+
+        // Coverage can be lost while the guarded header was read. Never
+        // establish a transient proof during an already known gap.
+        if (IsWeakMetadata(actual) && actual.VerifiedContentIdentity is null && !CanReuseSessionObservation)
+        {
+            var started = Stopwatch.GetTimestamp();
+            actual = actual with { VerifiedContentIdentity = snapshot.GetVerifiedContentIdentity(cancellationToken) };
+            Interlocked.Add(ref _metadataBytesHashed, snapshot.FileSize);
+            if (phaseProbe is not null)
+                phaseProbe.SourceMetadataMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        }
 
         if (_storageMode == ThumbnailStorageMode.MemoryOnly
             && IsWeakMetadata(actual) && actual.VerifiedContentIdentity is null)
@@ -724,6 +743,7 @@ internal sealed class ThumbnailGenerator
     private bool RequiresWeakProof(SourceTechnicalMetadata? expected, ThumbnailProfile profile) =>
         _storageMode == ThumbnailStorageMode.PersistentDisk
         || expected?.VerifiedContentIdentity is not null
+        || !CanReuseSessionObservation
         || string.Equals(profile.Id, ThumbnailProfiles.DetailPreview.Id, StringComparison.Ordinal);
 
     private string GetLookupKey(
@@ -783,8 +803,8 @@ internal sealed class ThumbnailGenerator
         ThumbnailSource source, SourceTechnicalMetadata? expected)
     {
         var remembered = TryGetRememberedMetadata(source);
-        if (remembered is { MemorySessionEpoch: not 0 }
-            && remembered.MemoryObservationEpoch != MemoryObservationEpoch)
+        if (!CanReuseSessionObservation || (remembered is not null && IsWeakMetadata(remembered)
+            && remembered.MemoryObservationEpoch != MemoryObservationEpoch))
             return null;
         if (expected is null)
             return remembered;
@@ -845,6 +865,10 @@ internal sealed class ThumbnailGenerator
         ThumbnailSource source,
         SourceTechnicalMetadata metadata)
     {
+        // An older guarded completion must never restore a session proof
+        // across a newer coverage boundary, even when its digest is exact.
+        if (IsWeakMetadata(metadata) && metadata.MemoryObservationEpoch != MemoryObservationEpoch)
+            return;
         var key = SourceMetadataKey.From(source);
 
         lock (_metadataGate)

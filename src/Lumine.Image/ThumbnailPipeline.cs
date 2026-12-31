@@ -86,7 +86,8 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
             cache,
             options.StorageMode,
             options.EncodedMemoryByteLimit,
-            options.MemoryObservationEpoch);
+            options.MemoryObservationEpoch,
+            options.CanReuseSessionObservation);
         _maintenance = options.StorageMode == ThumbnailStorageMode.PersistentDisk
             ? new ThumbnailCacheMaintenance(
                 cache,

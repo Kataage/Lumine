@@ -198,11 +198,13 @@ public sealed class ThumbnailPipelineOptions
 
     // Null outside a watched application session; no filesystem work on lookup.
     public Func<long>? MemoryObservationEpoch { get; init; }
+    public Func<bool>? CanReuseSessionObservation { get; init; }
 
     public static ThumbnailPipelineOptions FromResourcePolicy(
         CoreResourcePolicy policy,
         ThumbnailStorageMode storageMode = ThumbnailStorageMode.PersistentDisk,
-        Func<long>? memoryObservationEpoch = null)
+        Func<long>? memoryObservationEpoch = null,
+        Func<bool>? canReuseSessionObservation = null)
     {
         ArgumentNullException.ThrowIfNull(policy);
 
@@ -213,7 +215,8 @@ public sealed class ThumbnailPipelineOptions
             MaxForegroundBurst = policy.ThumbnailForegroundBurst,
             StorageMode = storageMode,
             EncodedMemoryByteLimit = policy.EncodedThumbnailMemoryByteLimit,
-            MemoryObservationEpoch = memoryObservationEpoch
+            MemoryObservationEpoch = memoryObservationEpoch,
+            CanReuseSessionObservation = canReuseSessionObservation
         };
     }
 }
