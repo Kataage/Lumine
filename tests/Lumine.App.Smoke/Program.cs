@@ -1907,6 +1907,12 @@ try
         File.Move(hiddenSource, sourcePath);
     }
 
+    if (Environment.GetEnvironmentVariable("LUMINE_INSPECTOR_GRID_ADMISSION_AB") == "1")
+    {
+        await InspectorGridAdmissionProbe.RunAsync(root);
+        return;
+    }
+
     await using var headless = HeadlessUnitTestSession.StartNew(
         typeof(AppAdapterSmokeApplication));
 

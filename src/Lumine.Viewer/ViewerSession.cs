@@ -253,7 +253,18 @@ public sealed class ViewerSession : IAsyncDisposable
     public ValueTask<ViewerThumbnail> GetThumbnailAsync(
         ViewerAsset asset,
         ViewerThumbnailPriority priority,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        RequestThumbnailCoreAsync(asset, priority, false, cancellationToken);
+
+    // Experimental same-profile Inspector admission: join existing source
+    // work, otherwise retain the Interactive lane. Not a product selection.
+    public ValueTask<ViewerThumbnail> GetSharedInteractiveGridThumbnailAsync(
+        ViewerAsset asset, CancellationToken cancellationToken = default) =>
+        RequestThumbnailCoreAsync(asset, ViewerThumbnailPriority.Interactive, true, cancellationToken);
+
+    private ValueTask<ViewerThumbnail> RequestThumbnailCoreAsync(
+        ViewerAsset asset, ViewerThumbnailPriority priority, bool shareInteractiveGrid,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -266,8 +277,8 @@ public sealed class ViewerSession : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
 
             if (_inFlight.TryGetValue(key, out var existing)
-                && !(priority == ViewerThumbnailPriority.Interactive
-                    && existing.Priority != ViewerThumbnailPriority.Interactive))
+                && (shareInteractiveGrid || !(priority == ViewerThumbnailPriority.Interactive
+                    && existing.Priority != ViewerThumbnailPriority.Interactive)))
             {
                 // Register the visible waiter before sending the one-way
                 // promotion signal. The old speculative waiter can detach
@@ -275,7 +286,7 @@ public sealed class ViewerSession : IAsyncDisposable
                 existing.Waiters++;
                 Interlocked.Increment(ref _thumbnailRequestsCoalesced);
                 request = existing;
-                promote = priority == ViewerThumbnailPriority.Foreground
+                promote = (priority == ViewerThumbnailPriority.Foreground || shareInteractiveGrid)
                     && existing.Priority == ViewerThumbnailPriority.Background;
             }
             else
