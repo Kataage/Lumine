@@ -1,0 +1,31 @@
+name: diagnostic-observation-epoch-smoke
+on:
+  push:
+    branches: [diagnostic/805-observation-epoch-smoke-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-observation-epoch:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict App and mounted Viewer observation epoch smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet build src/Lumine.App/Lumine.App.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict App build failed.' }
+          dotnet build tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict Viewer smoke build failed.' }
+          dotnet build tests/Lumine.Library.Smoke/Lumine.Library.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict Library smoke build failed.' }
+          $env:LUMINE_OBSERVATION_COVERAGE_SMOKE = '1'
+          dotnet run --project tests/Lumine.Library.Smoke/Lumine.Library.Smoke.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw 'Observation coverage smoke failed.' }
+          $env:LUMINE_OBSERVATION_EPOCH_SMOKE = '1'
+          dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw 'Mounted observation epoch smoke failed.' }
