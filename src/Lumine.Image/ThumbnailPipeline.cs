@@ -182,6 +182,15 @@ public sealed class ThumbnailPipeline : IAsyncDisposable
         RequestCoreAsync(source, profile, ThumbnailPriority.Background,
             foregroundPromotionToken, cancellationToken);
 
+    // Existing exact in-memory authority; no source/disk access or worker admission.
+    public ThumbnailResult? TryGetResidentMemoryThumbnail(
+        ThumbnailSource source, ThumbnailProfile profile, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfDisposed();
+        return _generator.TryGetMemoryCached(source, profile, cancellationToken);
+    }
+
     private async Task<ThumbnailResult> RequestCoreAsync(
         ThumbnailSource source,
         ThumbnailProfile profile,

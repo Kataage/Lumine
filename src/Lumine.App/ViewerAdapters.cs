@@ -311,7 +311,7 @@ internal sealed class LibraryViewerQueryPageSource : IViewerPageSource, IDisposa
         };
 }
 
-internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailProvider, IViewerThumbnailObservationProvider
+internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailProvider, IViewerThumbnailObservationProvider, IResidentViewerThumbnailProvider
 {
     private readonly ThumbnailPipeline _pipeline;
     private readonly WindowsLibrarySyncSession? _syncSession;
@@ -379,11 +379,27 @@ internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailP
         RequestCoreAsync(asset, ViewerThumbnailPriority.Background,
             foregroundPromotionToken, cancellationToken);
 
-    private async ValueTask<ViewerThumbnail> RequestCoreAsync(
-        ViewerAsset asset,
-        ViewerThumbnailPriority priority,
-        CancellationToken foregroundPromotionToken,
-        CancellationToken cancellationToken)
+    public ViewerThumbnail? TryGetResidentThumbnail(
+        ViewerAsset asset, CancellationToken cancellationToken = default)
+    {
+        if (_syncSession is null || !_syncSession.CanReuseSessionObservation
+            || ObservationEpoch is not { } epoch)
+            return null;
+
+        var result = _pipeline.TryGetResidentMemoryThumbnail(
+            ViewerImageMetadataBridge.CreateThumbnailSource(asset, ResolveSourcePath(asset)),
+            ThumbnailProfiles.GridSmall, cancellationToken);
+        if (result is not { SourceUnavailable: false, EncodedBytes.Length: > 0, SourceMetadata: { } metadata }
+            || (result.SessionObservationEpoch is { } observed && observed != epoch)
+            || !ViewerImageMetadataBridge.CanUseResidentWithoutWrite(_library, _libraryId, asset, metadata)
+            || !_syncSession.CanReuseSessionObservation || ObservationEpoch != epoch)
+            return null;
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return ToViewerThumbnail(result, asset);
+    }
+
+    private string ResolveSourcePath(ViewerAsset asset)
     {
         var relative = asset.RelativePath.Replace(
             '/',
@@ -398,6 +414,17 @@ internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailP
             throw new InvalidOperationException(
                 $"Viewer asset escaped registered library root: {asset.RelativePath}");
         }
+
+        return sourcePath;
+    }
+
+    private async ValueTask<ViewerThumbnail> RequestCoreAsync(
+        ViewerAsset asset,
+        ViewerThumbnailPriority priority,
+        CancellationToken foregroundPromotionToken,
+        CancellationToken cancellationToken)
+    {
+        var sourcePath = ResolveSourcePath(asset);
 
         var (result, effectiveAsset) =
             await ViewerImageMetadataBridge.RequestThumbnailWithRepairAsync(
@@ -423,6 +450,11 @@ internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailP
                 foregroundPromotionToken,
                 cancellationToken).ConfigureAwait(false);
 
+        return ToViewerThumbnail(result, effectiveAsset);
+    }
+
+    private static ViewerThumbnail ToViewerThumbnail(ThumbnailResult result, ViewerAsset effectiveAsset)
+    {
         return new ViewerThumbnail(
             result.CacheKey,
             result.CachePath,
@@ -921,6 +953,44 @@ internal static class ViewerImageMetadataBridge
         PersistAsync(library, libraryId, asset, sourcePath, metadata,
             preferBatch, default, cancellationToken);
 
+    // The same exact witness that makes PersistAsync a no-op.
+    // Never bypass an uncommitted or joined batch/foreground write.
+    internal static bool CanUseResidentWithoutWrite(
+        LibraryService? library, long libraryId, ViewerAsset asset, SourceTechnicalMetadata metadata)
+    {
+        if (library is null)
+            return true;
+        if (MatchesPersistedMetadata(asset, metadata))
+        {
+            RememberPersisted(library.DatabasePath, libraryId, asset, metadata);
+            return true;
+        }
+        var key = PersistedMetadataKey.From(library.DatabasePath, libraryId, asset, metadata);
+        lock (PersistedMetadataGate)
+            return IsRememberedLocked(key);
+    }
+
+    private static bool MatchesPersistedMetadata(ViewerAsset asset, SourceTechnicalMetadata metadata)
+    {
+        var existing = asset.PersistedSourceMetadata;
+        return existing is not null
+            && existing.Width == metadata.Width
+            && existing.Height == metadata.Height
+            && existing.RawWidth == metadata.RawWidth
+            && existing.RawHeight == metadata.RawHeight
+            && existing.HasAlpha == metadata.HasAlpha
+            && string.Equals(
+                existing.Format,
+                metadata.Format,
+                StringComparison.OrdinalIgnoreCase)
+            && string.Equals(
+                existing.SourceIdentity,
+                metadata.SourceIdentity,
+                StringComparison.Ordinal)
+            && (metadata.VerifiedContentIdentity is null ||
+                string.Equals(existing.VerifiedContentIdentity, metadata.VerifiedContentIdentity, StringComparison.Ordinal));
+    }
+
     private static async ValueTask PersistAsync(
         LibraryService? library,
         long libraryId,
@@ -936,23 +1006,7 @@ internal static class ViewerImageMetadataBridge
             return;
         }
 
-        var existing = asset.PersistedSourceMetadata;
-        if (existing is not null
-            && existing.Width == metadata.Width
-            && existing.Height == metadata.Height
-            && existing.RawWidth == metadata.RawWidth
-            && existing.RawHeight == metadata.RawHeight
-            && existing.HasAlpha == metadata.HasAlpha
-            && string.Equals(
-                existing.Format,
-                metadata.Format,
-                StringComparison.OrdinalIgnoreCase)
-            && string.Equals(
-                existing.SourceIdentity,
-                metadata.SourceIdentity,
-                StringComparison.Ordinal)
-            && (metadata.VerifiedContentIdentity is null ||
-                string.Equals(existing.VerifiedContentIdentity, metadata.VerifiedContentIdentity, StringComparison.Ordinal)))
+        if (MatchesPersistedMetadata(asset, metadata))
         {
             RememberPersisted(
                 library.DatabasePath,

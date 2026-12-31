@@ -21,13 +21,14 @@ internal static class ViewerMetadataPromotionSmoke
         Directory.CreateDirectory(root);
         File.Copy(sourcePath, Path.Combine(root, "promoted-before.png"));
         File.Copy(sourcePath, Path.Combine(root, "promoted-active.png"));
+        File.Copy(sourcePath, Path.Combine(root, "resident-proof.png"));
         var service = new LibraryService(database);
         await service.InitializeAsync();
         var library = await service.RegisterLibraryAsync("Metadata promotion smoke", root);
         Require((await service.ScanAsync(library.Id)).Completed,
             "Promotion fixture scan incomplete.");
         var page = await service.GetAssetPageAsync(library.Id, 8);
-        Require(page.Items.Count == 2, "Promotion fixture count mismatch.");
+        Require(page.Items.Count == 3, "Promotion fixture count mismatch.");
 
         await using var pipeline = new ThumbnailPipeline(
             new ThumbnailCache(Path.Combine(parent, "metadata-promotion-cache")),
@@ -42,6 +43,19 @@ internal static class ViewerMetadataPromotionSmoke
         var batcher = ViewerTechnicalMetadataBatcher.For(service);
         try
         {
+            // An encoded hit must not outrun the metadata persistence boundary.
+            var residentAsset = ToViewerAsset(page.Items.Single(item => item.RelativePath == "resident-proof.png"));
+            var residentSource = ViewerImageMetadataBridge.CreateThumbnailSource(residentAsset, Path.Combine(root, residentAsset.RelativePath));
+            var residentWarm = await pipeline.RequestAsync(residentSource, ThumbnailProfiles.GridSmall);
+            var residentMetadata = residentWarm.SourceMetadata ?? throw new InvalidOperationException("Missing resident metadata.");
+            Require(!ViewerImageMetadataBridge.CanUseResidentWithoutWrite(service, library.Id, residentAsset, residentMetadata),
+                "Uncommitted raster bypassed metadata durability.");
+            Require(provider.TryGetResidentThumbnail(residentAsset) is null,
+                "Provider without monitor accepted resident bypass.");
+            _ = await provider.RequestAsync(residentAsset, ViewerThumbnailPriority.Foreground);
+            Require(ViewerImageMetadataBridge.CanUseResidentWithoutWrite(service, library.Id, residentAsset, residentMetadata)
+                && !ViewerImageMetadataBridge.CanUseResidentWithoutWrite(service, library.Id, residentAsset with { SourceRevision = residentAsset.SourceRevision + 1 }, residentMetadata),
+                "Committed exact metadata witness did not distinguish source revision.");
             // Actual promotable prefetch request, already visible before the
             // native response. Its original Background classification must
             // not send technical metadata through the background batcher.

@@ -162,6 +162,12 @@ public interface IViewerThumbnailProvider
         CancellationToken cancellationToken = default);
 }
 
+// Optional cache-only path; no source I/O, native admission or metadata write.
+public interface IResidentViewerThumbnailProvider : IViewerThumbnailProvider
+{
+    ViewerThumbnail? TryGetResidentThumbnail(ViewerAsset asset, CancellationToken cancellationToken = default);
+}
+
 // Session-only source observations expire when filesystem coverage is lost.
 public interface IViewerThumbnailObservationProvider : IViewerThumbnailProvider
 {

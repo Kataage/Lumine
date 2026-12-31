@@ -11,10 +11,46 @@ internal static class ViewerSourceAdmissionSmoke
 
     public static async Task RunAsync()
     {
+        await VerifyResidentBypassesOnlyHeldBackgroundAsync();
         await VerifyExactSourceAsync();
         await VerifyStartedPrefetchDrainsAsync();
         await VerifyCancellationOutsideLockAsync();
         Console.WriteLine("Viewer source admission controls OK");
+    }
+
+    private static async Task VerifyResidentBypassesOnlyHeldBackgroundAsync()
+    {
+        var provider = new HeldThumbnails { Resident = Original with { Id = 2 } };
+        await using var session = new ViewerSession(new Assets(), provider,
+            new ViewerOptions { BackgroundSourceRequestLimit = 1 });
+        using var cancel = new CancellationTokenSource();
+        var held = session.GetThumbnailAsync(Original, ViewerThumbnailPriority.Background).AsTask();
+        var warm = session.GetThumbnailAsync(provider.Resident!, ViewerThumbnailPriority.Background).AsTask();
+        Require((await warm.WaitAsync(Timeout)).CacheKey == "resident"
+            && provider.Calls.Count == 1 && !held.IsCompleted,
+            "Resident result did not bypass only held source admission.");
+        var changed = provider.Resident! with { SourceRevision = 2 };
+        var miss = session.GetThumbnailAsync(changed, ViewerThumbnailPriority.Background, cancel.Token).AsTask();
+        Require(!miss.IsCompleted && provider.Calls.Count == 1, "Stale result bypassed admission.");
+        var foreground = session.GetThumbnailAsync(changed, ViewerThumbnailPriority.Foreground).AsTask();
+        try
+        {
+            var deadline = DateTime.UtcNow + Timeout;
+            while (provider.Calls.Count < 2 && DateTime.UtcNow < deadline)
+                await Task.Delay(1);
+            Require(provider.Calls.Count == 2 && !held.IsCompleted, "Visible request did not promote past held background.");
+            cancel.Cancel();
+            await RequireCancelledAsync(miss);
+            provider.Calls.Single(c => c.Asset == changed).Result.TrySetResult(new ViewerThumbnail("visible", "", 1, 1));
+            Require((await foreground.WaitAsync(Timeout)).CacheKey == "visible", "Visible promoted result lost.");
+        }
+        finally
+        {
+            foreach (var call in provider.Calls)
+                call.Result.TrySetResult(new ViewerThumbnail("held", "", 1, 1));
+        }
+        await held.WaitAsync(Timeout);
+        Console.WriteLine("Resident source admission exact hit/miss, promotion and cancellation OK");
     }
 
     private static async Task VerifyExactSourceAsync()
@@ -196,8 +232,15 @@ internal static class ViewerSourceAdmissionSmoke
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class HeldThumbnails : IPromotableViewerThumbnailProvider
+    private sealed class HeldThumbnails : IPromotableViewerThumbnailProvider, IResidentViewerThumbnailProvider
     {
+        public ViewerAsset? Resident { get; init; }
+        public ViewerThumbnail? TryGetResidentThumbnail(ViewerAsset asset, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Resident == asset ? new ViewerThumbnail("resident", "", 1, 1) : null;
+        }
+
         public ConcurrentQueue<Call> Calls { get; } = new();
 
         public ValueTask<ViewerThumbnail> RequestAsync(ViewerAsset asset,

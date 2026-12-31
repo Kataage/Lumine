@@ -2382,6 +2382,44 @@ try
             "Memory-only thumbnail pipeline unexpectedly scheduled disk-cache maintenance.");
     }
 
+    // Real cache-only probe, exact source/profile and live observation controls.
+    long probeEpoch = 101;
+    bool probeHealthy = true;
+    await using (var probePipeline = new ThumbnailPipeline(
+        new ThumbnailCache(Path.Combine(root, "resident-probe-cache")),
+        new ThumbnailPipelineOptions
+        {
+            WorkerCount = 1, QueueCapacity = 4,
+            StorageMode = ThumbnailStorageMode.MemoryOnly,
+            MemoryObservationEpoch = () => probeEpoch,
+            CanReuseSessionObservation = () => probeHealthy
+        }))
+    {
+        var probeSource = SourceFor(4900, 1, pngPath);
+        var warm = await probePipeline.RequestAsync(probeSource, ThumbnailProfiles.GridSmall);
+        var before = probePipeline.Diagnostics;
+        var resident = probePipeline.TryGetResidentMemoryThumbnail(probeSource, ThumbnailProfiles.GridSmall);
+        Require(resident is { CacheHit: true, EncodedBytes.Length: > 0 }
+            && resident.EncodedBytes.AsSpan().SequenceEqual(warm.EncodedBytes),
+            "Cache-only probe did not return exact warm bytes.");
+        Require(probePipeline.TryGetResidentMemoryThumbnail(probeSource, ThumbnailProfiles.GridMedium) is null
+            && probePipeline.TryGetResidentMemoryThumbnail(probeSource with { SourceRevision = 2 }, ThumbnailProfiles.GridSmall) is null,
+            "Cache-only probe accepted a different profile or revision.");
+        probeHealthy = false;
+        Require(probePipeline.TryGetResidentMemoryThumbnail(probeSource, ThumbnailProfiles.GridSmall) is null,
+            "Cache-only probe accepted unhealthy observation.");
+        probeHealthy = true;
+        probeEpoch++;
+        if (warm.SessionObservationEpoch.HasValue)
+            Require(probePipeline.TryGetResidentMemoryThumbnail(probeSource, ThumbnailProfiles.GridSmall) is null,
+                "Cache-only probe accepted stale session observation.");
+        var after = probePipeline.Diagnostics;
+        Require(before.SourceOpens == after.SourceOpens
+            && before.Generated == after.Generated && before.MetadataBytesHashed == after.MetadataBytesHashed,
+            "Cache-only probe opened, hashed, or generated source.");
+        Console.WriteLine("Resident thumbnail cache probe exact bytes and negative controls OK");
+    }
+
     // From this point on the smoke exercises ThumbnailCache maintenance
     // directly. Drain the production pipeline first so its owned background
     // maintenance cannot race the explicit prune/recovery assertions below.

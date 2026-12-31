@@ -607,6 +607,13 @@ public sealed class ViewerSession : IAsyncDisposable
         {
             if (priority == ViewerThumbnailPriority.Background)
             {
+                if (_thumbnails is IResidentViewerThumbnailProvider resident
+                    && resident.TryGetResidentThumbnail(asset, cancellationToken) is { } cached)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return cached;
+                }
+
                 // The Image worker pool gives queued Interactive/Fg
                 // requests priority, but cannot preempt up to four
                 // already-running native background thumbnail decodes.

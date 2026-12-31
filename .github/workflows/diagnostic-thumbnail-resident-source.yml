@@ -1,0 +1,142 @@
+name: diagnostic-resident-source-exact-mounted
+on:
+  push:
+    branches: [diagnostic/805-resident-source-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-mounted-queue:
+    runs-on: windows-latest
+    timeout-minutes: 27
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Exact product builds, identical mounted harness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'admission-mounted'
+          $tool = 'tools/Lumine.Viewer.Benchmarks'
+          $original = $PWD.Path
+          New-Item -ItemType Directory $root | Out-Null
+          New-Item -ItemType Directory artifacts/admission-mounted | Out-Null
+          foreach ($arm in @(@{Name='A';Sha='aa494a2e4fff3aec4176e8e75612dd4ddc1c1c98'},@{Name='B';Sha=$env:GITHUB_SHA})) {
+            $path = Join-Path $root $arm.Name
+            git worktree add --detach $path $arm.Sha
+            if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact checkout failed.' }
+            foreach ($file in @('Program.cs','BurstDensityProbe.cs','FrozenBurstResidency.cs','HeavyProvider.cs','LiveDensityProbe.cs','BitmapSaturationProbe.cs')) {
+              Copy-Item "$original/$tool/$file" "$path/$tool/$file"
+              if ((Get-FileHash "$original/$tool/$file").Hash -ne (Get-FileHash "$path/$tool/$file").Hash) { throw 'Harness differs.' }
+            }
+            git -C $path diff --quiet -- src tests
+            if ($LASTEXITCODE -ne 0) { throw 'Product source was altered.' }
+            Push-Location $path
+            $define=@()
+            if ($arm.Name -eq 'B') { $define=@('-p:DefineConstants=RESIDENT_PROBE') }
+            dotnet build "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release -warnaserror @define
+            if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
+            Pop-Location
+          }
+          Push-Location (Join-Path $root 'A')
+          dotnet run --project "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release --no-build -- --live-density-root (Join-Path $root 'fixtures') --live-density-prepare-only 1
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture generation failed.' }
+          Pop-Location
+          Push-Location (Join-Path $root 'B')
+          dotnet run --project "$tool/Lumine.Viewer.Benchmarks.csproj" -c Release --no-build -- --resident-held-root (Join-Path $root 'fixtures')
+          if ($LASTEXITCODE -ne 0) { throw 'Actual held resident test failed.' }
+          Pop-Location
+      - name: Counterbalanced actual scroll with current default and constrained source queue
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'admission-mounted'
+          $out = Join-Path $PWD 'artifacts/admission-mounted'
+          $tool = 'tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj'
+          # 24 counterbalanced pairs: eight fixed per capacity, four
+          # density/reversal routes per capacity. Both arms use exact
+          # product source with no injected diagnostics.
+          $trials = @(
+            @{Route='fixed';Cap='default'}, @{Route='fixed';Cap='4'}, @{Route='switch';Cap='default'}, @{Route='fixed';Cap='4'},
+            @{Route='fixed';Cap='default'}, @{Route='switch';Cap='4'}, @{Route='fixed';Cap='default'}, @{Route='fixed';Cap='4'},
+            @{Route='switch';Cap='4'}, @{Route='fixed';Cap='4'}, @{Route='fixed';Cap='default'}, @{Route='switch';Cap='default'},
+            @{Route='fixed';Cap='4'}, @{Route='fixed';Cap='default'}, @{Route='switch';Cap='4'}, @{Route='fixed';Cap='default'},
+            @{Route='fixed';Cap='4'}, @{Route='switch';Cap='default'}, @{Route='fixed';Cap='default'}, @{Route='fixed';Cap='4'},
+            @{Route='switch';Cap='default'}, @{Route='fixed';Cap='4'}, @{Route='fixed';Cap='default'}, @{Route='switch';Cap='4'}
+          )
+          $i = 0
+          $ordersByMode = @{}
+          foreach ($trial in $trials) {
+            $i++
+            $key = "$($trial.Route)-$($trial.Cap)"
+            if (-not $ordersByMode.ContainsKey($key)) { $ordersByMode[$key] = 0 }
+            $ordersByMode[$key]++
+            $n = $ordersByMode[$key]
+            $orders=@('AB','BA')
+            $arms=$orders[($n-1) % $orders.Count].ToCharArray() | ForEach-Object { [string]$_ }
+            $env:LUMINE_DIAGNOSTIC_SOURCE_QUEUE_CAPACITY = $trial.Cap
+            foreach ($arm in $arms) {
+              Push-Location (Join-Path $root $arm)
+              try {
+                $json = Join-Path $out "$i-$($trial.Route)-$($trial.Cap)-$arm.json"
+                $extra = @(); if ($trial.Route -eq 'fixed') { $extra = @('--burst-density-start','immediate') }
+                dotnet run --project $tool -c Release --no-build -- --burst-density-root (Join-Path $root 'fixtures') --burst-density-mode $trial.Route --burst-density-trace 0 --output $json @extra
+                if ($LASTEXITCODE -ne 0) { throw 'Mounted diagnostic failed.' }
+                $d = Get-Content $json -Raw | ConvertFrom-Json
+                if (-not $d.drained -or -not $d.geometry_verified -or $d.ThumbnailRequestsFailed -ne 0 -or $d.TileLoadFailures -ne 0 -or $d.steps.Count -ne 28) { throw 'Mounted acceptance failed.' }
+                if ($trial.Cap -eq '4' -and $d.provider.QueueCapacity -ne 4) { throw 'Constrained source queue not used.' }
+                if ($trial.Cap -eq 'default' -and $d.provider.QueueCapacity -le 4) { throw 'Default source queue not used.' }
+                $frames = @($d.steps | ForEach-Object { $_.First } | Where-Object { $_ -and $_.ExpectedToken -eq $_.ObservedToken })
+                $cells = @($frames | ForEach-Object { $_.Cells })
+                $correct = @($cells | Where-Object { $_.State -eq 'correct' }).Count
+                $blank = @($cells | Where-Object { $_.State -eq 'blank' }).Count
+                $other = $cells.Count - $correct - $blank
+                if ($frames.Count -ne 28 -or $cells.Count -ne 798 -or $other -ne 0) { throw 'Wrong raster or missing frames.' }
+                if ($arm -eq 'B' -and ($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits -le 0 -or $d.provider.Pipeline.MetadataBytesHashed -ne 0)) { throw 'Fresh weak session source path not exercised.' }
+                $promoted=@($d.provider.Requests | Where-Object { $_.ForegroundPromoted }).Count
+                $duplicateGenerated=@($d.provider.Requests | Where-Object { $_.Status -eq 0 } | Group-Object Id | Where-Object { $_.Count -gt 1 }).Count
+                $newBlank=0
+                foreach ($step in $d.steps) {
+                  $newBlank += @($step.First.Cells | Where-Object { $_.State -eq 'blank' -and $step.NewIds -contains $_.ExpectedId }).Count
+                }
+                $repeatBlank=$blank-$newBlank
+                $lateness=@($d.steps | ForEach-Object { [double]$_.LatenessMs } | Sort-Object)
+                $p95=$lateness[[int][Math]::Ceiling(0.95*$lateness.Count)-1]
+                $cancelled=@($d.provider.Requests | Where-Object { $_.Status -eq -2 }).Count
+                Write-Host "[exact-edge] pair=$i arm=$arm new_blank=$newBlank repeat_blank=$repeatBlank input_p95_ms=$p95 opens=$($d.provider.Pipeline.SourceOpens) source_open_cancel=$($d.provider.Pipeline.SourceOpenCancellations) provider_cancel=$cancelled scheduled=$($d.lookahead.Scheduled) requests=$($d.sources.Total)"
+                Write-Host "[admission-mounted] pair=$i cap=$($trial.Cap) mode=$($trial.Route) arm=$arm validated_frames=$($frames.Count) correct=$correct blank=$blank other=$other full_observed=$($d.provider.FullAdmissionObserved) resident_hits=$($d.provider.ResidentHits) workers=$($d.provider.WorkerCount) weak=$($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits) hashed_bytes=$($d.provider.Pipeline.MetadataBytesHashed) promoted=$promoted duplicate_generated_ids=$duplicateGenerated"
+              } finally { Pop-Location }
+            }
+          }
+          Remove-Item Env:LUMINE_DIAGNOSTIC_SOURCE_QUEUE_CAPACITY
+          Push-Location (Join-Path $root 'A')
+          dotnet run --project $tool -c Release --no-build -- --live-density-root (Join-Path $root 'fixtures') --live-density-verify-only 1
+          if ($LASTEXITCODE -ne 0) { throw 'Original fixture integrity failed.' }
+          Pop-Location
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: resident-source-exact-${{ github.run_id }}
+          path: artifacts/admission-mounted/
+          if-no-files-found: error
+  windows-product-controls:
+    runs-on: windows-latest
+    timeout-minutes: 27
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict product and regression controls
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($project in @('tests/Lumine.Image.Smoke/Lumine.Image.Smoke.csproj','tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj','tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj')) {
+            dotnet build $project -c Release -warnaserror
+            if ($LASTEXITCODE -ne 0) { throw "Strict product test build failed: $project" }
+            dotnet run --project $project -c Release --no-build
+            if ($LASTEXITCODE -ne 0) { throw "Product test failed: $project" }
+          }
