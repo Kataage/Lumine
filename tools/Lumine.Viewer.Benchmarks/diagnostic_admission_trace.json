@@ -179,6 +179,26 @@
       "src/Lumine.Image/ThumbnailPipeline.cs",
       "                if (item.CancellationToken.IsCancellationRequested)\n                {\n                    item.Completion.TrySetCanceled(item.CancellationToken);",
       "                if (item.CancellationToken.IsCancellationRequested)\n                {\n                    Lumine.Core.AdmissionDiagnostic.Write(\"pipeline-cancelled-dequeue\", item.DiagnosticAttempt, item.Source.AssetId, workerIndex);\n                    item.Completion.TrySetCanceled(item.CancellationToken);"
+    ],
+    [
+      "src/Lumine.Viewer/ThumbnailViewerControl.cs",
+      "        _lookaheadCancellation.CancelAfter(TimeSpan.FromSeconds(5));",
+      "        Lumine.Core.AdmissionDiagnostic.Write(\"lookahead-scheduled-edge\", 0, 0, _diagnosticLookahead, _lastLookaheadOffsetEdge, visibleEdge);\n        _lookaheadCancellation.CancelAfter(TimeSpan.FromSeconds(5));"
+    ],
+    [
+      "src/Lumine.Viewer/ThumbnailViewerControl.cs",
+      "        if (!ShouldRefreshViewportEdgeForSmoke(\n                _lookaheadDirection,",
+      "        Lumine.Core.AdmissionDiagnostic.Write(\"lookahead-offset-edge\", 0, 0, _diagnosticLookahead, visibleEdge, _lastLookaheadOffsetEdge);\n        if (!ShouldRefreshViewportEdgeForSmoke(\n                _lookaheadDirection,"
+    ],
+    [
+      "src/Lumine.Viewer/ThumbnailViewerControl.cs",
+      "                        var last = GetLastVisibleRowIndex();",
+      "                        var last = GetLastVisibleRowIndex();\n                        Lumine.Core.AdmissionDiagnostic.Write(\"lookahead-resolved-geometry\", 0, 0, diagnosticLookahead, first, last);\n                        Lumine.Core.AdmissionDiagnostic.Write(\"lookahead-resolved-edge-before\", 0, 0, diagnosticLookahead, _lastLookaheadOffsetEdge, direction);"
+    ],
+    [
+      "src/Lumine.Viewer/ThumbnailViewerControl.cs",
+      "                        var outside = ResolveOffscreenLookaheadRowsForSmoke(\n                            attachedRow, first, last);",
+      "                        Lumine.Core.AdmissionDiagnostic.Write(\"lookahead-resolved-edge-after\", 0, 0, diagnosticLookahead, _lastLookaheadOffsetEdge, direction);\n                        var outside = ResolveOffscreenLookaheadRowsForSmoke(\n                            attachedRow, first, last);"
     ]
   ],
   "B": [
@@ -274,195 +294,13 @@
     ],
     [
       "src/Lumine.Viewer/ThumbnailViewerControl.cs",
-      "            farSeekTargetIndex,\n            _lookaheadCancellation.Token);",
-      "            farSeekTargetIndex,\n            _diagnosticLookahead,\n            _lookaheadCancellation.Token);"
+      "            farSeekTargetIndex,\n            reconcileCoveredEdge: !isLargeJump\n                && farSeekTargetIndex < 0\n                && delay <= session.Options.PrefetchDelay,\n            observationEpoch: session.ObservationEpoch,\n            cancellationToken: _lookaheadCancellation.Token);",
+      "            farSeekTargetIndex,\n            diagnosticLookahead: _diagnosticLookahead,\n            reconcileCoveredEdge: !isLargeJump\n                && farSeekTargetIndex < 0\n                && delay <= session.Options.PrefetchDelay,\n            observationEpoch: session.ObservationEpoch,\n            cancellationToken: _lookaheadCancellation.Token);"
     ],
     [
       "src/Lumine.Viewer/ThumbnailViewerControl.cs",
-      "        long farSeekTargetIndex,\n        CancellationToken cancellationToken)\n    {\n        try\n        {\n            // Ordinary wheel scrolling",
-      "        long farSeekTargetIndex,\n        long diagnosticLookahead,\n        CancellationToken cancellationToken)\n    {\n        Lumine.Core.AdmissionDiagnostic.EnterLookahead(diagnosticLookahead);\n        try\n        {\n            // Ordinary wheel scrolling"
-    ],
-    [
-      "src/Lumine.Viewer/ThumbnailViewerControl.cs",
-      "            _isReady = true;\n",
-      "            _isReady = true;\n            Lumine.Core.AdmissionDiagnostic.Write(\"tile-assigned-ready\", 0, _asset?.Id ?? 0, _index, _loadStartedAt);\n"
-    ],
-    [
-      "src/Lumine.Image/ThumbnailPipeline.cs",
-      "        var immediate =\n            _generator.TryGetMemoryCached(",
-      "        Lumine.Core.AdmissionDiagnostic.Write(\"pipeline-enter\", Lumine.Core.AdmissionDiagnostic.Attempt, source.AssetId, (int)priority);\n        var immediate =\n            _generator.TryGetMemoryCached("
-    ],
-    [
-      "src/Lumine.Image/ThumbnailPipeline.cs",
-      "            return immediate;",
-      "            Lumine.Core.AdmissionDiagnostic.Write(\"pipeline-memory-hit\", Lumine.Core.AdmissionDiagnostic.Attempt, source.AssetId);\n            return immediate;"
-    ],
-    [
-      "src/Lumine.Image/ThumbnailPipeline.cs",
-      "        var admissionStarted = Stopwatch.GetTimestamp();",
-      "        var admissionStarted = Stopwatch.GetTimestamp();\n        Lumine.Core.AdmissionDiagnostic.Write(\"pipeline-admission-wait\", Lumine.Core.AdmissionDiagnostic.Attempt, source.AssetId, (int)priority);"
-    ],
-    [
-      "src/Lumine.Image/ThumbnailPipeline.cs",
-      "ForegroundPromotionToken: foregroundPromotionToken);",
-      "ForegroundPromotionToken: foregroundPromotionToken)\n            { DiagnosticAttempt = Lumine.Core.AdmissionDiagnostic.Attempt };"
-    ],
-    [
-      "src/Lumine.Image/ThumbnailPipeline.cs",
-      "item = item.WithForegroundPromotion();",
-      "item = item.WithForegroundPromotion();\n            Lumine.Core.AdmissionDiagnostic.Write(\"pipeline-enqueue\", item.DiagnosticAttempt, item.Source.AssetId, (int)item.Priority);"
-    ],
-    [
-      "src/Lumine.Image/ThumbnailPipeline.cs",
-      "                _activeWorkItems++;\n                _activeByWorker.Add(",
-      "                _activeWorkItems++;\n                phaseProbe.DiagnosticAttempt = item.DiagnosticAttempt;\n                phaseProbe.DiagnosticAssetId = item.Source.AssetId;\n                Lumine.Core.AdmissionDiagnostic.Write(\"pipeline-dequeue\", item.DiagnosticAttempt, item.Source.AssetId, (int)item.Priority, workerIndex, foregroundBurst);\n                _activeByWorker.Add("
-    ],
-    [
-      "src/Lumine.Image/ThumbnailPipeline.cs",
-      "                result = _generator.GetOrCreate(",
-      "                Lumine.Core.AdmissionDiagnostic.Write(\"pipeline-generator-enter\", item.DiagnosticAttempt, item.Source.AssetId, workerIndex);\n                result = _generator.GetOrCreate("
-    ],
-    [
-      "src/Lumine.Image/ThumbnailPipeline.cs",
-      "                phaseProbe.SetPhase(ThumbnailWorkPhase.Completed);",
-      "                Lumine.Core.AdmissionDiagnostic.Write(\"pipeline-generator-exit\", item.DiagnosticAttempt, item.Source.AssetId, result.CacheHit ? 1 : 0);\n                phaseProbe.SetPhase(ThumbnailWorkPhase.Completed);"
-    ],
-    [
-      "src/Lumine.Image/ThumbnailPipeline.cs",
-      "        public WorkItem WithForegroundPromotion() =>",
-      "        public long DiagnosticAttempt { get; init; }\n\n        public WorkItem WithForegroundPromotion() =>"
-    ],
-    [
-      "src/Lumine.Image/ThumbnailGenerator.cs",
-      "    public void SetPhase(ThumbnailWorkPhase phase) =>\n        Volatile.Write(ref _phase, (int)phase);",
-      "    public long DiagnosticAttempt { get; set; }\n    public long DiagnosticAssetId { get; set; }\n\n    public void SetPhase(ThumbnailWorkPhase phase)\n    {\n        Volatile.Write(ref _phase, (int)phase);\n        Lumine.Core.AdmissionDiagnostic.Write(\"pipeline-phase\", DiagnosticAttempt, DiagnosticAssetId, (int)phase);\n    }"
-    ],
-    [
-      "tools/Lumine.Viewer.Benchmarks/HeavyProvider.cs",
-      "                foregroundPromotionToken.IsCancellationRequested));",
-      "                foregroundPromotionToken.IsCancellationRequested, Lumine.Core.AdmissionDiagnostic.Attempt));"
-    ],
-    [
-      "tools/Lumine.Viewer.Benchmarks/HeavyProvider.cs",
-      "double DurationMs, ThumbnailWorkTimings? Phases, bool ForegroundPromoted);",
-      "double DurationMs, ThumbnailWorkTimings? Phases, bool ForegroundPromoted, long DiagnosticAttempt);"
-    ],
-    [
-      "tools/Lumine.Viewer.Benchmarks/BurstDensityProbe.cs",
-      "                version = 1, mode, start_condition = start, pre_burst = preBurst,",
-      "                version = 1, mode, start_condition = start, pre_burst = preBurst,\n                admission_trace = Lumine.Core.AdmissionDiagnostic.Snapshot(),"
-    ],
-    [
-      "src/Lumine.Image/ThumbnailPipeline.cs",
-      "                pending = pending.WithForegroundPromotion();",
-      "                pending = pending.WithForegroundPromotion();\n                Lumine.Core.AdmissionDiagnostic.Write(\"pipeline-queue-promotion\", pending.DiagnosticAttempt, pending.Source.AssetId, (int)pending.Priority);"
-    ],
-    [
-      "src/Lumine.Image/ThumbnailPipeline.cs",
-      "                if (item.CancellationToken.IsCancellationRequested)\n                {\n                    item.Completion.TrySetCanceled(item.CancellationToken);",
-      "                if (item.CancellationToken.IsCancellationRequested)\n                {\n                    Lumine.Core.AdmissionDiagnostic.Write(\"pipeline-cancelled-dequeue\", item.DiagnosticAttempt, item.Source.AssetId, workerIndex);\n                    item.Completion.TrySetCanceled(item.CancellationToken);"
-    ]
-  ],
-  "C": [
-    [
-      "src/Lumine.Viewer/ViewerSession.cs",
-      "        var task =\n            RequestCoreAsync(\n                asset,\n                priority,",
-      "        var diagnosticAttempt = Lumine.Core.AdmissionDiagnostic.Begin(asset.Id, (int)priority);\n        var task =\n            RequestCoreAsync(\n                asset,\n                priority,\n                diagnosticAttempt,"
-    ],
-    [
-      "src/Lumine.Viewer/ViewerSession.cs",
-      "                task,\n                priority,\n                backgroundPromotion)",
-      "                task,\n                priority,\n                backgroundPromotion,\n                diagnosticAttempt,\n                asset.Id)"
-    ],
-    [
-      "src/Lumine.Viewer/ViewerSession.cs",
-      "        CancellationToken cancellationToken,\n        CancellationToken backgroundPromotionToken)\n    {\n        var ownsBackgroundSlot",
-      "        long diagnosticAttempt,\n        CancellationToken cancellationToken,\n        CancellationToken backgroundPromotionToken)\n    {\n        Lumine.Core.AdmissionDiagnostic.Enter(diagnosticAttempt);\n        var ownsBackgroundSlot"
-    ],
-    [
-      "src/Lumine.Viewer/ViewerSession.cs",
-      "                    await _backgroundSourceSlots.WaitAsync(",
-      "                    Lumine.Core.AdmissionDiagnostic.Write(\"viewer-wait-slot\", diagnosticAttempt, asset.Id, _backgroundSourceSlots.CurrentCount);\n                    await _backgroundSourceSlots.WaitAsync("
-    ],
-    [
-      "src/Lumine.Viewer/ViewerSession.cs",
-      "                    ownsBackgroundSlot = true;",
-      "                    ownsBackgroundSlot = true;\n                    Lumine.Core.AdmissionDiagnostic.Write(\"viewer-slot-acquired\", diagnosticAttempt, asset.Id);"
-    ],
-    [
-      "src/Lumine.Viewer/ViewerSession.cs",
-      "                    priority = ViewerThumbnailPriority.Foreground;",
-      "                    priority = ViewerThumbnailPriority.Foreground;\n                    Lumine.Core.AdmissionDiagnostic.Write(\"viewer-promotion-bypass\", diagnosticAttempt, asset.Id);"
-    ],
-    [
-      "src/Lumine.Viewer/ViewerSession.cs",
-      "            if (priority == ViewerThumbnailPriority.Background\n                && _thumbnails",
-      "            Lumine.Core.AdmissionDiagnostic.Write(\"viewer-provider-start\", diagnosticAttempt, asset.Id, (int)priority);\n            if (priority == ViewerThumbnailPriority.Background\n                && _thumbnails"
-    ],
-    [
-      "src/Lumine.Viewer/ViewerSession.cs",
-      "        catch (OperationCanceledException)\n        {\n            throw;\n        }\n        catch",
-      "        catch (OperationCanceledException)\n        {\n            Lumine.Core.AdmissionDiagnostic.Write(\"viewer-source-cancelled\", diagnosticAttempt, asset.Id);\n            throw;\n        }\n        catch"
-    ],
-    [
-      "src/Lumine.Viewer/ViewerSession.cs",
-      "            if (ownsBackgroundSlot)\n            {\n                _backgroundSourceSlots.Release();\n            }",
-      "            Lumine.Core.AdmissionDiagnostic.Write(\"viewer-source-end\", diagnosticAttempt, asset.Id);\n            if (ownsBackgroundSlot)\n            {\n                Lumine.Core.AdmissionDiagnostic.Write(\"viewer-slot-release\", diagnosticAttempt, asset.Id);\n                _backgroundSourceSlots.Release();\n            }"
-    ],
-    [
-      "src/Lumine.Viewer/ViewerSession.cs",
-      "        CancellationTokenSource? backgroundPromotion)\n    {",
-      "        CancellationTokenSource? backgroundPromotion,\n        long diagnosticAttempt,\n        long diagnosticAssetId)\n    {\n        public long DiagnosticAttempt { get; } = diagnosticAttempt;\n        public long DiagnosticAssetId { get; } = diagnosticAssetId;"
-    ],
-    [
-      "src/Lumine.Viewer/ViewerSession.cs",
-      "            try\n            {\n                backgroundPromotion?.Cancel();",
-      "            try\n            {\n                Lumine.Core.AdmissionDiagnostic.Write(\"viewer-promotion-signal\", DiagnosticAttempt, DiagnosticAssetId);\n                backgroundPromotion?.Cancel();"
-    ],
-    [
-      "src/Lumine.Viewer/ViewerSession.cs",
-      "            try\n            {\n                cancellation.Cancel();",
-      "            try\n            {\n                Lumine.Core.AdmissionDiagnostic.Write(\"viewer-lastwaiter-cancel\", DiagnosticAttempt, DiagnosticAssetId);\n                cancellation.Cancel();"
-    ],
-    [
-      "src/Lumine.Viewer/ViewerSession.cs",
-      "                request.Waiters--;",
-      "                request.Waiters--;\n                Lumine.Core.AdmissionDiagnostic.Write(\"viewer-waiter-detach\", request.DiagnosticAttempt, request.DiagnosticAssetId, request.Waiters, cancellationToken.IsCancellationRequested ? 1 : 0);"
-    ],
-    [
-      "src/Lumine.Viewer/ViewerSession.cs",
-      "                existing.Waiters++;",
-      "                existing.Waiters++;\n                Lumine.Core.AdmissionDiagnostic.Write(\"viewer-waiter-join\", existing.DiagnosticAttempt, asset.Id, (int)priority, existing.Waiters);"
-    ],
-    [
-      "src/Lumine.Viewer/ViewerSession.cs",
-      "            var asset = await _assets.GetAssetAsync(index, cancellationToken).ConfigureAwait(false);",
-      "            var asset = await _assets.GetAssetAsync(index, cancellationToken).ConfigureAwait(false);\n            Lumine.Core.AdmissionDiagnostic.Write(\"prefetch-asset\", 0, asset.Id, index, Lumine.Core.AdmissionDiagnostic.Lookahead);"
-    ],
-    [
-      "src/Lumine.Viewer/ThumbnailViewerControl.cs",
-      "    private CancellationTokenSource? _lookaheadCancellation;",
-      "    private CancellationTokenSource? _lookaheadCancellation;\n    private long _diagnosticLookahead;"
-    ],
-    [
-      "src/Lumine.Viewer/ThumbnailViewerControl.cs",
-      "        _lookaheadCancellation?.Cancel();",
-      "        if (_lookaheadCancellation is not null)\n            Lumine.Core.AdmissionDiagnostic.Write(\"lookahead-cancel\", 0, 0, _diagnosticLookahead, _lookaheadTask is { IsCompleted: false } ? 1 : 0);\n        _lookaheadCancellation?.Cancel();"
-    ],
-    [
-      "src/Lumine.Viewer/ThumbnailViewerControl.cs",
-      "        _lookaheadCancellation = new CancellationTokenSource();",
-      "        _lookaheadCancellation = new CancellationTokenSource();\n        _diagnosticLookahead = Lumine.Core.AdmissionDiagnostic.NewLookahead(rowIndex, _lookaheadDirection, columns);"
-    ],
-    [
-      "src/Lumine.Viewer/ThumbnailViewerControl.cs",
-      "            farSeekTargetIndex,\n            _lookaheadCancellation.Token);",
-      "            farSeekTargetIndex,\n            _diagnosticLookahead,\n            _lookaheadCancellation.Token);"
-    ],
-    [
-      "src/Lumine.Viewer/ThumbnailViewerControl.cs",
-      "        long farSeekTargetIndex,\n        CancellationToken cancellationToken)\n    {\n        try\n        {\n            // Ordinary wheel scrolling",
-      "        long farSeekTargetIndex,\n        long diagnosticLookahead,\n        CancellationToken cancellationToken)\n    {\n        Lumine.Core.AdmissionDiagnostic.EnterLookahead(diagnosticLookahead);\n        try\n        {\n            // Ordinary wheel scrolling"
+      "        long farSeekTargetIndex,\n        bool reconcileCoveredEdge,\n        long? observationEpoch,\n        CancellationToken cancellationToken)\n    {\n        try\n        {\n            // Ordinary wheel scrolling",
+      "        long farSeekTargetIndex,\n        long diagnosticLookahead,\n        bool reconcileCoveredEdge,\n        long? observationEpoch,\n        CancellationToken cancellationToken)\n    {\n        Lumine.Core.AdmissionDiagnostic.EnterLookahead(diagnosticLookahead);\n        try\n        {\n            // Ordinary wheel scrolling"
     ],
     [
       "src/Lumine.Viewer/ThumbnailViewerControl.cs",
@@ -543,6 +381,26 @@
       "src/Lumine.Image/ThumbnailPipeline.cs",
       "                if (item.CancellationToken.IsCancellationRequested)\n                {\n                    item.Completion.TrySetCanceled(item.CancellationToken);",
       "                if (item.CancellationToken.IsCancellationRequested)\n                {\n                    Lumine.Core.AdmissionDiagnostic.Write(\"pipeline-cancelled-dequeue\", item.DiagnosticAttempt, item.Source.AssetId, workerIndex);\n                    item.Completion.TrySetCanceled(item.CancellationToken);"
+    ],
+    [
+      "src/Lumine.Viewer/ThumbnailViewerControl.cs",
+      "        _lookaheadCancellation.CancelAfter(TimeSpan.FromSeconds(5));",
+      "        Lumine.Core.AdmissionDiagnostic.Write(\"lookahead-scheduled-edge\", 0, 0, _diagnosticLookahead, _lastLookaheadOffsetEdge, visibleEdge);\n        _lookaheadCancellation.CancelAfter(TimeSpan.FromSeconds(5));"
+    ],
+    [
+      "src/Lumine.Viewer/ThumbnailViewerControl.cs",
+      "        if (!ShouldRefreshViewportEdgeForSmoke(\n                _lookaheadDirection,",
+      "        Lumine.Core.AdmissionDiagnostic.Write(\"lookahead-offset-edge\", 0, 0, _diagnosticLookahead, visibleEdge, _lastLookaheadOffsetEdge);\n        if (!ShouldRefreshViewportEdgeForSmoke(\n                _lookaheadDirection,"
+    ],
+    [
+      "src/Lumine.Viewer/ThumbnailViewerControl.cs",
+      "                        var last = GetLastVisibleRowIndex();",
+      "                        var last = GetLastVisibleRowIndex();\n                        Lumine.Core.AdmissionDiagnostic.Write(\"lookahead-resolved-geometry\", 0, 0, diagnosticLookahead, first, last);\n                        Lumine.Core.AdmissionDiagnostic.Write(\"lookahead-resolved-edge-before\", 0, 0, diagnosticLookahead, _lastLookaheadOffsetEdge, direction);"
+    ],
+    [
+      "src/Lumine.Viewer/ThumbnailViewerControl.cs",
+      "                        var outside = ResolveOffscreenLookaheadRowsForSmoke(\n                            attachedRow, first, last);",
+      "                        Lumine.Core.AdmissionDiagnostic.Write(\"lookahead-resolved-edge-after\", 0, 0, diagnosticLookahead, _lastLookaheadOffsetEdge, direction);\n                        var outside = ResolveOffscreenLookaheadRowsForSmoke(\n                            attachedRow, first, last);"
     ]
   ]
 }

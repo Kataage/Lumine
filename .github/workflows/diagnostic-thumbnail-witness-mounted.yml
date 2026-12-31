@@ -1,7 +1,7 @@
-name: diagnostic-viewer-admission-timeline
+name: diagnostic-resolved-lookahead-edge
 on:
   push:
-    branches: [diagnostic/805-viewer-admission-timeline-dec31]
+    branches: [diagnostic/805-resolved-edge-mounted-dec31]
 permissions:
   contents: read
 jobs:
@@ -24,7 +24,7 @@ jobs:
           $original = $PWD.Path
           New-Item -ItemType Directory $root | Out-Null
           New-Item -ItemType Directory artifacts/admission-mounted | Out-Null
-          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='af13c0d49946c32cdb734c37e55d75a5b6a6456c'},@{Name='C';Sha='361558ad3ad491cc96acf86d912c8ee50ee4b80d'})) {
+          foreach ($arm in @(@{Name='A';Sha='b86ca97b3866f8cd96088972cf06ce60fc70c7c1'},@{Name='B';Sha='e2f2705206081ab34c080e248b6c3d3b71a5feb9'})) {
             $path = Join-Path $root $arm.Name
             git worktree add --detach $path $arm.Sha
             if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact checkout failed.' }
@@ -53,21 +53,23 @@ jobs:
           $tool = 'tools/Lumine.Viewer.Benchmarks/Lumine.Viewer.Benchmarks.csproj'
           $trials = @(
             @{Route='fixed';Cap='default';Trace='0'}, @{Route='fixed';Cap='default';Trace='1'},
-            @{Route='fixed';Cap='default';Trace='1'}, @{Route='fixed';Cap='default';Trace='0'},
-            @{Route='fixed';Cap='4';Trace='0'}, @{Route='fixed';Cap='4';Trace='1'},
             @{Route='fixed';Cap='4';Trace='1'}, @{Route='fixed';Cap='4';Trace='0'},
             @{Route='fixed';Cap='default';Trace='1'}, @{Route='fixed';Cap='default';Trace='0'},
-            @{Route='fixed';Cap='default';Trace='0'}, @{Route='fixed';Cap='default';Trace='1'}
+            @{Route='switch';Cap='default';Trace='0'}, @{Route='switch';Cap='4';Trace='0'},
+            @{Route='fixed';Cap='4';Trace='0'}, @{Route='fixed';Cap='4';Trace='1'},
+            @{Route='fixed';Cap='default';Trace='0'}, @{Route='fixed';Cap='default';Trace='1'},
+            @{Route='fixed';Cap='4';Trace='1'}, @{Route='fixed';Cap='4';Trace='0'},
+            @{Route='switch';Cap='4';Trace='0'}, @{Route='switch';Cap='default';Trace='0'}
           )
           $i = 0
           $ordersByMode = @{}
           foreach ($trial in $trials) {
             $i++
-            $key = "$($trial.Cap)-$($trial.Trace)"
+            $key = "$($trial.Route)-$($trial.Cap)-$($trial.Trace)"
             if (-not $ordersByMode.ContainsKey($key)) { $ordersByMode[$key] = 0 }
             $ordersByMode[$key]++
             $n = $ordersByMode[$key]
-            $orders=@('ABC','BCA','CAB','CBA','ACB','BAC')
+            $orders=@('AB','BA')
             $arms=$orders[($n-1) % $orders.Count].ToCharArray() | ForEach-Object { [string]$_ }
             $env:LUMINE_DIAGNOSTIC_SOURCE_QUEUE_CAPACITY = $trial.Cap
             $env:LUMINE_ADMISSION_TRACE = $trial.Trace
@@ -99,7 +101,6 @@ jobs:
                 $other = $cells.Count - $correct - $blank
                 if ($frames.Count -ne 28 -or $cells.Count -ne 798 -or $other -ne 0) { throw 'Wrong raster or missing frames.' }
                 if ($arm -eq 'B' -and ($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits -le 0 -or $d.provider.Pipeline.MetadataBytesHashed -ne 0)) { throw 'Fresh weak session source path not exercised.' }
-                if ($arm -eq 'C' -and ($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits -le 0 -or $d.provider.Pipeline.MetadataBytesHashed -ne 0)) { throw 'Fresh session control not exercised.' }
                 $promoted=@($d.provider.Requests | Where-Object { $_.ForegroundPromoted }).Count
                 $duplicateGenerated=@($d.provider.Requests | Where-Object { $_.Status -eq 0 } | Group-Object Id | Where-Object { $_.Count -gt 1 }).Count
                 Write-Host "[admission-mounted] pair=$i trace=$($trial.Trace) cap=$($trial.Cap) mode=$($trial.Route) arm=$arm validated_frames=$($frames.Count) correct=$correct blank=$blank other=$other full_observed=$($d.provider.FullAdmissionObserved) workers=$($d.provider.WorkerCount) weak=$($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits) hashed_bytes=$($d.provider.Pipeline.MetadataBytesHashed) promoted=$promoted duplicate_generated_ids=$duplicateGenerated"
@@ -115,6 +116,18 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: admission-timeline-${{ github.run_id }}
+          name: resolved-edge-mounted-${{ github.run_id }}
           path: artifacts/admission-mounted/
           if-no-files-found: error
+  candidate-viewer-smoke:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 'e2f2705206081ab34c080e248b6c3d3b71a5feb9'
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - run: dotnet build tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release -warnaserror
+      - run: dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release --no-build
