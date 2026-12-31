@@ -164,8 +164,8 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
         _list.FontSize=LumineDesign.BodyFontSize;
         _list.ItemTemplate=new FuncDataTemplate<Candidate>((candidate,_)=>
         {
-            var fullText=candidate.ToString();
-            var label=Text(fullText);
+            var fullText=candidate?.ToString()??string.Empty;
+            var label=new TextBlock{Text=fullText,TextWrapping=TextWrapping.Wrap,FontSize=LumineDesign.BodyFontSize};
             // Long paths/evidence remain bounded in the scrollable list;
             // full text is available to automation and on hover.
             label.MaxLines=3;
