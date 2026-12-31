@@ -66,6 +66,9 @@ public readonly record struct ViewerReadyTileTiming(
 public sealed class ThumbnailViewerControl : UserControl
 {
     private ViewerSession _session;
+    private CancellationTokenSource? _observationCancellation;
+    private Task? _observationTask;
+    private bool _attachedForObservation;
     private readonly ListBox _rows;
     private readonly object _bitmapReleaseGate = new();
     private readonly HashSet<Task> _pendingBitmapReleases = [];
@@ -202,6 +205,8 @@ public sealed class ThumbnailViewerControl : UserControl
         AttachedToVisualTree += OnAttachedToVisualTree;
         DetachedFromVisualTree += (_, _) =>
         {
+            _attachedForObservation = false;
+            StopObservation();
             CancelLookahead();
             StopScrollTracking();
         };
@@ -327,6 +332,7 @@ public sealed class ThumbnailViewerControl : UserControl
         // Terminal shell teardown must detach realized rows synchronously.
         // Relying only on visual-tree event delivery leaves a timing window
         // where tile decode/file work can outlive the owning window.
+        StopObservation();
         CancelPendingAssetFocus();
         CancelLookahead();
         _rows.ItemsSource = null;
@@ -337,6 +343,7 @@ public sealed class ThumbnailViewerControl : UserControl
 
     public async Task PrepareForSessionRebindAsync()
     {
+        StopObservation();
         CancelPendingAssetFocus();
         CancelLookahead();
         _rows.ItemsSource = null;
@@ -351,7 +358,9 @@ public sealed class ThumbnailViewerControl : UserControl
     {
         ArgumentNullException.ThrowIfNull(session);
 
+        StopObservation();
         _session = session;
+        StartObservation();
         _selection.Clear();
         _selectedIndex = -1;
         _selectionAnchor = -1;
@@ -1203,6 +1212,79 @@ public sealed class ThumbnailViewerControl : UserControl
         _compositor =
             ElementComposition.GetElementVisual(this)?.Compositor
             ?? _compositor;
+        _attachedForObservation = true;
+        StartObservation();
+    }
+
+    private void StartObservation()
+    {
+        if (!_attachedForObservation || !_session.CanObserveChanges
+            || _observationCancellation is not null
+            || _session.ObservationEpoch is not long epoch)
+            return;
+
+        var cancellation = new CancellationTokenSource();
+        _observationCancellation = cancellation;
+        _observationTask = ObserveSessionEpochAsync(_session, epoch, cancellation.Token);
+        // Attachment may race an already advanced epoch. Only the existing
+        // stale descriptors/attached children need retirement on this edge.
+        InvalidateObservedPresentations(_session, cancelLookahead: false);
+    }
+
+    private void StopObservation()
+    {
+        if (_observationCancellation is not { } cancellation
+            || _observationTask is not { } task)
+            return;
+
+        _observationCancellation = null;
+        _observationTask = null;
+        cancellation.Cancel();
+        TrackTileLoad(RetireObservationAsync(task, cancellation));
+    }
+
+    private static async Task RetireObservationAsync(Task task, CancellationTokenSource cancellation)
+    {
+        try { await task.ConfigureAwait(false); }
+        finally { cancellation.Dispose(); }
+    }
+
+    private async Task ObserveSessionEpochAsync(ViewerSession session, long epoch, CancellationToken token)
+    {
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                epoch = await session.WaitForObservationChangeAsync(epoch, token).ConfigureAwait(false);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (!token.IsCancellationRequested && ReferenceEquals(_session, session))
+                    {
+                        epoch = session.ObservationEpoch ?? epoch;
+                        InvalidateObservedPresentations(session);
+                    }
+                });
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+    }
+
+    private void InvalidateObservedPresentations(ViewerSession session, bool cancelLookahead = true)
+    {
+        if (cancelLookahead) CancelLookahead();
+        foreach (var pair in _warmPresentations.ToArray())
+        {
+            if (!session.IsObservationCurrent(pair.Value.SessionObservationEpoch))
+            {
+                _warmPresentations.Remove(pair.Key);
+                _warmPresentationLru.Remove(pair.Value.Node);
+            }
+        }
+
+        foreach (var tile in this.GetVisualDescendants().OfType<ViewerTileControl>().ToArray())
+            tile.InvalidateObservation(session);
     }
 
     private void RememberWarmPresentation(
@@ -1210,6 +1292,7 @@ public sealed class ThumbnailViewerControl : UserControl
         ViewerAsset asset,
         ViewerThumbnail thumbnail)
     {
+        if (!_session.IsObservationCurrent(thumbnail.SessionObservationEpoch)) return;
         if (thumbnail.SourceUnavailable)
         {
             if (_warmPresentations.Remove(index, out var unverified))
@@ -1238,7 +1321,8 @@ public sealed class ThumbnailViewerControl : UserControl
             new WarmPresentation(
                 asset,
                 cacheIdentity,
-                node);
+                node,
+                thumbnail.SessionObservationEpoch);
 
         while (_warmPresentations.Count
                > WarmPresentationLimit)
@@ -1267,6 +1351,13 @@ public sealed class ThumbnailViewerControl : UserControl
             return;
         }
 
+        if (!SameSource(existing.Asset, asset) || !_session.IsObservationCurrent(existing.SessionObservationEpoch))
+        {
+            _warmPresentations.Remove(index);
+            _warmPresentationLru.Remove(existing.Node);
+            return;
+        }
+
         _warmPresentations[index] =
             existing with
             {
@@ -1274,11 +1365,17 @@ public sealed class ThumbnailViewerControl : UserControl
             };
     }
 
+    private static bool SameSource(ViewerAsset a, ViewerAsset b) =>
+        a.Id == b.Id && a.SourceRevision == b.SourceRevision && a.FileSize == b.FileSize
+        && a.ModifiedAtUtcTicks == b.ModifiedAtUtcTicks && a.RelativePath == b.RelativePath;
+
     private bool TryAcquireWarmPresentation(
         long index,
         out ViewerAsset asset,
-        out DecodedBitmapLease lease)
+        out DecodedBitmapLease lease,
+        out long? observationEpoch)
     {
+        observationEpoch = null;
         asset = null!;
         lease = null!;
         _warmPresentationLookups++;
@@ -1288,6 +1385,14 @@ public sealed class ThumbnailViewerControl : UserControl
                 out var existing))
         {
             _warmPresentationMissingDescriptors++;
+            return false;
+        }
+
+        if (!_session.IsObservationCurrent(existing.SessionObservationEpoch))
+        {
+            _warmPresentationMissingDescriptors++;
+            _warmPresentations.Remove(index);
+            _warmPresentationLru.Remove(existing.Node);
             return false;
         }
 
@@ -1316,7 +1421,16 @@ public sealed class ThumbnailViewerControl : UserControl
                 Node = node
             };
 
+        if (!_session.IsObservationCurrent(existing.SessionObservationEpoch))
+        {
+            _warmPresentationMissingDescriptors++;
+            acquired.Dispose();
+            _warmPresentations.Remove(index);
+            _warmPresentationLru.Remove(node);
+            return false;
+        }
         _warmPresentationHits++;
+        observationEpoch = existing.SessionObservationEpoch;
         asset = existing.Asset;
         lease = acquired;
         return true;
@@ -3056,7 +3170,8 @@ public sealed class ThumbnailViewerControl : UserControl
         for (var index = start; index < end; index++)
         {
             if (_warmPresentations.TryGetValue(
-                    index, out var warm))
+                    index, out var warm)
+                && session.IsObservationCurrent(warm.SessionObservationEpoch))
             {
                 if (session.BitmapCache.TryAcquireExistingByCacheIdentity(
                         warm.CacheIdentity, out var lease)
@@ -3127,6 +3242,7 @@ public sealed class ThumbnailViewerControl : UserControl
                 asset,
                 ViewerThumbnailPriority.Background,
                 cancellationToken).ConfigureAwait(false);
+            if (!session.IsObservationCurrent(thumbnail.SessionObservationEpoch)) return;
             lease = await session.BitmapCache.AcquireAsync(
                 thumbnail,
                 cancellationToken).ConfigureAwait(false);
@@ -3138,7 +3254,8 @@ public sealed class ThumbnailViewerControl : UserControl
                 () =>
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (ReferenceEquals(_session, session))
+                    if (ReferenceEquals(_session, session)
+                        && session.IsObservationCurrent(thumbnail.SessionObservationEpoch))
                     {
                         RememberWarmPresentation(
                             index,
@@ -3257,6 +3374,10 @@ public sealed class ThumbnailViewerControl : UserControl
         private string? _failureReason;
         private bool _isReady;
         private bool _isLoading;
+        private bool _isAttached;
+        private long? _pendingObservationEpoch;
+        private long? _presentedObservationEpoch;
+        private long? _retriedStaleObservationEpoch;
         private long _loadStartedAt;
         public ViewerReadyTileTiming? ReadyTimingForDiagnostics { get; private set; }
         private bool _hovered;
@@ -3478,6 +3599,7 @@ public sealed class ThumbnailViewerControl : UserControl
 
         private void OnAttached(object? sender, VisualTreeAttachmentEventArgs e)
         {
+            _isAttached = true;
             _owner.SelectionChanged += OnSelectionChanged;
             UpdateSelection();
             _owner.CompletePendingAssetFocus(this);
@@ -3487,6 +3609,7 @@ public sealed class ThumbnailViewerControl : UserControl
 
         private void OnDetached(object? sender, VisualTreeAttachmentEventArgs e)
         {
+            _isAttached = false;
             _owner.SelectionChanged -= OnSelectionChanged;
             _session.NotifyTileDetached();
             CancelLoad();
@@ -3846,11 +3969,39 @@ public sealed class ThumbnailViewerControl : UserControl
             _gridLayers!.Children.Add(badge);
         }
 
+        internal void InvalidateObservation(ViewerSession session)
+        {
+            if (!_isAttached || !ReferenceEquals(_session, session)) return;
+            if (!session.IsObservationCurrent(_presentedObservationEpoch)
+                || (_isLoading && !session.IsObservationCurrent(_pendingObservationEpoch)))
+                StartLoad();
+        }
+
+        private void RejectStaleObservation(CancellationToken token)
+        {
+            if (token.IsCancellationRequested || !_isAttached) return;
+            var current = _session.ObservationEpoch;
+            if (!_session.IsObservationCurrent(_pendingObservationEpoch)
+                || (current.HasValue && current != _retriedStaleObservationEpoch))
+            {
+                _retriedStaleObservationEpoch = current;
+                StartLoad();
+                return;
+            }
+            // A provider must not keep returning retired proof under the
+            // same current request epoch. Fail closed rather than repeatedly
+            // scheduling the same work or leaving a permanent loading tile.
+            var failure = new IOException("Thumbnail source observation expired.");
+            _session.NotifyTileLoadFailed(failure);
+            ShowFailure(failure);
+        }
+
         private void StartLoad()
         {
             CancelLoad();
             ClearFailure();
             _isLoading = true;
+            _pendingObservationEpoch = _session.ObservationEpoch;
             _loadStartedAt = Stopwatch.GetTimestamp();
             _owner._tileLoadsStarted++;
             _loadCancellation =
@@ -3861,8 +4012,10 @@ public sealed class ThumbnailViewerControl : UserControl
             if (_owner.TryAcquireWarmPresentation(
                     _index,
                     out var warmAsset,
-                    out var warmLease))
+                    out var warmLease,
+                    out var observationEpoch))
             {
+                _presentedObservationEpoch = observationEpoch;
                 _asset = warmAsset;
                 ReplaceBitmapLease(
                     warmLease);
@@ -3904,6 +4057,8 @@ public sealed class ThumbnailViewerControl : UserControl
             _loadCancellation?.Cancel();
             _loadCancellation?.Dispose();
             _loadCancellation = null;
+            _pendingObservationEpoch = null;
+            _presentedObservationEpoch = null;
             ReadyTimingForDiagnostics = null;
             _isLoading = false;
 
@@ -4137,6 +4292,7 @@ public sealed class ThumbnailViewerControl : UserControl
             }
 
             _isReady = true;
+            _retriedStaleObservationEpoch = null;
             _session.NotifyTileReady();
         }
 
@@ -4156,10 +4312,15 @@ public sealed class ThumbnailViewerControl : UserControl
                     {
                         cancellationToken
                             .ThrowIfCancellationRequested();
+                        if (_asset is not { } warmAsset || !SameSource(warmAsset, asset)
+                            || !_session.IsObservationCurrent(_presentedObservationEpoch))
+                        {
+                            _owner.UpdateWarmPresentationAsset(_index, asset);
+                            StartLoad();
+                            return;
+                        }
                         _asset = asset;
-                        _owner.UpdateWarmPresentationAsset(
-                            _index,
-                            asset);
+                        _owner.UpdateWarmPresentationAsset(_index, asset);
                         ApplyPresentation(asset);
                     });
             }
@@ -4194,6 +4355,14 @@ public sealed class ThumbnailViewerControl : UserControl
                         cancellationToken)
                         .ConfigureAwait(false);
                 var afterSource = Stopwatch.GetTimestamp();
+                if (!_session.IsObservationCurrent(thumbnail.SessionObservationEpoch))
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        RejectStaleObservation(cancellationToken);
+                    });
+                    return;
+                }
                 lease =
                     await _session.BitmapCache
                         .AcquireAsync(
@@ -4208,8 +4377,14 @@ public sealed class ThumbnailViewerControl : UserControl
                         cancellationToken
                             .ThrowIfCancellationRequested();
 
+                        if (!_session.IsObservationCurrent(thumbnail.SessionObservationEpoch))
+                        {
+                            RejectStaleObservation(cancellationToken);
+                            return;
+                        }
                         var next = lease;
                         lease = null;
+                        _presentedObservationEpoch = thumbnail.SessionObservationEpoch;
                         _asset = asset;
                         ClearFailure();
                         _owner.RememberWarmPresentation(
@@ -4262,7 +4437,10 @@ public sealed class ThumbnailViewerControl : UserControl
             {
                 _session.NotifyTileLoadFailed(exception);
                 await Dispatcher.UIThread.InvokeAsync(
-                    () => ShowFailure(exception));
+                    () =>
+                    {
+                        if (!cancellationToken.IsCancellationRequested) ShowFailure(exception);
+                    });
             }
             finally
             {
@@ -4338,7 +4516,8 @@ public sealed class ThumbnailViewerControl : UserControl
     private sealed record WarmPresentation(
         ViewerAsset Asset,
         string CacheIdentity,
-        LinkedListNode<long> Node);
+        LinkedListNode<long> Node,
+        long? SessionObservationEpoch);
 
     internal readonly record struct ViewerTilePresentation(
         string Primary,

@@ -125,6 +125,7 @@ public sealed record ViewerThumbnail(
     ViewerThumbnailSourceTimings? SourceTimings = null)
 {
     public bool SourceUnavailable { get; init; }
+    public long? SessionObservationEpoch { get; init; }
 }
 
 public interface IViewerPageSource
@@ -159,6 +160,14 @@ public interface IViewerThumbnailProvider
         ViewerAsset asset,
         ViewerThumbnailPriority priority,
         CancellationToken cancellationToken = default);
+}
+
+// Session-only source observations expire when filesystem coverage is lost.
+public interface IViewerThumbnailObservationProvider : IViewerThumbnailProvider
+{
+    long? ObservationEpoch { get; }
+    bool CanObserveChanges { get; }
+    Task<long> WaitForObservationChangeAsync(long observedEpoch, CancellationToken token);
 }
 
 // Optional capability for providers whose admitted Background work can

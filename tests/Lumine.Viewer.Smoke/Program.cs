@@ -18,6 +18,12 @@ internal static class Program
 {
     public static async Task Main()
     {
+        if (Environment.GetEnvironmentVariable("LUMINE_VIEWER_SOURCE_ADMISSION_GATE") == "1")
+        {
+            await ViewerSourceAdmissionSmoke.RunAsync();
+            return;
+        }
+
         var tempRoot = Path.Combine(
             Path.GetTempPath(),
             $"lumine-viewer-smoke-{Guid.NewGuid():N}");
@@ -75,6 +81,7 @@ internal static class Program
             await VerifyAdmittedBackgroundForegroundPromotionAsync(thumbnailPath);
             await VerifyInteractivePromotionAsync(thumbnailPath);
             await VerifyRequestCoalescingAndCancellationAsync(thumbnailPath);
+            await ViewerSourceAdmissionSmoke.RunAsync();
             await VerifyViewerSessionShutdownAsync(thumbnailPath);
             await VerifyHeadlessDetailSessionShutdownAsync(thumbnailPath);
 
@@ -82,6 +89,7 @@ internal static class Program
             await headless.Dispatch(
                 async () =>
                 {
+                    await ObservationEpochSmoke.RunAsync(thumbnailPath);
                     await VerifyDecodedCacheAsync(tempRoot, thumbnailPath);
                     await VerifyDecodedCacheReleaseOrderAsync(thumbnailPath);
                     await VerifyWarmCacheLeaseAsync(thumbnailPath);

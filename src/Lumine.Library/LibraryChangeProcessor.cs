@@ -27,6 +27,11 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
     private long _overflows;
     private long _reconciliations;
     private long _contentObservationEpoch;
+    private readonly object _contentObservationGate = new();
+    private TaskCompletionSource<long>? _contentObservationWaiter;
+    private long _coverageGapVersion;
+    private int _canReuseSessionObservation = 1;
+    private bool _observationPermanentlyFailed;
     private long _reconcileFailures;
     private long _renameOperations;
     private long _deletes;
@@ -74,6 +79,102 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
     // Begin and end of a reconciliation each retire session-only raster proof.
     // Ordinary per-path changes retain the existing source revision contract.
     internal long ContentObservationEpoch => Interlocked.Read(ref _contentObservationEpoch);
+    internal bool CanReuseSessionObservation => Volatile.Read(ref _canReuseSessionObservation) != 0;
+
+    internal Task<long> WaitForContentObservationChangeAsync(long observedEpoch, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        Task<long> signal;
+        lock (_contentObservationGate)
+        {
+            var current = ContentObservationEpoch;
+            if (current != observedEpoch) return Task.FromResult(current);
+            _contentObservationWaiter ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            signal = _contentObservationWaiter.Task;
+        }
+        return signal.WaitAsync(token);
+    }
+
+    private (TaskCompletionSource<long>? Waiter, long Epoch) AdvanceContentObservationLocked()
+    {
+        var epoch = Interlocked.Increment(ref _contentObservationEpoch);
+        var waiter = _contentObservationWaiter;
+        _contentObservationWaiter = null;
+        return (waiter, epoch);
+    }
+
+    private void RequestOverflowReconciliation()
+    {
+        TaskCompletionSource<long>? waiter = null;
+        long epoch = 0;
+        lock (_contentObservationGate)
+        {
+            // Every reported gap invalidates recovery already in progress,
+            // but only a newly requested overflow publishes a wake.
+            _coverageGapVersion++;
+            Volatile.Write(ref _canReuseSessionObservation, 0);
+            if (Interlocked.Exchange(ref _overflowRequested, 1) == 0)
+                (waiter, epoch) = AdvanceContentObservationLocked();
+        }
+        waiter?.TrySetResult(epoch);
+    }
+
+    private void MarkDiscardedObservation()
+    {
+        TaskCompletionSource<long>? waiter;
+        long epoch;
+        lock (_contentObservationGate)
+        {
+            _coverageGapVersion++;
+            Volatile.Write(ref _canReuseSessionObservation, 0);
+            (waiter, epoch) = AdvanceContentObservationLocked();
+        }
+        waiter?.TrySetResult(epoch);
+    }
+
+    private long BeginContentObservationReconciliation()
+    {
+        TaskCompletionSource<long>? waiter;
+        long epoch;
+        long coverageGapVersion;
+        lock (_contentObservationGate)
+        {
+            Volatile.Write(ref _canReuseSessionObservation, 0);
+            coverageGapVersion = _coverageGapVersion;
+            (waiter, epoch) = AdvanceContentObservationLocked();
+        }
+        waiter?.TrySetResult(epoch);
+        return coverageGapVersion;
+    }
+
+    private void EndContentObservationReconciliation(long coverageGapVersion, bool completed)
+    {
+        TaskCompletionSource<long>? waiter;
+        long epoch;
+        lock (_contentObservationGate)
+        {
+            var healthy = completed && !_observationPermanentlyFailed
+                && coverageGapVersion == _coverageGapVersion
+                && Volatile.Read(ref _overflowRequested) == 0;
+            (waiter, epoch) = AdvanceContentObservationLocked();
+            Volatile.Write(ref _canReuseSessionObservation, healthy ? 1 : 0);
+        }
+        waiter?.TrySetResult(epoch);
+    }
+
+    internal void MarkContentObservationFailed()
+    {
+        TaskCompletionSource<long>? waiter;
+        long epoch;
+        lock (_contentObservationGate)
+        {
+            if (_observationPermanentlyFailed) return;
+            _observationPermanentlyFailed = true;
+            Volatile.Write(ref _canReuseSessionObservation, 0);
+            (waiter, epoch) = AdvanceContentObservationLocked();
+        }
+        waiter?.TrySetResult(epoch);
+    }
 
     internal long CatalogChangeVersion => Interlocked.Read(ref _catalogChangeVersion);
 
@@ -205,7 +306,7 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
 
             if (change.Kind == DirectoryChangeKind.Overflow)
             {
-                Interlocked.Exchange(ref _overflowRequested, 1);
+                RequestOverflowReconciliation();
                 Interlocked.Increment(ref _overflows);
 
                 if (_queue.Writer.TryWrite(change))
@@ -222,7 +323,7 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
             }
             else if (Volatile.Read(ref _disposeStarted) == 0)
             {
-                Interlocked.Exchange(ref _overflowRequested, 1);
+                RequestOverflowReconciliation();
                 Interlocked.Increment(ref _overflows);
             }
         }
@@ -352,6 +453,7 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
                 if (coalesced.Count >= CoalesceCapacity)
                 {
                     Interlocked.Increment(ref _overflows);
+                    MarkDiscardedObservation();
                     coalesced.Clear();
                     DrainQueue();
                     await ReconcileAsync(cancellationToken).ConfigureAwait(false);
@@ -376,6 +478,7 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
                 if (coalesced.Count >= CoalesceCapacity)
                 {
                     Interlocked.Increment(ref _overflows);
+                    MarkDiscardedObservation();
                     coalesced.Clear();
                     DrainQueue();
                     await ReconcileAsync(cancellationToken).ConfigureAwait(false);
@@ -391,6 +494,7 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
 
             if (requiresReconcile)
             {
+                MarkDiscardedObservation();
                 DrainQueue();
                 await ReconcileAsync(cancellationToken).ConfigureAwait(false);
             }
@@ -846,7 +950,8 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _reconciliations);
-        Interlocked.Increment(ref _contentObservationEpoch);
+        var coverageGapVersion = BeginContentObservationReconciliation();
+        var completed = false;
 
         try
         {
@@ -861,6 +966,7 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
             }
 
             SignalContentVerificationRequest();
+            completed = true;
             return result;
         }
         catch
@@ -877,7 +983,7 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
         finally
         {
             // Retire even a render started during this reconciliation.
-            Interlocked.Increment(ref _contentObservationEpoch);
+            EndContentObservationReconciliation(coverageGapVersion, completed);
             // Reconciliation can change catalog rows without any event path.
             SignalCatalogChange();
         }

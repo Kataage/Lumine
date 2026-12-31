@@ -1145,6 +1145,8 @@ try
         && FileSourceIdentityProbe.IsValid(persisted.SourceIdentity),
         "Image source technical metadata was not persisted through the App composition boundary.");
 
+    await ViewerMetadataPromotionSmoke.RunAsync(root, sourcePath);
+
     // Exercise actual PNG decoding -> production ImageViewerThumbnailProvider
     // -> background-only coalescer -> guarded SQLite metadata durability.
     // Separate scratch library prevents changing the existing smoke fixture's

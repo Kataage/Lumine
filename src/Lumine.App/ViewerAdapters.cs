@@ -311,9 +311,10 @@ internal sealed class LibraryViewerQueryPageSource : IViewerPageSource, IDisposa
         };
 }
 
-internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailProvider
+internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailProvider, IViewerThumbnailObservationProvider
 {
     private readonly ThumbnailPipeline _pipeline;
+    private readonly WindowsLibrarySyncSession? _syncSession;
     private readonly string _libraryRoot;
     private readonly string _libraryRootPrefix;
     private readonly LibraryService? _library;
@@ -334,8 +335,10 @@ internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailP
         ThumbnailPipeline pipeline,
         string libraryRoot,
         LibraryService? library,
-        long libraryId)
+        long libraryId,
+        WindowsLibrarySyncSession? syncSession = null)
     {
+        _syncSession = syncSession;
         _pipeline = pipeline ?? throw new ArgumentNullException(nameof(pipeline));
         ArgumentException.ThrowIfNullOrWhiteSpace(libraryRoot);
 
@@ -353,6 +356,15 @@ internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailP
                 Path.AltDirectorySeparatorChar)
             + Path.DirectorySeparatorChar;
     }
+
+    public long? ObservationEpoch => _pipeline.StorageMode == ThumbnailStorageMode.MemoryOnly
+        ? _pipeline.MemoryObservationEpoch : null;
+
+    public bool CanObserveChanges => ObservationEpoch.HasValue && _syncSession is not null;
+
+    public Task<long> WaitForObservationChangeAsync(long observedEpoch, CancellationToken token) =>
+        (_syncSession ?? throw new InvalidOperationException("No observation source."))
+            .WaitForContentObservationChangeAsync(observedEpoch, token);
 
     public ValueTask<ViewerThumbnail> RequestAsync(
         ViewerAsset asset,
@@ -430,7 +442,8 @@ internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailP
                     timings.RenderEncodeMilliseconds)
                 : null)
         {
-            SourceUnavailable = result.SourceUnavailable
+            SourceUnavailable = result.SourceUnavailable,
+            SessionObservationEpoch = result.SessionObservationEpoch
         };
     }
 }
@@ -794,8 +807,9 @@ internal static class ViewerImageMetadataBridge
                     current,
                     sourcePath,
                     result.SourceMetadata,
-                    cancellationToken,
-                    preferBatch: priority == ThumbnailPriority.Background)
+                    preferBatch: priority == ThumbnailPriority.Background,
+                    foregroundPromotionToken: foregroundPromotionToken,
+                    cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
 
                 return (result, current);
@@ -896,14 +910,26 @@ internal static class ViewerImageMetadataBridge
             "Source identity changed repeatedly after DB catch-up and source-revision repair.");
     }
 
-    public static async ValueTask PersistAsync(
+    public static ValueTask PersistAsync(
         LibraryService? library,
         long libraryId,
         ViewerAsset asset,
         string sourcePath,
         SourceTechnicalMetadata? metadata,
         CancellationToken cancellationToken,
-        bool preferBatch = false)
+        bool preferBatch = false) =>
+        PersistAsync(library, libraryId, asset, sourcePath, metadata,
+            preferBatch, default, cancellationToken);
+
+    private static async ValueTask PersistAsync(
+        LibraryService? library,
+        long libraryId,
+        ViewerAsset asset,
+        string sourcePath,
+        SourceTechnicalMetadata? metadata,
+        bool preferBatch,
+        CancellationToken foregroundPromotionToken,
+        CancellationToken cancellationToken)
     {
         if (library is null || metadata is null)
         {
@@ -945,7 +971,6 @@ internal static class ViewerImageMetadataBridge
         // The LRU read and in-flight election are atomic, preventing two
         // same-source requests from crossing the check/start-write gap.
         // Partition by route so foreground does not await batch coalescing.
-        var flightKey = (Key: key, PreferBatch: preferBatch);
         var technical = new AssetTechnicalMetadata(
             metadata.Width,
             metadata.Height,
@@ -962,6 +987,7 @@ internal static class ViewerImageMetadataBridge
         {
             Task<bool>? joining = null;
             TaskCompletionSource<bool>? owner = null;
+            (PersistedMetadataKey Key, bool PreferBatch) flightKey;
             lock (PersistedMetadataGate)
             {
                 if (IsRememberedLocked(key))
@@ -969,6 +995,12 @@ internal static class ViewerImageMetadataBridge
                     return;
                 }
 
+                // The same source request may have become visible while the
+                // native thumbnail was pending. Decide at ownership election,
+                // not from the original admission priority. Once a route owns
+                // a write (or a waiter joins it), keep that route through
+                // completion; a late promotion cannot start a second COMMIT.
+                flightKey = (key, preferBatch && !foregroundPromotionToken.IsCancellationRequested);
                 if (InFlightMetadataWrites.TryGetValue(flightKey, out var pending))
                 {
                     joining = pending.Task;
@@ -999,7 +1031,7 @@ internal static class ViewerImageMetadataBridge
             try
             {
                 bool persisted;
-                if (preferBatch)
+                if (flightKey.PreferBatch)
                 {
                     persisted = await ViewerTechnicalMetadataBatcher.For(library)
                         .WriteAsync(

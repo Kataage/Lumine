@@ -81,6 +81,11 @@ public sealed class WindowsLibrarySyncSession : IAsyncDisposable
 
     public long ContentObservationEpoch => _processor.ContentObservationEpoch;
 
+    public bool CanReuseSessionObservation => _processor.CanReuseSessionObservation;
+
+    public Task<long> WaitForContentObservationChangeAsync(long observedEpoch, CancellationToken token) =>
+        _processor.WaitForContentObservationChangeAsync(observedEpoch, token);
+
     public Task<long> WaitForCatalogChangeAsync(long observedVersion, CancellationToken token) =>
         _processor.WaitForCatalogChangeAsync(observedVersion, token);
 
@@ -215,6 +220,8 @@ public sealed class WindowsLibrarySyncSession : IAsyncDisposable
         }
         catch (Exception exception)
         {
+            // Stop admitting ephemeral proof before awaiting durable recovery state.
+            _processor.MarkContentObservationFailed();
             await _repository.MarkReconcileRequiredAsync(
                 _libraryId,
                 $"Filesystem synchronization failed: {exception.GetType().Name}: {exception.Message}")

@@ -459,7 +459,8 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
                 ThumbnailPipelineOptions.FromResourcePolicy(
                     resourcePolicy,
                     thumbnailStorageMode,
-                    () => syncSession.ContentObservationEpoch));
+                    () => syncSession.ContentObservationEpoch,
+                    () => syncSession.CanReuseSessionObservation));
 
             var viewerOptions =
                 ViewerOptions.FromResourcePolicy(
@@ -486,7 +487,8 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
                     pipeline,
                     normalizedRoot,
                     libraryService,
-                    library.Id);
+                    library.Id,
+                    syncSession);
             var detailProvider =
                 new ImageViewerDetailProvider(
                     pipeline,
@@ -823,7 +825,8 @@ internal sealed class CoreViewerRuntime : IAsyncDisposable
                     _thumbnailPipeline,
                     LibraryRoot,
                     LibraryService,
-                    Library.Id);
+                    Library.Id,
+                    _syncSession);
             var detailProvider =
                 new ImageViewerDetailProvider(
                     _thumbnailPipeline,
