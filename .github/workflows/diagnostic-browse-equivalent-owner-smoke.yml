@@ -1,0 +1,30 @@
+name: diagnostic-browse-equivalent-owner-smoke
+on:
+  push:
+    branches: [diagnostic/805-browse-equivalent-owner-smoke-dec31, diagnostic/805-browse-equivalent-owner-negative-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-browse-equivalent-owner:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict App build and unchanged visual App smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet build tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict App smoke build failed.' }
+          dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-build -- --visual-output=artifacts/visual-regression
+          if ($LASTEXITCODE -ne 0) { throw 'App smoke failed.' }
+      - name: Upload UI evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browse-equivalent-owner-visual-evidence
+          path: artifacts/visual-regression/**
+          if-no-files-found: ignore
