@@ -61,6 +61,9 @@ internal static class SimilarityRegistrationUiSmoke
             Require(list.Items.Count==1&&list.Items[0]?.ToString()?.Contains("shifted.bmp",StringComparison.Ordinal)==true,"actual same-size candidate");
             list.SelectedIndex=0;
             await Until(()=>registration.IsEnabled,"selected candidate not enabled");
+            list.BringIntoView();
+            await Until(()=>list.GetVisualDescendants().OfType<ListBoxItem>().Any(item=>item.IsSelected),
+                "selected candidate visual row realized before contrast measurement");
             var selectedRow=SimilarityCandidateLimitUiSmoke.SelectedRow(list);
             selectedRow.BringIntoView();
             await Until(()=>selectedRow.TranslatePoint(new Avalonia.Point(12,10),window) is { } point
