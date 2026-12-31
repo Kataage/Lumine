@@ -1910,6 +1910,16 @@ try
     await using var headless = HeadlessUnitTestSession.StartNew(
         typeof(AppAdapterSmokeApplication));
 
+    if (Environment.GetEnvironmentVariable("LUMINE_RUNTIME_MONITOR_STATUS_SMOKE") == "1")
+    {
+        await headless.Dispatch(async () =>
+        {
+            await RuntimeMonitoringStatusSmoke.RunAsync(root);
+            return 0;
+        }, CancellationToken.None);
+        return;
+    }
+
     await headless.Dispatch(async () =>
     {
         await RuntimeMonitoringStatusSmoke.RunAsync(root);

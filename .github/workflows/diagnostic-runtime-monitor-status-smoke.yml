@@ -1,0 +1,24 @@
+name: diagnostic-runtime-monitor-status-smoke
+on:
+  push:
+    branches: [diagnostic/805-runtime-monitor-status-smoke-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-runtime-monitor-status:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict mounted MainWindow monitor status smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet build tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict App smoke build failed.' }
+          $env:LUMINE_RUNTIME_MONITOR_STATUS_SMOKE = '1'
+          dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw 'Runtime monitor status smoke failed.' }
