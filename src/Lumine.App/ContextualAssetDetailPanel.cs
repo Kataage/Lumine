@@ -132,6 +132,7 @@ internal sealed class ContextualAssetDetailPanel : UserControl
     internal Func<ViewerSession, ViewerAsset, CancellationToken, Task<ViewerThumbnail>>?
         InspectorThumbnailLookupForSmoke { get; set; }
     internal long? PreviewObservationEpochForSmoke => _previewPresentedEpoch;
+    internal string PreviewStateForSmoke => FormattableString.Invariant($"asset={_assetId}; scopeAsset={_previewAsset?.Id}; scopeSessionCurrent={ReferenceEquals(_previewSession, _runtime.ViewerSession)}; previewVersion={_previewVersion}; attempt={_previewRequestTask?.Status}; attemptCancelled={_previewRequestCancellation?.IsCancellationRequested}; lease={_previewLease is not null}; hasPreview={HasPreview}; status={_previewStatus.Text}");
     private Compositor? _compositor;
     private Exception? _previewReleaseFailure;
     private CancellationTokenSource? _loadCancellation;

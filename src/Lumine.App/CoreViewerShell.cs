@@ -75,6 +75,16 @@ internal sealed class CoreViewerShell : UserControl
     private CancellationTokenSource? _contextDetailLoadCancellation;
     private Task? _contextDetailLoadTask;
     private TaskCompletionSource? _queryRebindCompletion;
+    private readonly Queue<string> _inspectorTrace = new();
+    private static readonly bool InspectorTraceEnabled = Environment.GetEnvironmentVariable("LUMINE_INSPECTOR_OWNERSHIP_TRACE") == "1";
+    internal string InspectorOwnershipTraceForSmoke => string.Join(" | ", _inspectorTrace);
+    internal string InspectorOwnershipStateForSmoke => FormattableString.Invariant($"selected={_grid.SelectedAssetIndex}; count={_runtime.AssetCount}; panelAsset={_contextDetail.AssetId}; loadIndex={_contextDetailLoadIndex}; version={_contextDetailLoadVersion}; loadTask={_contextDetailLoadTask?.Status}; cancelled={_contextDetailLoadCancellation?.IsCancellationRequested}; rebind={_queryRebindCompletion is not null}; panel={_contextDetail.PreviewStateForSmoke}");
+    private void InspectorTrace(string message)
+    {
+        if (!InspectorTraceEnabled) return;
+        if (_inspectorTrace.Count >= 48) _inspectorTrace.Dequeue();
+        _inspectorTrace.Enqueue(message);
+    }
 
     // Allows a mounted regression to control completion order of real asset lookups.
     internal Func<ViewerSession, long, CancellationToken, ValueTask<ViewerAsset>>?
@@ -870,6 +880,7 @@ internal sealed class CoreViewerShell : UserControl
         if (_queryRebindCompletion is not null)
             throw new InvalidOperationException("A Viewer query rebind is already in progress.");
         _queryRebindCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (InspectorTraceEnabled) InspectorTrace($"prepare: {InspectorOwnershipStateForSmoke}");
         try { return await PrepareForQueryChangeCoreAsync(); }
         catch { EndQueryRebind(); throw; }
     }
@@ -879,6 +890,7 @@ internal sealed class CoreViewerShell : UserControl
         var completion = _queryRebindCompletion;
         _queryRebindCompletion = null;
         completion?.TrySetResult();
+        if (InspectorTraceEnabled) InspectorTrace($"end-rebind: {InspectorOwnershipStateForSmoke}");
     }
 
     private async Task<CoreViewerQueryUiState> PrepareForQueryChangeCoreAsync()
@@ -965,6 +977,7 @@ internal sealed class CoreViewerShell : UserControl
         CoreViewerQueryUiState state,
         IReadOnlyDictionary<long, long> assetIndices)
     {
+        if (InspectorTraceEnabled) InspectorTrace($"complete-enter: {InspectorOwnershipStateForSmoke}; savedPrimary={state.PrimaryAssetId}");
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(assetIndices);
 
@@ -1060,6 +1073,7 @@ internal sealed class CoreViewerShell : UserControl
     internal async Task ShowContextDetailAsync(
         bool focusSelectedTab = false)
     {
+        if (InspectorTraceEnabled) InspectorTrace($"show-enter: {InspectorOwnershipStateForSmoke}");
         // The detail editor must be fully on screen as soon as it opens.
         // An animated 200ms translate previously placed Save/Cancel and
         // tabs outside the canvas while they were already interactive;
@@ -1121,6 +1135,7 @@ internal sealed class CoreViewerShell : UserControl
         }
 
         await LoadContextDetailAsync(selectedIndex, reuseCompleted: waitedForRebind);
+        if (InspectorTraceEnabled) InspectorTrace($"show-exit: {InspectorOwnershipStateForSmoke}");
     }
 
     internal void HideContextDetail(
@@ -1349,8 +1364,9 @@ internal sealed class CoreViewerShell : UserControl
             KeyModifiers.None);
     }
 
-    private void InvalidateContextDetailLoad()
+    private void InvalidateContextDetailLoad([System.Runtime.CompilerServices.CallerMemberName] string caller = "")
     {
+        if (InspectorTraceEnabled) InspectorTrace($"invalidate({caller}): {InspectorOwnershipStateForSmoke}");
         _contextDetail.InvalidateGenerationReuse();
         _contextDetail.InvalidatePreview();
         _contextDetailLoadVersion++;
@@ -1373,6 +1389,7 @@ internal sealed class CoreViewerShell : UserControl
 
     private Task LoadContextDetailAsync(long index, bool forceReload = false, bool reuseCompleted = false)
     {
+        if (InspectorTraceEnabled) InspectorTrace($"load-enter index={index} force={forceReload} reuse={reuseCompleted}: {InspectorOwnershipStateForSmoke}");
         if (_detached || !_contextSurface.IsVisible
             || _grid.SelectedAssetIndex != index)
             return Task.CompletedTask;
@@ -1461,8 +1478,10 @@ internal sealed class CoreViewerShell : UserControl
                 : await session.GetAssetAsync(index, token);
             // Old index lookups can complete after a newer selection or
             // query rebind. They must never start a replacement panel load.
+            if (InspectorTraceEnabled) InspectorTrace($"lookup-done id={asset.Id} current={IsCurrent()}: {InspectorOwnershipStateForSmoke}");
             if (IsCurrent())
                 await _contextDetail.ShowAssetAsync(asset, token);
+            if (InspectorTraceEnabled) InspectorTrace($"load-owned-exit id={asset.Id}: {InspectorOwnershipStateForSmoke}");
         }
         catch (OperationCanceledException)
         {
@@ -2858,6 +2877,7 @@ internal sealed class CoreViewerShell : UserControl
         var preserveRestoredInspectorDraft =
             _preserveInspectorDraftDuringQueryRestore;
         var selectionVersion = ++_selectionEventVersion;
+        if (InspectorTraceEnabled) InspectorTrace($"selection-change primary={selection.PrimaryIndex}: {InspectorOwnershipStateForSmoke}");
         if (_contextDetailLoadIndex != selection.PrimaryIndex)
             InvalidateContextDetailLoad();
         var isBulk =

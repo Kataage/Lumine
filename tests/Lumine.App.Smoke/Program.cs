@@ -15261,7 +15261,7 @@ try
                                     $"tabScroll={window.CurrentShell.ContextDetail.TabPagesHaveIndependentScrollStateForSmoke}, " +
                                     $"saveDocked={window.CurrentShell.ContextDetail.SaveActionsDockedForSmoke}, " +
                                     $"saveContained={window.CurrentShell.ContextDetail.SaveActionButtonsContainedForSmoke}, " +
-                                    $"footer={window.CurrentShell.ContextDetail.ContextualFooterLayoutForSmoke}.");
+                                    $"footer={window.CurrentShell.ContextDetail.ContextualFooterLayoutForSmoke}. ownership={window.CurrentShell.InspectorOwnershipStateForSmoke}; trace={window.CurrentShell.InspectorOwnershipTraceForSmoke}");
 
                                 if (!window.CurrentShell.IsInspectorPinnedForSmoke)
                                 {
