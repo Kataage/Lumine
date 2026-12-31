@@ -435,11 +435,8 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
             CoalesceCapacity,
             StringComparer.OrdinalIgnoreCase);
 
-        while (true)
+        while (await _queue.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            // A second overflow can be published while the first drain
-            // removes its sentinel. Consume pending flags even when there
-            // are no further queue items to wake WaitToReadAsync.
             if (Interlocked.Exchange(ref _overflowRequested, 0) != 0)
             {
                 // Discard events known to precede the overflow, then reconcile.
@@ -450,13 +447,6 @@ public sealed class LibraryChangeProcessor : IAsyncDisposable
                 await ReconcileAsync(cancellationToken).ConfigureAwait(false);
                 continue;
             }
-
-            if (!await _queue.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
-                break;
-            // A producer may have requested recovery while the reader was
-            // asleep. Re-enter the flag path before applying any event.
-            if (Volatile.Read(ref _overflowRequested) != 0)
-                continue;
 
             coalesced.Clear();
 
