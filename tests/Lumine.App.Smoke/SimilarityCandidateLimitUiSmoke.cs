@@ -4,6 +4,7 @@ using System.Text;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
+using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
@@ -210,6 +211,9 @@ internal static class SimilarityCandidateLimitUiSmoke
                 && buttons[0].Classes.Contains("lumine-primary")&&buttons.Skip(1).All(b=>b.Classes.Contains("lumine-secondary")),
                 "mode order and primary hierarchy preserved");
             var help=narrowWindow.GetVisualDescendants().OfType<Expander>().Single(e=>AutomationProperties.GetName(e)=="背景違い・変形仮説の詳しい説明");
+            var header=help.Header as TextBlock??throw new InvalidOperationException("Disclosure header is not scalable text.");
+            Require(Math.Abs(header.FontSize-LumineDesign.BodyFontSize)<0.01&&header.TextWrapping==TextWrapping.Wrap
+                &&AutomationProperties.GetName(help)==header.Text,"disclosure header text scales and retains full automation name");
             Require(!help.IsExpanded&&narrowWindow.GetVisualDescendants().OfType<TextBlock>().Any(c=>
                 c.Text?.Contains("距離0は画素やバイト列の一致を証明しません",StringComparison.Ordinal)==true)
                 &&narrowWindow.GetVisualDescendants().OfType<TextBlock>().Any(c=>
@@ -242,8 +246,25 @@ internal static class SimilarityCandidateLimitUiSmoke
             selectedRow.BringIntoView();
             await Task.Delay(20);
             double narrowContrast=SelectedContrast(narrowList,LumineDesign.InteractionSelectedColor);
+            var selectedLabel=selectedRow.GetVisualDescendants().OfType<TextBlock>()
+                .Single(c=>c.Text==selectedRow.Content?.ToString());
+            Require(Math.Abs(selectedLabel.FontSize-LumineDesign.BodyFontSize)<0.01
+                && selectedLabel.TextWrapping==TextWrapping.Wrap&&selectedLabel.MaxLines==3
+                &&selectedLabel.TextTrimming==TextTrimming.CharacterEllipsis
+                &&AutomationProperties.GetName(selectedLabel)==selectedLabel.Text
+                &&Equals(ToolTip.GetTip(selectedLabel),selectedLabel.Text),
+                "selected candidate scales and long labels keep full accessible/tooltip text");
             capture(narrowWindow,"similarity-selected-narrow-text225");
-            Console.WriteLine(FormattableString.Invariant($"[similarity-selected-contrast] narrow225={narrowContrast:F3}:1"));
+            Console.WriteLine(FormattableString.Invariant($"[similarity-selected-contrast] narrow225={narrowContrast:F3}:1; rowFont={selectedLabel.FontSize:F1}; disclosureFont={header.FontSize:F1}"));
+            var firstRow=narrowList.Items[0]?.ToString();
+            Require(selectedRow.Focus(NavigationMethod.Tab,KeyModifiers.None),"narrow scaled candidate keyboard focus");
+            selectedRow.RaiseEvent(new KeyEventArgs{RoutedEvent=InputElement.KeyDownEvent,Key=Key.Down});
+            await Until(()=>narrowList.SelectedIndex==1,"narrow scaled list keyboard navigation");
+            var nextNarrow=narrowWindow.GetVisualDescendants().OfType<Button>().Single(b=>b.Content as string=="次の候補ページ");
+            Require(nextNarrow.IsEnabled,"narrow scaled pagination available");
+            nextNarrow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(()=>nextNarrow.IsEnabled&&narrowList.Items.Count==64&&narrowList.Items[0]?.ToString()!=firstRow
+                &&narrowList.SelectedIndex==-1,"narrow scaled list pagination retains selection semantics");
             Console.WriteLine("[similarity-search-hierarchy] narrow 225% inputs, mode order, concise warnings, full disclosure verified");
         }
         finally

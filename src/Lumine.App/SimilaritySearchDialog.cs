@@ -2,6 +2,7 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Lumine.Core.Similarity;
@@ -146,7 +147,7 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
         body.Children.Add(Text("背景違い候補は通常の類似順位とは別で、完全一致を示しません。変形仮説は派生の証明ではありません。"));
         var searchHelp=new Expander
         {
-            Header="背景違い・変形仮説の詳しい説明",
+            Header=Text("背景違い・変形仮説の詳しい説明"),
             IsExpanded=false,
             HorizontalAlignment=HorizontalAlignment.Stretch,
             HorizontalContentAlignment=HorizontalAlignment.Stretch
@@ -160,6 +161,19 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
         body.Children.Add(Heading("候補"));
         body.Children.Add(_coverage);
         _list.Classes.Add("lumine-similarity-candidates");
+        _list.FontSize=LumineDesign.BodyFontSize;
+        _list.ItemTemplate=new FuncDataTemplate<Candidate>((candidate,_)=>
+        {
+            var fullText=candidate.ToString();
+            var label=Text(fullText);
+            // Long paths/evidence remain bounded in the scrollable list;
+            // full text is available to automation and on hover.
+            label.MaxLines=3;
+            label.TextTrimming=TextTrimming.CharacterEllipsis;
+            AutomationProperties.SetName(label,fullText);
+            ToolTip.SetTip(label,fullText);
+            return label;
+        });
         AutomationProperties.SetName(_list,"画像候補");
         _list.SelectionChanged+=(_,_)=>SelectionChanged();
         body.Children.Add(_list);
