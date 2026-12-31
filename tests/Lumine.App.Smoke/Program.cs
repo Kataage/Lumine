@@ -5460,6 +5460,28 @@ try
             Require(shell.ContextDetail.HasPreview && !shell.ContextDetail.PreviewStatusVisibleForSmoke,
                 "Inspector real preview did not recover after observation witness.");
 
+            // An explicit Inspector open during query publication must
+            // await the rebound session, not an old-index lookup or a later
+            // async-void selection callback.
+            shell.HideContextDetail();
+            var heldRebind = await shell.PrepareForQueryChangeAsync();
+            var inspectorDuringRebind = shell.ShowContextDetailAsync();
+            Require(!inspectorDuringRebind.IsCompleted,
+                "Inspector open completed before the prepared query rebound.");
+            await shellRuntime.ApplyQueryAsync(shellRuntime.CurrentQuery);
+            var inspectorReboundIndices = Enumerable.Range(0, checked((int)shellRuntime.AssetCount))
+                .Select(static index => (long)index).ToArray();
+            var inspectorReboundIds = await shellRuntime.ViewerSession.GetAssetIdsAsync(inspectorReboundIndices);
+            var inspectorReboundMap = inspectorReboundIndices.Select((index, position) =>
+                (Id: inspectorReboundIds[position], Index: index)).ToDictionary(
+                static item => item.Id, static item => item.Index);
+            await shell.CompleteQueryChangeAsync(heldRebind, inspectorReboundMap);
+            await inspectorDuringRebind;
+            Require(shell.ContextDetail.AssetId == firstContextAsset.Id
+                && shell.ContextDetail.HasPreview && !shell.ContextDetail.PreviewStatusVisibleForSmoke,
+                "Inspector open across query rebind did not await the current real preview.");
+            Console.WriteLine("[inspector-rebind] explicit open joined query publication and awaited new session preview");
+
             var expectedContextPath =
                 Path.GetFullPath(
                     Path.Combine(

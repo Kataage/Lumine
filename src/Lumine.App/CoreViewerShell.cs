@@ -74,6 +74,7 @@ internal sealed class CoreViewerShell : UserControl
     private ViewerSession? _contextDetailLoadSession;
     private CancellationTokenSource? _contextDetailLoadCancellation;
     private Task? _contextDetailLoadTask;
+    private TaskCompletionSource? _queryRebindCompletion;
 
     // Allows a mounted regression to control completion order of real asset lookups.
     internal Func<ViewerSession, long, CancellationToken, ValueTask<ViewerAsset>>?
@@ -864,8 +865,23 @@ internal sealed class CoreViewerShell : UserControl
                 width - inspectorReserve - 48));
     }
 
-    internal async Task<CoreViewerQueryUiState>
-        PrepareForQueryChangeAsync()
+    internal async Task<CoreViewerQueryUiState> PrepareForQueryChangeAsync()
+    {
+        if (_queryRebindCompletion is not null)
+            throw new InvalidOperationException("A Viewer query rebind is already in progress.");
+        _queryRebindCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try { return await PrepareForQueryChangeCoreAsync(); }
+        catch { EndQueryRebind(); throw; }
+    }
+
+    private void EndQueryRebind()
+    {
+        var completion = _queryRebindCompletion;
+        _queryRebindCompletion = null;
+        completion?.TrySetResult();
+    }
+
+    private async Task<CoreViewerQueryUiState> PrepareForQueryChangeCoreAsync()
     {
         const int preservedSelectionLimit = 256;
 
@@ -941,6 +957,14 @@ internal sealed class CoreViewerShell : UserControl
         CoreViewerQueryUiState state,
         IReadOnlyDictionary<long, long> assetIndices)
     {
+        try { await CompleteQueryChangeCoreAsync(state, assetIndices); }
+        finally { EndQueryRebind(); }
+    }
+
+    private async Task CompleteQueryChangeCoreAsync(
+        CoreViewerQueryUiState state,
+        IReadOnlyDictionary<long, long> assetIndices)
+    {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(assetIndices);
 
@@ -1008,6 +1032,12 @@ internal sealed class CoreViewerShell : UserControl
         {
             HideContextDetail();
         }
+        else if (!preserveInspectorDraft && _contextSurface.IsVisible && primaryIndex >= 0)
+        {
+            // Query ownership includes restoring the visible Inspector.
+            // SelectionChanged may still be finishing unrelated summary work.
+            await LoadContextDetailAsync(primaryIndex, reuseCompleted: true);
+        }
 
         if (state.FocusedVisible)
         {
@@ -1049,6 +1079,14 @@ internal sealed class CoreViewerShell : UserControl
         ApplyInspectorLayout(
             ResolveInspectorLayoutWidth());
 
+        var waitedForRebind = false;
+        while (_queryRebindCompletion is { } rebind)
+        {
+            waitedForRebind = true;
+            await rebind.Task;
+        }
+        if (_detached || !_contextSurface.IsVisible) return;
+
         var selectedIndex = _grid.SelectedAssetIndex;
         if (selectedIndex < 0)
         {
@@ -1088,7 +1126,7 @@ internal sealed class CoreViewerShell : UserControl
                 DispatcherPriority.Input);
         }
 
-        await LoadContextDetailAsync(selectedIndex);
+        await LoadContextDetailAsync(selectedIndex, reuseCompleted: waitedForRebind);
     }
 
     internal void HideContextDetail(
@@ -1339,7 +1377,7 @@ internal sealed class CoreViewerShell : UserControl
         }
     }
 
-    private Task LoadContextDetailAsync(long index, bool forceReload = false)
+    private Task LoadContextDetailAsync(long index, bool forceReload = false, bool reuseCompleted = false)
     {
         if (_detached || !_contextSurface.IsVisible
             || _grid.SelectedAssetIndex != index)
@@ -1354,9 +1392,11 @@ internal sealed class CoreViewerShell : UserControl
         var session = _runtime.ViewerSession;
         // An explicit open and SelectionChanged for the same current asset
         // must await the same work, not cancel each other's preview.
-        if (!forceReload && _contextDetailLoadTask is { IsCompleted: false } pending
+        if (!forceReload && _contextDetailLoadTask is { } pending
             && ReferenceEquals(session, _contextDetailLoadSession)
-            && _contextDetailLoadIndex == index)
+            && _contextDetailLoadIndex == index
+            && (!pending.IsCompleted || (reuseCompleted && pending.IsCompletedSuccessfully
+                && _contextDetail.HasPreview)))
             return pending;
 
         InvalidateContextDetailLoad();
@@ -1698,8 +1738,7 @@ internal sealed class CoreViewerShell : UserControl
                     scrollIntoView: false);
             }
 
-            _contextSurface.IsVisible = true;
-            await LoadContextDetailAsync(index);
+            await ShowContextDetailAsync();
         }
         catch (Exception exception)
         {
@@ -2891,8 +2930,7 @@ internal sealed class CoreViewerShell : UserControl
         {
             try
             {
-                await LoadContextDetailAsync(
-                    selection.PrimaryIndex);
+                await LoadContextDetailAsync(selection.PrimaryIndex, reuseCompleted: true);
             }
             catch (Exception exception)
             {
@@ -4058,6 +4096,7 @@ internal sealed class CoreViewerShell : UserControl
         }
 
         _detached = true;
+        EndQueryRebind();
         _similarityDialog?.RequestClose();
         await _similarityOperation;
         _selectionEventVersion++;
