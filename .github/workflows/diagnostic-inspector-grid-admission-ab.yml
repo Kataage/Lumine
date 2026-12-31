@@ -1,0 +1,24 @@
+name: diagnostic-inspector-grid-admission-ab
+on:
+  push:
+    branches: [diagnostic/805-inspector-grid-admission-ab-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-inspector-admission-ab:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Actual 20MB PNG source admission A/B
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet build tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict App smoke build failed.' }
+          $env:LUMINE_INSPECTOR_GRID_ADMISSION_AB = '1'
+          dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw 'Inspector source admission A/B failed.' }
