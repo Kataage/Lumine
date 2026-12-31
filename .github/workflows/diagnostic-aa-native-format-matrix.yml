@@ -1,0 +1,89 @@
+name: diagnostic-aa-native-format-matrix
+on:
+  push:
+    branches: [diagnostic/805-aa-native-format-matrix-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-native-format:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Baseline-only source guard and strict Windows NativeAOT publish
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD^) -ne 'aa494a2e4fff3aec4176e8e75612dd4ddc1c1c98') { throw 'Wrong exact baseline parent.' }
+          $files = @(git diff --name-only HEAD^ HEAD)
+          $allowed = @('.github/workflows/diagnostic-aa-native-format-matrix.yml','tests/Lumine.ColdFormat.NativeAot.Probe/Lumine.ColdFormat.NativeAot.Probe.csproj','tests/Lumine.ColdFormat.NativeAot.Probe/Program.cs')
+          if (Compare-Object ($files | Sort-Object) ($allowed | Sort-Object)) { throw 'Non-diagnostic changes present.' }
+          $root = Join-Path $env:RUNNER_TEMP 'aa-format-matrix'
+          if (Test-Path $root) { throw 'Fresh root required.' }
+          New-Item -ItemType Directory $root | Out-Null
+          dotnet publish tests/Lumine.ColdFormat.NativeAot.Probe/Lumine.ColdFormat.NativeAot.Probe.csproj -c Release -warnaserror -o (Join-Path $root 'bin')
+          if ($LASTEXITCODE -ne 0) { throw 'NativeAOT publish failed.' }
+      - name: Generate only synthetic mixed-format inputs and capture numeric stages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'aa-format-matrix'
+          $bin = Join-Path $root 'bin/Lumine.ColdFormat.NativeAot.Probe.exe'
+          $fixture = Join-Path $root 'fixtures'
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'artifacts/aa-format-evidence'
+          New-Item -ItemType Directory -Path $evidence | Out-Null
+          $prepared = @(& $bin --prepare $fixture)
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture preparation failed.' }
+          $prepared | Write-Host
+          $prepared | Set-Content (Join-Path $evidence 'fixture-numeric.txt') -Encoding utf8
+          $pins = @{}
+          foreach ($line in $prepared) {
+            if ($line -match '^\[fixture\] name=(\S+) .*source_sha=([0-9a-f]{64}) raster_sha=([0-9a-f]{64})$') {
+              if ($pins.ContainsKey($Matches[1])) { throw 'Duplicate fixture.' }
+              $pins[$Matches[1]] = @{Source=$Matches[2]; Raster=$Matches[3]}
+            }
+          }
+          if ($pins.Count -ne 10) { throw 'Expected ten fixtures.' }
+          foreach ($a in @(@('gradient-stored.png','gradient-deflate.png'),@('noise-rgb8.png','noise-rgb8.webp'),@('noise-baseline.jpg','noise-progressive.jpg'))) {
+            if ($pins[$a[0]].Raster -cne $pins[$a[1]].Raster) { throw 'Matched source pair decoded parity failed.' }
+          }
+          $reference = @{}
+          $names = @($pins.Keys | Sort-Object)
+          $num = 0
+          for ($trial=0; $trial -lt 3; $trial++) {
+            $order = @(for($j=0;$j -lt $names.Count;$j++) { $names[($j+3*$trial) % $names.Count] })
+            foreach($name in $order) {
+              $modes = if (($num + $trial) % 2 -eq 0) {@('healthy','proof')} else {@('proof','healthy')}
+              foreach($mode in $modes) {
+                $num++
+                $lines = @(& $bin --measure $fixture $name $mode)
+                if ($LASTEXITCODE -ne 0) { throw "Measurement failed $name $mode" }
+                $lines | Write-Host
+                $lines | Set-Content (Join-Path $evidence ("trial-{0:D2}.txt" -f $num)) -Encoding utf8
+                $cold = @($lines | Where-Object { $_ -match '^\[cold\] ' })
+                $warm = @($lines | Where-Object { $_ -match '^\[warm\] ' })
+                $split = @($lines | Where-Object { $_ -match '^\[split\] ' })
+                if ($cold.Count -ne 6 -or $warm.Count -ne 6 -or $split.Count -ne $(if($mode -eq 'healthy'){3}else{0})) { throw 'Missing diagnostic phase roles.' }
+                foreach($line in $cold) {
+                  if ($line -notmatch 'encoded_sha=([0-9a-f]{64}) pixels_sha=([0-9a-f]{64})$') { throw 'Missing digest.' }
+                  $digests = $Matches[1]+' '+$Matches[2]
+                  if ($reference.ContainsKey($name) -and $reference[$name] -cne $digests) { throw 'Same fixture output parity mismatch.' }
+                  $reference[$name] = $digests
+                }
+                $src = @($lines | Where-Object { $_ -match '^\[source-after\] ' })
+                if ($src.Count -ne 1 -or $src[0] -notmatch 'source_sha=([0-9a-f]{64})$' -or $Matches[1] -cne $pins[$name].Source) { throw 'Source bytes changed.' }
+              }
+            }
+          }
+          if ($num -ne 60 -or $reference.Count -ne 10) { throw 'Incomplete matrix.' }
+          Write-Host '[aa-format-matrix] PASS sixty fresh NativeAOT processes; 360 cold and 360 warm measurements; exact same-source output+source integrity.'
+      - uses: actions/upload-artifact@v7
+        if: success()
+        with:
+          name: aa-native-format-numeric-${{ github.run_id }}
+          path: artifacts/aa-format-evidence/*.txt
