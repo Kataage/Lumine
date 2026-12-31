@@ -114,6 +114,9 @@ internal sealed class ThumbnailGenerator
             source = source.WithMetadata(metadata);
         }
 
+        if (metadata.MemorySessionEpoch != 0 && RequiresWeakProof(metadata, profile))
+            return null;
+
         var cacheKey =
             GetLookupKey(source, profile, metadata);
         var cached =
@@ -159,7 +162,8 @@ internal sealed class ThumbnailGenerator
         // A boundary can move between resolving metadata and reading memory.
         // A session-only result carries its captured epoch through publication.
         if (persisted is { MemorySessionEpoch: not 0 }
-            && persisted.MemoryObservationEpoch != MemoryObservationEpoch)
+            && (persisted.MemoryObservationEpoch != MemoryObservationEpoch
+                || RequiresWeakProof(persisted, profile)))
             persisted = null;
 
         if (persisted is not null)
@@ -190,7 +194,7 @@ internal sealed class ThumbnailGenerator
                 expectedSourceIdentity: expectedMetadata?.SourceIdentity,
                 cancellationToken: cancellationToken,
                 phaseProbe: phaseProbe,
-                verifyWeakContent: RequiresWeakProof(expectedMetadata));
+                verifyWeakContent: RequiresWeakProof(expectedMetadata, profile));
         }
         catch (Exception exception) when (expectedMetadata is not null && IsWeakMetadata(expectedMetadata)
             && exception is FileNotFoundException or DirectoryNotFoundException)
@@ -315,7 +319,7 @@ internal sealed class ThumbnailGenerator
                     metadata.SourceIdentity,
                     cancellationToken: cancellationToken,
                     phaseProbe: phaseProbe,
-                    verifyWeakContent: RequiresWeakProof(metadata));
+                    verifyWeakContent: RequiresWeakProof(metadata, profile));
                 EnsureSameMetadata(
                     source.SourcePath,
                     metadata,
@@ -717,9 +721,10 @@ internal sealed class ThumbnailGenerator
         }
     }
 
-    private bool RequiresWeakProof(SourceTechnicalMetadata? expected) =>
+    private bool RequiresWeakProof(SourceTechnicalMetadata? expected, ThumbnailProfile profile) =>
         _storageMode == ThumbnailStorageMode.PersistentDisk
-        || expected?.VerifiedContentIdentity is not null;
+        || expected?.VerifiedContentIdentity is not null
+        || string.Equals(profile.Id, ThumbnailProfiles.DetailPreview.Id, StringComparison.Ordinal);
 
     private string GetLookupKey(
         ThumbnailSource source, ThumbnailProfile profile, SourceTechnicalMetadata metadata)
