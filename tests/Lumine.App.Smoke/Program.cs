@@ -1910,6 +1910,16 @@ try
     await using var headless = HeadlessUnitTestSession.StartNew(
         typeof(AppAdapterSmokeApplication));
 
+    if (Environment.GetEnvironmentVariable("LUMINE_BROWSE_EQUIVALENT_MOUNTED") == "1")
+    {
+        await headless.Dispatch(async () =>
+        {
+            await BrowseEquivalentOwnerMountedSmoke.RunAsync(root);
+            return 0;
+        }, CancellationToken.None);
+        return;
+    }
+
     await headless.Dispatch(async () =>
     {
         await BrowseEquivalentOwnerMountedSmoke.RunAsync(root);

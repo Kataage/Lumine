@@ -1,0 +1,24 @@
+name: diagnostic-browse-equivalent-mounted
+on:
+  push:
+    branches: [diagnostic/805-browse-equivalent-mounted-dec31, diagnostic/805-browse-equivalent-mounted-negative-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-browse-equivalent-mounted:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict mounted Browse and Inspector query owner witness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet build tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict App smoke build failed.' }
+          $env:LUMINE_BROWSE_EQUIVALENT_MOUNTED = '1'
+          dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw 'Mounted Browse owner witness failed.' }
