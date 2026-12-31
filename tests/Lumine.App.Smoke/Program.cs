@@ -1913,6 +1913,7 @@ try
     await headless.Dispatch(async () =>
     {
         await RuntimeMonitoringStatusSmoke.RunAsync(root);
+        await BrowseEquivalentOwnerMountedSmoke.RunAsync(root);
         await ImageDerivativeDialogSmoke.RunAsync(root, visualOutputDirectory);
         return 0;
     }, CancellationToken.None);
@@ -4668,6 +4669,86 @@ try
                         StringComparer.Ordinal),
                     "Active Browse tag scope was not replaced case-insensitively after rename.");
 
+                // A clear-all chip can publish the control state synchronously
+                // while its actual query is waiting. Identical callers must
+                // await that owned query; distinct superseding states retain
+                // their own completion and propagate cancellation independently.
+                var firstFilterEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var firstFilterRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var secondFilterEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var secondFilterRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var supersededFilterCancellation = new CancellationTokenSource();
+                var filterCalls = 0;
+                var ownedFilterControls = new BrowseWorkspaceControls(
+                    new BrowseFilterState(RequiredTags: ["short"]),
+                    new BrowsePreferences(BrowseViewMode.Grid, 1, AssetSortOrder.ModifiedNewest),
+                    compactTags,
+                    new LibraryBrowseFacets(Array.Empty<string>(), Array.Empty<string>()),
+                    async _ =>
+                    {
+                        var call = ++filterCalls;
+                        if (call == 1)
+                        {
+                            firstFilterEntered.TrySetResult();
+                            await firstFilterRelease.Task;
+                        }
+                        else if (call == 2)
+                        {
+                            secondFilterEntered.TrySetResult();
+                            await secondFilterRelease.Task;
+                            supersededFilterCancellation.Token.ThrowIfCancellationRequested();
+                        }
+                        else
+                        {
+                            throw new InvalidOperationException("Equivalent Browse state enqueued duplicate query.");
+                        }
+                    },
+                    static _ => Task.CompletedTask);
+                var firstFilter = ownedFilterControls.ClearTagScopesAsync();
+                await firstFilterEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var equivalentFirst = ownedFilterControls.ClearTagScopesAsync();
+                Task? secondFilter = null, equivalentSecond = null;
+                try
+                {
+                    Require(!equivalentFirst.IsCompleted && filterCalls == 1,
+                        "Equivalent Browse state returned before active filter query completed.");
+                    secondFilter = ownedFilterControls.ToggleTagScopeAsync("renamed-short");
+                    await secondFilterEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    equivalentSecond = ownedFilterControls.RemoveTagScopeAsync("not-present");
+                    Require(!equivalentSecond.IsCompleted && filterCalls == 2,
+                        "Equivalent newer Browse state failed to join its owned query.");
+                    firstFilterRelease.TrySetResult();
+                    await Task.WhenAll(firstFilter, equivalentFirst);
+                    Require(!equivalentSecond.IsCompleted,
+                        "Prior Browse query completion released a newer equivalent waiter.");
+                    supersededFilterCancellation.Cancel();
+                    secondFilterRelease.TrySetResult();
+                    foreach (var pending in new Task[] { secondFilter, equivalentSecond })
+                    {
+                        try
+                        {
+                            await pending;
+                            throw new InvalidOperationException("Cancelled Browse query did not propagate cancellation.");
+                        }
+                        catch (OperationCanceledException) when (supersededFilterCancellation.IsCancellationRequested) { }
+                    }
+                    await ownedFilterControls.RemoveTagScopeAsync("not-present");
+                    Require(filterCalls == 2, "Completed equivalent Browse state repeated query.");
+                    Console.WriteLine("[browse-equivalent-owner] same state joins pending query, distinct state/cancellation remain isolated");
+                }
+                finally
+                {
+                    firstFilterRelease.TrySetResult();
+                    secondFilterRelease.TrySetResult();
+                    await firstFilter;
+                    if (secondFilter is not null)
+                    {
+                        try { await secondFilter; }
+                        catch (OperationCanceledException) when (supersededFilterCancellation.IsCancellationRequested) { }
+                    }
+                    ownedFilterControls.DisposeTransientWork();
+                }
+
                 // The Library→Browse command grammar must reflow at
                 // large Windows text rather than clip Search, Filter
                 // or Display behind the viewport edge. Mount actual
@@ -5374,6 +5455,92 @@ try
                 && shell.ContextDetail.HasPreview
                 && !shell.ContextDetail.PreviewStatusVisibleForSmoke,
                 "Inspector did not restore the first real preview after ownership regression.");
+
+            // The real Inspector source/cache path is exercised, but attach
+            // a session-only epoch to the fixture result to deterministically
+            // exercise retirement even on runners with strong NTFS proof.
+            var previewEpoch = shellRuntime.ViewerSession.ObservationEpoch
+                ?? throw new InvalidOperationException("Memory-only Inspector fixture has no observation epoch.");
+            var heldPreviewEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var heldPreviewRelease = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var heldPreviewCalls = 0;
+            var newPreviewCalls = 0;
+            shell.HideContextDetail();
+            shell.ContextDetail.InspectorThumbnailLookupForSmoke = async (session, asset, token) =>
+            {
+                var sourceEpoch = session.ObservationEpoch;
+                var thumbnail = await session.GetThumbnailAsync(
+                    asset, ViewerThumbnailPriority.Interactive, token);
+                if (sourceEpoch == previewEpoch && Interlocked.Increment(ref heldPreviewCalls) == 1)
+                {
+                    heldPreviewEntered.TrySetResult();
+                    // Deliberately hold the old completion even after its
+                    // preview attempt is cancelled by the observation event.
+                    await heldPreviewRelease.Task;
+                }
+                else
+                {
+                    Interlocked.Increment(ref newPreviewCalls);
+                }
+                return thumbnail with { SessionObservationEpoch = sourceEpoch };
+            };
+            Task? heldPreviewOpen = null;
+            async Task AwaitInspectorEpochAsync(long expected)
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                while (!shell.ContextDetail.HasPreview
+                    || shell.ContextDetail.PreviewObservationEpochForSmoke != expected)
+                {
+                    deadline.Token.ThrowIfCancellationRequested();
+                    Dispatcher.UIThread.RunJobs();
+                    await Task.Delay(10, deadline.Token);
+                }
+            }
+            try
+            {
+                heldPreviewOpen = shell.ShowContextDetailAsync();
+                await heldPreviewEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await shellRuntime.SyncSession.ReconcileNowAsync();
+                var freshEpoch = shellRuntime.ViewerSession.ObservationEpoch
+                    ?? throw new InvalidOperationException("Inspector observation epoch disappeared.");
+                Require(freshEpoch > previewEpoch, "Reconciliation did not advance Inspector epoch.");
+                await AwaitInspectorEpochAsync(freshEpoch);
+                Require(!heldPreviewOpen.IsCompleted && Volatile.Read(ref newPreviewCalls) > 0,
+                    "Current Inspector preview waited on held old-epoch source completion.");
+                heldPreviewRelease.TrySetResult();
+                await heldPreviewOpen;
+                Require(shell.ContextDetail.HasPreview
+                    && shell.ContextDetail.PreviewObservationEpochForSmoke == freshEpoch
+                    && !shell.ContextDetail.PreviewStatusVisibleForSmoke,
+                    "Late retired Inspector source overwrote the fresh preview.");
+
+                var savedNotes = shell.ContextDetail.NotesText;
+                var savedRating = shell.ContextDetail.RatingText;
+                await shellRuntime.SyncSession.ReconcileNowAsync();
+                var refreshedEpoch = shellRuntime.ViewerSession.ObservationEpoch
+                    ?? throw new InvalidOperationException("Refreshed Inspector epoch disappeared.");
+                await AwaitInspectorEpochAsync(refreshedEpoch);
+                Require(refreshedEpoch > freshEpoch
+                    && shell.ContextDetail.NotesText == savedNotes
+                    && shell.ContextDetail.RatingText == savedRating
+                    && !shell.ContextDetail.IsDirty,
+                    "Active Inspector observation refresh altered editor state.");
+                Console.WriteLine("[inspector-observation] delayed old source could not block/overwrite fresh preview; active gap refreshed only raster");
+            }
+            finally
+            {
+                heldPreviewRelease.TrySetResult();
+                if (heldPreviewOpen is not null) await heldPreviewOpen;
+                shell.ContextDetail.InspectorThumbnailLookupForSmoke = null;
+            }
+            // Restore ordinary real-provider semantics for existing geometry and
+            // editor checks; no fixture epoch injection remains installed.
+            shell.HideContextDetail();
+            await shell.ShowContextDetailAsync();
+            Require(shell.ContextDetail.HasPreview && !shell.ContextDetail.PreviewStatusVisibleForSmoke,
+                "Inspector real preview did not recover after observation witness.");
 
             var expectedContextPath =
                 Path.GetFullPath(
@@ -6819,6 +6986,7 @@ try
             await shell.CompleteQueryChangeAsync(
                 beforeQueryRebind,
                 reboundMap);
+            await shell.AwaitContextDetailForSmokeAsync();
             Dispatcher.UIThread.RunJobs();
             Require(
                 shell.ContextDetail.AssetId == firstContextAsset.Id
@@ -6828,8 +6996,9 @@ try
                 && shell.ContextDetail.RatingText == "★2"
                 && shell.ContextDetail.TagsText.Contains(
                     "edited-tag",
-                    StringComparison.Ordinal),
-                "Restoring the same selected asset during Browse query rebind discarded the unsaved Inspector draft.");
+                    StringComparison.Ordinal)
+                && shell.ContextDetail.HasPreview,
+                "Restoring the same selected asset during Browse query rebind discarded the unsaved Inspector draft or preview.");
 
             var resetAfterRebind =
                 shell.ContextDetail.GetVisualDescendants()
