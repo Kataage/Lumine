@@ -1,0 +1,77 @@
+name: diagnostic-integrated-prefetch-ownership
+on:
+  push:
+    branches: [diagnostic/805-integrated-prefetch-ownership-dec31]
+permissions:
+  contents: read
+jobs:
+  native-image:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict actual session raster and full NativeAOT Image
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP 'integrated-prefetch'
+          dotnet publish tests/Lumine.Image.NativeAot.Smoke/Lumine.Image.NativeAot.Smoke.csproj -c Release -r win-x64 --self-contained true -o "$root/published" -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict compile failed.' }
+          $exe=Join-Path $root 'published/Lumine.Image.NativeAot.Smoke.exe'
+          & $exe --session-raster-proof "$root/input"
+          if ($LASTEXITCODE -ne 0) { throw 'Actual weak proof contract failed.' }
+          foreach ($threshold in @('67108864','84934656')) {
+            $env:VIPS_DISC_THRESHOLD=$threshold
+            $env:LUMINE_EXPECT_DISC_THRESHOLD_BYTES=$threshold
+            & $exe
+            if ($LASTEXITCODE -ne 0) { throw 'Full Image smoke failed.' }
+          }
+  viewer-library:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict Viewer and Library regression with actual mounted observation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach ($project in @('Lumine.Viewer.Smoke','Lumine.Library.Smoke','Lumine.Filesystem.Smoke')) {
+            $path="tests/$project/$project.csproj"
+            dotnet build $path -c Release -warnaserror
+            if ($LASTEXITCODE -ne 0) { throw "$project strict build failed." }
+            dotnet run --project $path -c Release --no-build
+            if ($LASTEXITCODE -ne 0) { throw "$project smoke failed." }
+          }
+          $root=Join-Path $env:RUNNER_TEMP 'integrated-witness'
+          dotnet run --project tests/Lumine.Filesystem.Smoke/Lumine.Filesystem.Smoke.csproj -c Release --no-build -- --technical-witness "$root/schema"
+          if ($LASTEXITCODE -ne 0) { throw 'Technical witness failed.' }
+          dotnet run --project tests/Lumine.Filesystem.Smoke/Lumine.Filesystem.Smoke.csproj -c Release --no-build -- --deferred-witness "$root/deferred"
+          if ($LASTEXITCODE -ne 0) { throw 'Deferred witness failed.' }
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict actual App and metadata promotion regression
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          dotnet build tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'App build failed.' }
+          dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-build -- --visual-output=artifacts/visual-regression
+          if ($LASTEXITCODE -ne 0) { throw 'App smoke failed.' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: integrated-prefetch-visual-${{ github.run_id }}
+          path: artifacts/visual-regression/**
+          if-no-files-found: error
