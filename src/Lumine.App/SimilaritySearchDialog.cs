@@ -2,6 +2,7 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Lumine.Core.Similarity;
@@ -81,7 +82,7 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
         _coordinator=new(repository);_session=new(_coordinator);_session.SetSource(source);
         _window=CreativeArchiveDialogs.CreateDialog(owner,"類似画像を探す",820,720);
         var body=new StackPanel{Spacing=8};
-        body.Children.Add(Text("検索元： "+displayName));
+        body.Children.Add(Heading("検索元： "+displayName));
         body.Children.Add(Text("同じライブラリ内を検索します。未解析画像は類似・派生検索の対象外です。完全重複候補はサイズで抽出し、別途バイト照合します。"));
         AutomationProperties.SetName(_analysisMode,"特徴量の解析範囲");
         body.Children.Add(Text("解析範囲（通常が既定。背景違い候補の検索には追加の特徴量が必要です。）"));
@@ -111,11 +112,23 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
             RefreshButtons();
         };
         body.Children.Add(Text("連続解析は1件ずつ処理し、この画面を閉じると停止します。保存済みの特徴量は再取得しません。未対応・失敗などを再確認するには最初から開始してください。"));
+        body.Children.Add(Heading("検索条件"));
         body.Children.Add(Text("距離の上限（小さいほど厳しい、空欄は無効）。指定した上限のいずれか1つを満たせば候補です。距離0は画素やバイト列の一致を証明しません。推奨値は未確定です。"));
         var fields=new Grid{ColumnDefinitions=new ColumnDefinitions("*,*,*")};
         var d=Field("dHash64",_d);var p=Field("pHash63",_p);var q=Field("pHash255",_q);
         Grid.SetColumn(p,1);Grid.SetColumn(q,2);
         fields.Children.Add(d);fields.Children.Add(p);fields.Children.Add(q);body.Children.Add(fields);
+        bool stacked=false;
+        fields.SizeChanged+=(_,e)=>
+        {
+            bool narrow=e.NewSize.Width<500*Lumine.Core.LumineVisualMetrics.TextScaleFactor;
+            if(narrow==stacked)return;
+            stacked=narrow;
+            fields.ColumnDefinitions=new ColumnDefinitions(narrow?"*":"*,*,*");
+            fields.RowDefinitions=new RowDefinitions(narrow?"Auto,Auto,Auto":"Auto");
+            Grid.SetColumn(p,narrow?0:1);Grid.SetRow(p,narrow?1:0);
+            Grid.SetColumn(q,narrow?0:2);Grid.SetRow(q,narrow?2:0);
+        };
         AutomationProperties.SetName(_candidateLimit,"類似候補の表示上限");
         var limitOptions=new WrapPanel();
         var limitLabel=Text("候補の表示上限（類似・派生・背景違いの次回検索から）");
@@ -123,16 +136,44 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
         limitOptions.Children.Add(limitLabel);limitOptions.Children.Add(_candidateLimit);
         body.Children.Add(limitOptions);
         var searches=new WrapPanel();
-        searches.Children.Add(ButtonFor("類似画像を検索",()=>SearchAsync(0)));
+        searches.Children.Add(ButtonFor("類似画像を検索",()=>SearchAsync(0),primary:true));
         searches.Children.Add(ButtonFor("派生画像を検索",()=>SearchAsync(1)));
         var transformedSearch=ButtonFor("変形仮説を優先して検索",()=>SearchAsync(5));
         AutomationProperties.SetName(transformedSearch,"変形仮説を優先して検索");searches.Children.Add(transformedSearch);
         searches.Children.Add(ButtonFor("完全重複候補を検索",()=>SearchAsync(2)));
         searches.Children.Add(ButtonFor("背景違い候補を検索",()=>SearchAsync(4)));
-        body.Children.Add(Text("背景違い候補は透過画像と不透明画像の間での追加候補です。通常の類似順位とは別で、完全一致を示すものではありません。"));
-        body.Children.Add(Text("変形仮説を優先する場合も候補の条件は同じです。検索元を回転・反転・切り抜いた仮説に合う候補を先に表示します。派生の証明ではありません。"));
+        body.Children.Add(Heading("検索方法"));
         body.Children.Add(searches);
+        body.Children.Add(Text("背景違い候補は通常の類似順位とは別で、完全一致を示しません。変形仮説は派生の証明ではありません。"));
+        var searchHelp=new Expander
+        {
+            Header=Text("背景違い・変形仮説の詳しい説明"),
+            IsExpanded=false,
+            HorizontalAlignment=HorizontalAlignment.Stretch,
+            HorizontalContentAlignment=HorizontalAlignment.Stretch
+        };
+        AutomationProperties.SetName(searchHelp,"背景違い・変形仮説の詳しい説明");
+        var searchHelpBody=new StackPanel{Spacing=6};
+        searchHelpBody.Children.Add(Text("背景違い候補は透過画像と不透明画像の間での追加候補です。通常の類似順位とは別で、完全一致を示すものではありません。"));
+        searchHelpBody.Children.Add(Text("変形仮説を優先する場合も候補の条件は同じです。検索元を回転・反転・切り抜いた仮説に合う候補を先に表示します。派生の証明ではありません。"));
+        searchHelp.Content=searchHelpBody;
+        body.Children.Add(searchHelp);
+        body.Children.Add(Heading("候補"));
         body.Children.Add(_coverage);
+        _list.Classes.Add("lumine-similarity-candidates");
+        _list.FontSize=LumineDesign.BodyFontSize;
+        _list.ItemTemplate=new FuncDataTemplate<Candidate>((candidate,_)=>
+        {
+            var fullText=candidate?.ToString()??string.Empty;
+            var label=new TextBlock{Text=fullText,TextWrapping=TextWrapping.Wrap,FontSize=LumineDesign.BodyFontSize};
+            // Long paths/evidence remain bounded in the scrollable list;
+            // full text is available to automation and on hover.
+            label.MaxLines=3;
+            label.TextTrimming=TextTrimming.CharacterEllipsis;
+            AutomationProperties.SetName(label,fullText);
+            ToolTip.SetTip(label,fullText);
+            return label;
+        });
         AutomationProperties.SetName(_list,"画像候補");
         _list.SelectionChanged+=(_,_)=>SelectionChanged();
         body.Children.Add(_list);
@@ -183,7 +224,8 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
         _window.Closed+=(_,_)=>MarkClosed();
         RefreshButtons();
     }
-    private static TextBlock Text(string text)=>new(){Text=text,TextWrapping=TextWrapping.Wrap,Foreground=LumineDesign.Foreground};
+    private static TextBlock Heading(string text)=>new(){Text=text,TextWrapping=TextWrapping.Wrap,Foreground=LumineDesign.Foreground,FontWeight=FontWeight.SemiBold,FontSize=LumineDesign.DialogTitleFontSize};
+    private static TextBlock Text(string text)=>new(){Text=text,TextWrapping=TextWrapping.Wrap,Foreground=LumineDesign.Foreground,FontSize=LumineDesign.BodyFontSize};
     private static TextBox Radius(string placeholder)=>LumineDesign.ConfigureTextBox(new TextBox{PlaceholderText=placeholder,MaxLength=3});
     private static StackPanel Field(string title,Control input)
     {
@@ -191,9 +233,10 @@ internal sealed class SimilaritySearchDialog : IAsyncDisposable
         var panel=new StackPanel{Spacing=3,Margin=new Thickness(2)};
         panel.Children.Add(Text(title));panel.Children.Add(input);return panel;
     }
-    private Button ButtonFor(string title,Func<Task> work)
+    private Button ButtonFor(string title,Func<Task> work,bool primary=false)
     {
-        var button=LumineDesign.ConfigureSecondaryButton(new Button{Content=title,Margin=new Thickness(2)});
+        var button=new Button{Content=title,Margin=new Thickness(2)};
+        if(primary)LumineDesign.ConfigurePrimaryButton(button);else LumineDesign.ConfigureSecondaryButton(button);
         button.Click+=async (_,_)=>await ExecuteAsync(work);
         _commands.Add(button);return button;
     }

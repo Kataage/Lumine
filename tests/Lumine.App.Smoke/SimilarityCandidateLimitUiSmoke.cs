@@ -3,6 +3,9 @@ using System.Globalization;
 using System.Text;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
+using Avalonia.Input;
+using Avalonia.Media;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using Lumine.App;
@@ -22,6 +25,38 @@ internal static class SimilarityCandidateLimitUiSmoke
             Require(sw.Elapsed<TimeSpan.FromSeconds(12),why);
             await Task.Delay(15);
         }
+    }
+
+    internal static ListBoxItem SelectedRow(ListBox list) =>
+        list.GetVisualDescendants().OfType<ListBoxItem>().Single(item=>item.IsSelected);
+
+    internal static ContentPresenter SelectedPresenter(ListBox list) =>
+        SelectedRow(list).GetVisualDescendants().OfType<ContentPresenter>()
+            .Single(p=>p.Name=="PART_ContentPresenter");
+
+    internal static double SelectedContrast(ListBox list,Color expectedBackground)
+    {
+        var p=SelectedPresenter(list);
+        Require(p.Background is ISolidColorBrush bg&&bg.Color==expectedBackground
+            &&p.Foreground is ISolidColorBrush fg&&fg.Color.A==255,
+            "selected candidate uses scoped product colors");
+        var background=((ISolidColorBrush)p.Background!).Color;
+        var foreground=((ISolidColorBrush)p.Foreground!).Color;
+        static double Luminance(Color color)
+        {
+            static double Linear(byte value)
+            {
+                double v=value/255.0;
+                return v<=0.04045?v/12.92:Math.Pow((v+0.055)/1.055,2.4);
+            }
+            return 0.2126*Linear(color.R)+0.7152*Linear(color.G)+0.0722*Linear(color.B);
+        }
+        double contrast=(Math.Max(Luminance(background),Luminance(foreground))+0.05)/
+            (Math.Min(Luminance(background),Luminance(foreground))+0.05);
+        Require(contrast>=4.5&&p.BorderThickness.Left>=1&&p.BorderBrush is ISolidColorBrush border&&border.Color.A==255,
+            "selected small text contrast and non-fill selection outline");
+        Require(p.FontWeight==FontWeight.SemiBold,"selected row additionally uses semibold text");
+        return contrast;
     }
 
     // Only add valid tEXt metadata to the existing synthetic PNGs. IDAT,
@@ -143,6 +178,101 @@ internal static class SimilarityCandidateLimitUiSmoke
         var late=near.Candidates[64];
         Require(assets[late.AssetId].RelativePath.StartsWith("alpha-",StringComparison.Ordinal)&&
             late.Distances==new SimilarityDistances(0,0,0),"rank65 re-export fixture");
+        // Keep all mode inputs/actions mounted at narrow high text scale.
+        // The disclosure hides explanations, never search conditions.
+        var originalScale=Lumine.Core.LumineVisualMetrics.TextScaleFactor;
+        Lumine.Core.LumineVisualMetrics.ConfigureTextScaleFactor(2.25);
+        App.RefreshScaledProductResources(Avalonia.Application.Current!);
+        var narrowOwner=new Window{Width=640,Height=600,Content=new TextBlock{Text="narrow similarity smoke"}};
+        narrowOwner.Show();
+        var narrowReview=new SimilaritySearchDialog(narrowOwner,repo,
+            new(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision),
+            source.RelativePath,sync,sync.CatalogChangeVersion);
+        var narrowWindow=narrowReview.WindowForSmoke;
+        Task narrowShown=narrowReview.ShowAsync(narrowOwner);
+        try
+        {
+            var namesOfInputs=new[]{"dHash64距離上限","pHash63距離上限","pHash255距離上限"};
+            TextBox[] Inputs()=>narrowWindow.GetVisualDescendants().OfType<TextBox>()
+                .Where(c=>namesOfInputs.Contains(AutomationProperties.GetName(c),StringComparer.Ordinal)).ToArray();
+            bool FieldsStacked()
+            {
+                var inputs=Inputs();
+                return inputs.Length==3&&inputs.All(c=>c.Bounds.Width>0)
+                    && Grid.GetRow((StackPanel)inputs[0].Parent!)==0
+                    && Grid.GetRow((StackPanel)inputs[1].Parent!)==1
+                    && Grid.GetRow((StackPanel)inputs[2].Parent!)==2;
+            }
+            await Until(FieldsStacked,
+                "narrow 225% hash inputs have distinct full-width rows");
+            var modes=new[]{"類似画像を検索","派生画像を検索","変形仮説を優先して検索","完全重複候補を検索","背景違い候補を検索"};
+            var buttons=narrowWindow.GetVisualDescendants().OfType<Button>().Where(b=>modes.Contains(b.Content as string,StringComparer.Ordinal)).ToArray();
+            Require(buttons.Select(b=>b.Content as string).SequenceEqual(modes)
+                && buttons[0].Classes.Contains("lumine-primary")&&buttons.Skip(1).All(b=>b.Classes.Contains("lumine-secondary")),
+                "mode order and primary hierarchy preserved");
+            var help=narrowWindow.GetVisualDescendants().OfType<Expander>().Single(e=>AutomationProperties.GetName(e)=="背景違い・変形仮説の詳しい説明");
+            var header=help.Header as TextBlock??throw new InvalidOperationException("Disclosure header is not scalable text.");
+            Require(Math.Abs(header.FontSize-LumineDesign.BodyFontSize)<0.01&&header.TextWrapping==TextWrapping.Wrap
+                &&AutomationProperties.GetName(help)==header.Text,"disclosure header text scales and retains full automation name");
+            Require(!help.IsExpanded&&narrowWindow.GetVisualDescendants().OfType<TextBlock>().Any(c=>
+                c.Text?.Contains("距離0は画素やバイト列の一致を証明しません",StringComparison.Ordinal)==true)
+                &&narrowWindow.GetVisualDescendants().OfType<TextBlock>().Any(c=>
+                c.Text?.Contains("変形仮説は派生の証明ではありません",StringComparison.Ordinal)==true),
+                "default disclosure preserves essential search safety warnings");
+            var distanceWarning=narrowWindow.GetVisualDescendants().OfType<TextBlock>().Single(c=>
+                c.Text?.Contains("距離0は画素やバイト列の一致を証明しません",StringComparison.Ordinal)==true);
+            Require(distanceWarning.TextWrapping==Avalonia.Media.TextWrapping.Wrap
+                && Math.Abs(distanceWarning.FontSize-LumineDesign.BodyFontSize)<0.01
+                && distanceWarning.Bounds.Height>distanceWarning.FontSize*2
+                && distanceWarning.Bounds.Width<=narrowWindow.Bounds.Width,
+                "long distance warning wraps fully at narrow text scale");
+            Inputs()[0].BringIntoView();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            capture(narrowWindow,"similarity-search-narrow-text225");
+            help.IsExpanded=true;
+            await Until(()=>narrowWindow.GetVisualDescendants().OfType<TextBlock>().Any(c=>
+                c.Text?.Contains("透過画像と不透明画像の間",StringComparison.Ordinal)==true)
+                &&narrowWindow.GetVisualDescendants().OfType<TextBlock>().Any(c=>
+                c.Text?.Contains("検索元を回転・反転・切り抜いた仮説",StringComparison.Ordinal)==true),
+                "disclosure retains both complete explanations");
+            help.IsExpanded=false;
+            foreach(var input in Inputs())input.Text="0";
+            buttons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var narrowList=narrowWindow.GetVisualDescendants().OfType<ListBox>().Single(c=>AutomationProperties.GetName(c)=="画像候補");
+            await Until(()=>narrowList.Items.Count==64&&buttons[0].IsEnabled,"narrow selected candidate fixture search");
+            narrowList.SelectedIndex=0;
+            await Until(()=>narrowList.GetVisualDescendants().OfType<ListBoxItem>().Any(item=>item.IsSelected),"narrow selected row realized");
+            var selectedRow=SelectedRow(narrowList);
+            selectedRow.BringIntoView();
+            await Task.Delay(20);
+            double narrowContrast=SelectedContrast(narrowList,LumineDesign.InteractionSelectedColor);
+            var selectedLabel=selectedRow.GetVisualDescendants().OfType<TextBlock>()
+                .Single(c=>c.Text==selectedRow.Content?.ToString());
+            Require(Math.Abs(selectedLabel.FontSize-LumineDesign.BodyFontSize)<0.01
+                && selectedLabel.TextWrapping==TextWrapping.Wrap&&selectedLabel.MaxLines==3
+                &&selectedLabel.TextTrimming==TextTrimming.CharacterEllipsis
+                &&AutomationProperties.GetName(selectedLabel)==selectedLabel.Text
+                &&Equals(ToolTip.GetTip(selectedLabel),selectedLabel.Text),
+                "selected candidate scales and long labels keep full accessible/tooltip text");
+            capture(narrowWindow,"similarity-selected-narrow-text225");
+            Console.WriteLine(FormattableString.Invariant($"[similarity-selected-contrast] narrow225={narrowContrast:F3}:1; rowFont={selectedLabel.FontSize:F1}; disclosureFont={header.FontSize:F1}"));
+            var firstRow=narrowList.Items[0]?.ToString();
+            Require(selectedRow.Focus(NavigationMethod.Tab,KeyModifiers.None),"narrow scaled candidate keyboard focus");
+            selectedRow.RaiseEvent(new KeyEventArgs{RoutedEvent=InputElement.KeyDownEvent,Key=Key.Down});
+            await Until(()=>narrowList.SelectedIndex==1,"narrow scaled list keyboard navigation");
+            var nextNarrow=narrowWindow.GetVisualDescendants().OfType<Button>().Single(b=>b.Content as string=="次の候補ページ");
+            Require(nextNarrow.IsEnabled,"narrow scaled pagination available");
+            nextNarrow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(()=>nextNarrow.IsEnabled&&narrowList.Items.Count==64&&narrowList.Items[0]?.ToString()!=firstRow
+                &&narrowList.SelectedIndex==-1,"narrow scaled list pagination retains selection semantics");
+            Console.WriteLine("[similarity-search-hierarchy] narrow 225% inputs, mode order, concise warnings, full disclosure verified");
+        }
+        finally
+        {
+            await narrowReview.DisposeAsync();await narrowShown;narrowOwner.Close();
+            Lumine.Core.LumineVisualMetrics.ConfigureTextScaleFactor(originalScale);
+            App.RefreshScaledProductResources(Avalonia.Application.Current!);
+        }
         var owner=new Window{Width=1000,Height=850,Content=new TextBlock{Text="candidate limit UI smoke"}};
         owner.Show();
         var review=new SimilaritySearchDialog(owner,repo,new(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision),

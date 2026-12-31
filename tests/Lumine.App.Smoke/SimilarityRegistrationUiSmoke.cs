@@ -2,6 +2,8 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Headless;
+using Avalonia.Media;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using Lumine.App;
@@ -59,6 +61,41 @@ internal static class SimilarityRegistrationUiSmoke
             Require(list.Items.Count==1&&list.Items[0]?.ToString()?.Contains("shifted.bmp",StringComparison.Ordinal)==true,"actual same-size candidate");
             list.SelectedIndex=0;
             await Until(()=>registration.IsEnabled,"selected candidate not enabled");
+            list.BringIntoView();
+            await Until(()=>list.GetVisualDescendants().OfType<ListBoxItem>().Any(item=>item.IsSelected),
+                "selected candidate visual row realized before contrast measurement");
+            var selectedRow=SimilarityCandidateLimitUiSmoke.SelectedRow(list);
+            selectedRow.BringIntoView();
+            await Until(()=>selectedRow.TranslatePoint(new Avalonia.Point(12,10),window) is { } point
+                && point.Y>=0&&point.Y<window.Bounds.Height-45,
+                "selected row visible for contrast/interaction witness");
+            window.MouseMove(new Avalonia.Point(window.Bounds.Width-2,window.Bounds.Height-2));
+            await Until(()=>SimilarityCandidateLimitUiSmoke.SelectedPresenter(list).Background is ISolidColorBrush idle
+                && idle.Color==LumineDesign.InteractionSelectedColor,"selected candidate idle color");
+            double selectedContrast=SimilarityCandidateLimitUiSmoke.SelectedContrast(list,LumineDesign.InteractionSelectedColor);
+            Require(selectedRow.Focus(NavigationMethod.Tab,KeyModifiers.None),"selected candidate keyboard focus");
+            await Until(()=>SimilarityCandidateLimitUiSmoke.SelectedPresenter(list).BorderBrush is ISolidColorBrush focus
+                && focus.Color==LumineDesign.FocusColor,"selected candidate focus outline");
+            var rowPoint=selectedRow.TranslatePoint(new Avalonia.Point(12,10),window)!.Value;
+            window.MouseMove(rowPoint);
+            await Until(()=>SimilarityCandidateLimitUiSmoke.SelectedPresenter(list).Background is ISolidColorBrush hover
+                && hover.Color==LumineDesign.InteractionSelectedHoverColor,"selected candidate hover color");
+            double hoverContrast=SimilarityCandidateLimitUiSmoke.SelectedContrast(list,LumineDesign.InteractionSelectedHoverColor);
+            window.MouseDown(rowPoint,MouseButton.Left);
+            try
+            {
+                await Until(()=>SimilarityCandidateLimitUiSmoke.SelectedPresenter(list).Background is ISolidColorBrush pressed
+                    && pressed.Color==LumineDesign.InteractionPressedColor,"selected candidate pressed color");
+                _=SimilarityCandidateLimitUiSmoke.SelectedContrast(list,LumineDesign.InteractionPressedColor);
+            }
+            finally{window.MouseUp(rowPoint,MouseButton.Left);}
+            window.MouseMove(new Avalonia.Point(window.Bounds.Width-2,window.Bounds.Height-2));
+            Require(list.SelectedIndex==0,"pointer and keyboard state retained selected candidate");
+            list.IsEnabled=false;
+            Require(!selectedRow.IsEffectivelyEnabled,"disabled list remains disabled");
+            list.IsEnabled=true;
+            Require(list.SelectedIndex==0&&selectedRow.IsEffectivelyEnabled,"re-enabled list preserves selection");
+            Console.WriteLine(FormattableString.Invariant($"[similarity-selected-contrast] normal={selectedContrast:F3}:1 hover={hoverContrast:F3}:1; focus/pressed/disabled preserved"));
             Require(!HasText("位置ずれ補正："),"no implicit registered evidence");
             Require(registration.Focus(NavigationMethod.Tab,KeyModifiers.None),"keyboard focus");
             registration.RaiseEvent(new KeyEventArgs{RoutedEvent=InputElement.KeyDownEvent,Key=Key.Enter});
@@ -68,8 +105,15 @@ internal static class SimilarityRegistrationUiSmoke
                 HasText("表示画像は補正前")&&HasText("順位・同一性・派生方向を確定するものではありません"),"display actual shift, overlap, residual and scope");
             Require((await repo.LoadSimilaritySnapshotAsync(library.Id)).GetEvidence(default)==ready.GetEvidence(default),"comparison no catalog writes");
             var details=window.GetVisualDescendants().OfType<TextBlock>().Single(t=>t.Text?.Contains("位置ずれ補正：",StringComparison.Ordinal)==true);
+            var inheritedPreviewLabel=window.GetVisualDescendants().OfType<TextBlock>().Single(t=>t.Text=="検索元画像");
+            Require(details.FontSize>=inheritedPreviewLabel.FontSize&&Math.Abs(details.FontSize-LumineDesign.BodyFontSize)<0.01,
+                "comparison evidence must retain inherited baseline body readability");
+            Console.WriteLine(FormattableString.Invariant($"[similarity-body-size] inheritedPreviewLabel={inheritedPreviewLabel.FontSize:F1}; evidenceBody={details.FontSize:F1}"));
             details.BringIntoView();
-            await Task.Delay(40);capture(window,"similarity-registration-review");
+            await Until(()=>details.TranslatePoint(new Avalonia.Point(0,0),window) is { } top
+                &&top.Y>=0&&top.Y+details.Bounds.Height<=window.Bounds.Height-35,
+                "registration evidence visible at screenshot anchor");
+            capture(window,"similarity-registration-review");
             normal.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Until(()=>normal.IsEnabled&&!HasText("位置ずれ補正："),"normal comparison retained registered evidence");
             Require(HasText("局所差分"),"normal comparison still rendered");

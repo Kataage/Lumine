@@ -20,6 +20,7 @@ on:
       - diagnostic/805-admission-narrow-ui-product-dec31
       - diagnostic/805-witness-inspector-product-dec31
       - diagnostic/805-resolved-edge-product-dec31
+      - diagnostic/ux-similarity-accessible-product-dec31
   pull_request:
     branches:
       - develop
