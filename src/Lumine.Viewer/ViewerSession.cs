@@ -607,7 +607,11 @@ public sealed class ViewerSession : IAsyncDisposable
         {
             if (priority == ViewerThumbnailPriority.Background)
             {
-                if (_thumbnails is IResidentViewerThumbnailProvider resident
+                // Opportunistic only: a concurrent slot change merely sends
+                // work through the ordinary path (no correctness dependency).
+                // Do not repeat the provider's cache lookup if admission is free.
+                if (_backgroundSourceSlots.CurrentCount == 0
+                    && _thumbnails is IResidentViewerThumbnailProvider resident
                     && resident.TryGetResidentThumbnail(asset, cancellationToken) is { } cached)
                 {
                     cancellationToken.ThrowIfCancellationRequested();

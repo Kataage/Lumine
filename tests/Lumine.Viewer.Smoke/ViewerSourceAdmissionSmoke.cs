@@ -25,13 +25,15 @@ internal static class ViewerSourceAdmissionSmoke
             new ViewerOptions { BackgroundSourceRequestLimit = 1 });
         using var cancel = new CancellationTokenSource();
         var held = session.GetThumbnailAsync(Original, ViewerThumbnailPriority.Background).AsTask();
+        Require(provider.ResidentProbes == 0 && provider.Calls.Count == 1,
+            "Immediately admitted background request invoked redundant resident probe.");
         var warm = session.GetThumbnailAsync(provider.Resident!, ViewerThumbnailPriority.Background).AsTask();
         Require((await warm.WaitAsync(Timeout)).CacheKey == "resident"
-            && provider.Calls.Count == 1 && !held.IsCompleted,
+            && provider.Calls.Count == 1 && provider.ResidentProbes == 1 && !held.IsCompleted,
             "Resident result did not bypass only held source admission.");
         var changed = provider.Resident! with { SourceRevision = 2 };
         var miss = session.GetThumbnailAsync(changed, ViewerThumbnailPriority.Background, cancel.Token).AsTask();
-        Require(!miss.IsCompleted && provider.Calls.Count == 1, "Stale result bypassed admission.");
+        Require(!miss.IsCompleted && provider.Calls.Count == 1 && provider.ResidentProbes == 2, "Stale result bypassed admission.");
         var foreground = session.GetThumbnailAsync(changed, ViewerThumbnailPriority.Foreground).AsTask();
         try
         {
@@ -235,9 +237,11 @@ internal static class ViewerSourceAdmissionSmoke
     private sealed class HeldThumbnails : IPromotableViewerThumbnailProvider, IResidentViewerThumbnailProvider
     {
         public ViewerAsset? Resident { get; init; }
+        public int ResidentProbes { get; private set; }
         public ViewerThumbnail? TryGetResidentThumbnail(ViewerAsset asset, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            ResidentProbes++;
             return Resident == asset ? new ViewerThumbnail("resident", "", 1, 1) : null;
         }
 

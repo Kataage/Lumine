@@ -1,7 +1,7 @@
-name: diagnostic-resident-source-exact-mounted
+name: diagnostic-resident-held-only-mounted
 on:
   push:
-    branches: [diagnostic/805-resident-source-dec31]
+    branches: [diagnostic/805-resident-held-only-dec31]
 permissions:
   contents: read
 jobs:
@@ -119,7 +119,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: resident-source-exact-${{ github.run_id }}
+          name: resident-held-only-${{ github.run_id }}
           path: artifacts/admission-mounted/
           if-no-files-found: error
   windows-product-controls:

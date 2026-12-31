@@ -184,13 +184,13 @@ internal sealed class HeavyProvider : IViewerAssetProvider, IPromotableViewerThu
         var held = session.GetThumbnailAsync(cold, ViewerThumbnailPriority.Background, heldCancellation.Token).AsTask();
         try
         {
-            if (heldProvider.Starts != 1 || held.IsCompleted)
+            if (heldProvider.Starts != 1 || heldProvider.Probes != 0 || held.IsCompleted)
                 throw new InvalidOperationException("Held provider did not occupy background source slot.");
             var resident = await session.GetThumbnailAsync(warm, ViewerThumbnailPriority.Background)
                 .AsTask().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
             if (resident.EncodedBytes is not { Length: > 0 }
                 || !resident.EncodedBytes.AsSpan().SequenceEqual(payload.EncodedBytes)
-                || heldProvider.Starts != 1 || held.IsCompleted)
+                || heldProvider.Starts != 1 || heldProvider.Probes != 1 || held.IsCompleted)
                 throw new InvalidOperationException("Real warm encoded source did not bypass held slot with exact pixels.");
             var after = provider._pipeline.Diagnostics;
             if (before.SourceOpens != after.SourceOpens || before.Generated != after.Generated
@@ -218,7 +218,7 @@ internal sealed class HeavyProvider : IViewerAssetProvider, IPromotableViewerThu
             using var missCancellation = new CancellationTokenSource();
             var miss = session.GetThumbnailAsync(await provider.GetAssetAsync(2).ConfigureAwait(false),
                 ViewerThumbnailPriority.Background, missCancellation.Token).AsTask();
-            if (miss.IsCompleted || heldProvider.Starts != 1)
+            if (miss.IsCompleted || heldProvider.Starts != 1 || heldProvider.Probes != 2)
                 throw new InvalidOperationException("Nonresident source escaped held admission.");
             missCancellation.Cancel();
             try { await miss.ConfigureAwait(false); throw new InvalidOperationException("Miss not cancelled."); }
@@ -236,8 +236,12 @@ internal sealed class HeavyProvider : IViewerAssetProvider, IPromotableViewerThu
     private sealed class HeldProvider(HeavyProvider inner) : IResidentViewerThumbnailProvider
     {
         public int Starts { get; private set; }
+        public int Probes { get; private set; }
         public ViewerThumbnail? TryGetResidentThumbnail(ViewerAsset asset, CancellationToken cancellationToken = default)
-            => inner.TryGetResidentThumbnail(asset, cancellationToken);
+        {
+            Probes++;
+            return inner.TryGetResidentThumbnail(asset, cancellationToken);
+        }
 
         public async ValueTask<ViewerThumbnail> RequestAsync(ViewerAsset asset,
             ViewerThumbnailPriority priority, CancellationToken cancellationToken = default)
