@@ -4147,7 +4147,7 @@ public sealed class ThumbnailViewerControl : UserControl
 
             probe?.Record(_index, attempt, "WarmMiss");
             var load =
-                LoadAsync(token, attempt);
+                LoadAsync(attempt, token);
             _owner.TrackTileLoad(load);
         }
 
@@ -4469,8 +4469,8 @@ public sealed class ThumbnailViewerControl : UserControl
         }
 
         private async Task LoadAsync(
-            CancellationToken cancellationToken,
-            long probeAttempt)
+            long probeAttempt,
+            CancellationToken cancellationToken)
         {
             DecodedBitmapLease? lease = null;
 
