@@ -1,0 +1,29 @@
+name: Viewer source admission isolated gate
+on:
+  push:
+    branches:
+      - diagnostic/805-viewer-source-admission-dec31
+permissions:
+  contents: read
+jobs:
+  source-admission:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict viewer build
+        run: dotnet build tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release -warnaserror
+      - name: Deterministic source admission controls
+        env:
+          LUMINE_VIEWER_SOURCE_ADMISSION_GATE: '1'
+        shell: pwsh
+        run: |
+          for ($i = 1; $i -le 5; $i++) {
+            dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release --no-build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Full viewer smoke
+        run: dotnet run --project tests/Lumine.Viewer.Smoke/Lumine.Viewer.Smoke.csproj -c Release --no-build
