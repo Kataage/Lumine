@@ -1,7 +1,7 @@
-name: diagnostic-product-inspector-mounted
+name: diagnostic-resolved-edge-delivered-mounted
 on:
   push:
-    branches: [diagnostic/805-product-inspector-mounted-dec31]
+    branches: [diagnostic/805-resolved-edge-delivered-ab-dec31]
 permissions:
   contents: read
 jobs:
@@ -24,7 +24,7 @@ jobs:
           $original = $PWD.Path
           New-Item -ItemType Directory $root | Out-Null
           New-Item -ItemType Directory artifacts/admission-mounted | Out-Null
-          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='b86ca97b3866f8cd96088972cf06ce60fc70c7c1'},@{Name='C';Sha='af13c0d49946c32cdb734c37e55d75a5b6a6456c'})) {
+          foreach ($arm in @(@{Name='A';Sha='9a59d10a5cfcd6f64f610c816bdca724d05490de'},@{Name='B';Sha='aa494a2e4fff3aec4176e8e75612dd4ddc1c1c98'},@{Name='C';Sha='b86ca97b3866f8cd96088972cf06ce60fc70c7c1'})) {
             $path = Join-Path $root $arm.Name
             git worktree add --detach $path $arm.Sha
             if ($LASTEXITCODE -ne 0 -or (git -C $path rev-parse HEAD) -ne $arm.Sha) { throw 'Exact checkout failed.' }
