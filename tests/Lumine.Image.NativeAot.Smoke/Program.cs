@@ -220,6 +220,22 @@ static async Task VerifyNonDefaultStripeFallsBackToRandomAsync(
         $"NativeAOT large plain PNG non-default stripe: Adaptive->Random fallback, digest={adaptiveDigest}");
 }
 
+if (args.Length == 2 && args[0] == "--session-raster-proof")
+{
+    try
+    {
+        await SessionRasterProofProbe.RunAsync(args[1]);
+    }
+    finally
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        VipsRuntimePolicy.ShutdownProcessLifetime();
+    }
+    return;
+}
+
 if (args.Length != 0 && args[0] == "--metadata-diagnostics")
 {
     Lumine.Image.MetadataExperiment.MetadataResourceComparison.Run(args);

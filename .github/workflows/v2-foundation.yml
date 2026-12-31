@@ -412,6 +412,19 @@ jobs:
       - name: Windows filesystem sync smoke test
         run: dotnet run --project tests/Lumine.Filesystem.Smoke/Lumine.Filesystem.Smoke.csproj -c Release --no-build
 
+      - name: Verify durable technical metadata and deferred source evidence
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'deferred-witness'
+          try {
+            dotnet run --project tests/Lumine.Filesystem.Smoke/Lumine.Filesystem.Smoke.csproj -c Release --no-build -- --technical-witness "$root/schema"
+            if ($LASTEXITCODE -ne 0) { throw 'Technical source witness failed.' }
+            dotnet run --project tests/Lumine.Filesystem.Smoke/Lumine.Filesystem.Smoke.csproj -c Release --no-build -- --deferred-witness "$root/offline"
+            if ($LASTEXITCODE -ne 0) { throw 'Deferred source witness failed.' }
+          } finally {
+            if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+          }
+
       - name: Generate filesystem sync benchmark
         run: dotnet run --project tools/Lumine.Filesystem.Benchmarks/Lumine.Filesystem.Benchmarks.csproj -c Release --no-build -- --count 128 --output artifacts/benchmarks/filesystem-sync.json
 
@@ -1238,4 +1251,16 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               exit $LASTEXITCODE
             }
+          }
+
+      - name: Verify session-only raster and durable source identity boundaries
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'session-raster-proof'
+          $exe = Join-Path $PWD 'artifacts/native-aot-image-smoke/Lumine.Image.NativeAot.Smoke.exe'
+          try {
+            & $exe --session-raster-proof "$root"
+            if ($LASTEXITCODE -ne 0) { throw 'Session raster source proof failed.' }
+          } finally {
+            if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
           }
