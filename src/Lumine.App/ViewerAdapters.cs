@@ -383,7 +383,7 @@ internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailP
         ViewerAsset asset, CancellationToken cancellationToken = default)
     {
         if (_syncSession is null || !_syncSession.CanReuseSessionObservation
-            || ObservationEpoch is not { } epoch)
+            || ObservationEpoch is not { } epoch || _syncSession.ContentObservationEpoch != epoch)
             return null;
 
         var result = _pipeline.TryGetResidentMemoryThumbnail(
@@ -392,7 +392,8 @@ internal sealed class ImageViewerThumbnailProvider : IPromotableViewerThumbnailP
         if (result is not { SourceUnavailable: false, EncodedBytes.Length: > 0, SourceMetadata: { } metadata }
             || (result.SessionObservationEpoch is { } observed && observed != epoch)
             || !ViewerImageMetadataBridge.CanUseResidentWithoutWrite(_library, _libraryId, asset, metadata)
-            || !_syncSession.CanReuseSessionObservation || ObservationEpoch != epoch)
+            || !_syncSession.CanReuseSessionObservation || ObservationEpoch != epoch
+            || _syncSession.ContentObservationEpoch != epoch)
             return null;
 
         cancellationToken.ThrowIfCancellationRequested();

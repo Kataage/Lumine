@@ -107,7 +107,7 @@ jobs:
                 $p95=$lateness[[int][Math]::Ceiling(0.95*$lateness.Count)-1]
                 $cancelled=@($d.provider.Requests | Where-Object { $_.Status -eq -2 }).Count
                 Write-Host "[exact-edge] pair=$i arm=$arm new_blank=$newBlank repeat_blank=$repeatBlank input_p95_ms=$p95 opens=$($d.provider.Pipeline.SourceOpens) source_open_cancel=$($d.provider.Pipeline.SourceOpenCancellations) provider_cancel=$cancelled scheduled=$($d.lookahead.Scheduled) requests=$($d.sources.Total)"
-                Write-Host "[admission-mounted] pair=$i cap=$($trial.Cap) mode=$($trial.Route) arm=$arm validated_frames=$($frames.Count) correct=$correct blank=$blank other=$other full_observed=$($d.provider.FullAdmissionObserved) resident_hits=$($d.provider.ResidentHits) workers=$($d.provider.WorkerCount) weak=$($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits) hashed_bytes=$($d.provider.Pipeline.MetadataBytesHashed) promoted=$promoted duplicate_generated_ids=$duplicateGenerated"
+                Write-Host "[admission-mounted] pair=$i cap=$($trial.Cap) mode=$($trial.Route) arm=$arm validated_frames=$($frames.Count) correct=$correct blank=$blank other=$other full_observed=$($d.provider.FullAdmissionObserved) resident_hits=$($d.provider.ResidentHits) peak_ws=$($d.memory.PeakWorkingSet64) managed_alloc=$($d.memory.ManagedAllocatedBytes) workers=$($d.provider.WorkerCount) weak=$($d.provider.Pipeline.MetadataWindowsFileIdIdentityHits) hashed_bytes=$($d.provider.Pipeline.MetadataBytesHashed) promoted=$promoted duplicate_generated_ids=$duplicateGenerated"
               } finally { Pop-Location }
             }
           }

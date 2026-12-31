@@ -51,6 +51,7 @@ internal static class BurstDensityProbe
     private static async Task<object> MeasureAsync(HeavyProvider heavy, string mode,
         string? start, bool trace)
     {
+        var allocatedStart = GC.GetTotalAllocatedBytes(false);
         var options = ViewerOptions.FromResourcePolicy(CoreResourcePolicy.Default);
         await using var session = new ViewerSession(heavy, heavy, options);
         var viewer = new ThumbnailViewerControl(session, ViewerLayoutMode.Grid, mode == "switch" ? 0 : 1);
@@ -254,8 +255,16 @@ internal static class BurstDensityProbe
                     ? lastWithinDeadline?.AllResident == true && atFirstInput?.AllResident == true
                     : (bool?)null
             };
+            using var process = Process.GetCurrentProcess();
+            var memory = new
+            {
+                ManagedAllocatedBytes = GC.GetTotalAllocatedBytes(false) - allocatedStart,
+                process.PeakWorkingSet64, process.WorkingSet64,
+                ManagedHeapBytes = GC.GetTotalMemory(false)
+            };
             return new
             {
+                memory,
                 version = 1, mode, start_condition = start, pre_burst = preBurst,
                 OriginTicks = origin, TickFrequency = Stopwatch.Frequency, exact_tile_trace = tileTrace?.Snapshot(), cad_ms = CadenceMs, later_at_ms = LaterMs, min_visible_px = VisiblePx,
                 width = Width, height = Height, initial_columns = initialColumns, columns = viewer.Columns,

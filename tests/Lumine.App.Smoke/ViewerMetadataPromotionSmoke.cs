@@ -156,6 +156,59 @@ internal static class ViewerMetadataPromotionSmoke
         {
             await ViewerTechnicalMetadataBatcher.RetireForAsync(service);
         }
+        await VerifyWatchedResidentAsync(parent, sourcePath);
+    }
+
+    private static async Task VerifyWatchedResidentAsync(string parent, string sourcePath)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var root = Path.Combine(parent, "resident-watched-assets");
+        Directory.CreateDirectory(root);
+        File.Copy(sourcePath, Path.Combine(root, "warm.png"));
+        var service = new LibraryService(Path.Combine(parent, "resident-watched.db"));
+        await service.InitializeAsync();
+        var library = await service.RegisterLibraryAsync("Resident watched smoke", root);
+        await using var sync = await service.StartWindowsSyncAsync(library.Id);
+        Require(sync.CanReuseSessionObservation, "Watched resident fixture did not establish live observation.");
+        var item = await service.GetAssetAsync(library.Id, "warm.png")
+            ?? throw new InvalidOperationException("Watched fixture missing.");
+        var asset = ToViewerAsset(item);
+        await using var pipeline = new ThumbnailPipeline(
+            new ThumbnailCache(Path.Combine(parent, "resident-watched-cache")),
+            new ThumbnailPipelineOptions
+            {
+                WorkerCount = 2, QueueCapacity = 8, StorageMode = ThumbnailStorageMode.MemoryOnly,
+                MemoryObservationEpoch = () => sync.ContentObservationEpoch,
+                CanReuseSessionObservation = () => sync.CanReuseSessionObservation
+            });
+        var provider = new ImageViewerThumbnailProvider(pipeline, root, service, library.Id, sync);
+        try
+        {
+            var source = ViewerImageMetadataBridge.CreateThumbnailSource(asset, Path.Combine(root, "warm.png"));
+            var raster = await pipeline.RequestAsync(source, ThumbnailProfiles.GridSmall);
+            Require(provider.TryGetResidentThumbnail(asset) is null, "Watched uncommitted raster bypassed DB guard.");
+            var committed = await provider.RequestAsync(asset, ViewerThumbnailPriority.Foreground);
+            var before = pipeline.Diagnostics;
+            var beforeWrites = ViewerImageMetadataBridge.MetadataPersistenceWrites;
+            var hit = provider.TryGetResidentThumbnail(asset);
+            Require(hit is { EncodedBytes.Length: > 0 }
+                && hit.EncodedBytes.AsSpan().SequenceEqual(raster.EncodedBytes)
+                && hit.CacheKey == committed.CacheKey,
+                "Watched exact committed resident did not return exact raster.");
+            Require(provider.TryGetResidentThumbnail(asset with { RelativePath = "not-observed.png" }) is null
+                && provider.TryGetResidentThumbnail(asset with { SourceRevision = asset.SourceRevision + 1 }) is null,
+                "Watched resident accepted alternate path or revision.");
+            var after = pipeline.Diagnostics;
+            Require(before.SourceOpens == after.SourceOpens && before.MetadataBytesHashed == after.MetadataBytesHashed
+                && before.Generated == after.Generated && beforeWrites == ViewerImageMetadataBridge.MetadataPersistenceWrites,
+                "Watched resident probe opened, hashed, generated or committed metadata.");
+            Console.WriteLine("[resident-watched] PASS actual monitor, exact committed metadata, bytes, negative path/revision, no source/DB work");
+        }
+        finally
+        {
+            await ViewerTechnicalMetadataBatcher.RetireForAsync(service);
+        }
     }
 
     private static ViewerAsset ToViewerAsset(AssetInfo asset) => new(
