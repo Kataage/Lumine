@@ -795,7 +795,8 @@ internal static class ViewerImageMetadataBridge
                     sourcePath,
                     result.SourceMetadata,
                     cancellationToken,
-                    preferBatch: priority == ThumbnailPriority.Background)
+                    preferBatch: priority == ThumbnailPriority.Background,
+                    foregroundPromotionToken: foregroundPromotionToken)
                     .ConfigureAwait(false);
 
                 return (result, current);
@@ -903,7 +904,8 @@ internal static class ViewerImageMetadataBridge
         string sourcePath,
         SourceTechnicalMetadata? metadata,
         CancellationToken cancellationToken,
-        bool preferBatch = false)
+        bool preferBatch = false,
+        CancellationToken foregroundPromotionToken = default)
     {
         if (library is null || metadata is null)
         {
@@ -945,7 +947,6 @@ internal static class ViewerImageMetadataBridge
         // The LRU read and in-flight election are atomic, preventing two
         // same-source requests from crossing the check/start-write gap.
         // Partition by route so foreground does not await batch coalescing.
-        var flightKey = (Key: key, PreferBatch: preferBatch);
         var technical = new AssetTechnicalMetadata(
             metadata.Width,
             metadata.Height,
@@ -962,6 +963,7 @@ internal static class ViewerImageMetadataBridge
         {
             Task<bool>? joining = null;
             TaskCompletionSource<bool>? owner = null;
+            (PersistedMetadataKey Key, bool PreferBatch) flightKey;
             lock (PersistedMetadataGate)
             {
                 if (IsRememberedLocked(key))
@@ -969,6 +971,12 @@ internal static class ViewerImageMetadataBridge
                     return;
                 }
 
+                // The same source request may have become visible while the
+                // native thumbnail was pending. Decide at ownership election,
+                // not from the original admission priority. Once a route owns
+                // a write (or a waiter joins it), keep that route through
+                // completion; a late promotion cannot start a second COMMIT.
+                flightKey = (key, preferBatch && !foregroundPromotionToken.IsCancellationRequested);
                 if (InFlightMetadataWrites.TryGetValue(flightKey, out var pending))
                 {
                     joining = pending.Task;
@@ -999,7 +1007,7 @@ internal static class ViewerImageMetadataBridge
             try
             {
                 bool persisted;
-                if (preferBatch)
+                if (flightKey.PreferBatch)
                 {
                     persisted = await ViewerTechnicalMetadataBatcher.For(library)
                         .WriteAsync(
