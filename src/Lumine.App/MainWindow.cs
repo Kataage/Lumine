@@ -27,6 +27,10 @@ public sealed class MainWindow : Window, IAsyncDisposable
     private readonly Button _openFolder;
     private readonly Button _diagnostics;
     private readonly TextBlock _status;
+    private readonly TextBlock _monitoringWarning;
+    private CancellationTokenSource? _runtimeMonitoringCancellation;
+    private Task? _runtimeMonitoringTask;
+    internal Func<CoreViewerRuntime, Task>? RuntimeMonitorCompletionForSmoke { get; set; }
     private readonly Border _statusSurface;
     private readonly ContentControl _viewerHost;
     private readonly ContentControl _browseHost;
@@ -230,6 +234,16 @@ public sealed class MainWindow : Window, IAsyncDisposable
             VerticalAlignment = VerticalAlignment.Center
         };
 
+        _monitoringWarning = new TextBlock
+        {
+            FontSize = LumineDesign.CaptionFontSize,
+            Foreground = LumineDesign.Warning,
+            TextWrapping = TextWrapping.Wrap,
+            IsVisible = false
+        };
+        var statusContent = new StackPanel { Spacing = 4 };
+        statusContent.Children.Add(_monitoringWarning);
+        statusContent.Children.Add(_status);
         _statusSurface =
             new Border
             {
@@ -245,7 +259,7 @@ public sealed class MainWindow : Window, IAsyncDisposable
                 IsVisible =
                     !string.IsNullOrWhiteSpace(
                         _status.Text),
-                Child = _status
+                Child = statusContent
             };
         _statusSurface.Classes.Add(
             "lumine-status-hud");
@@ -570,6 +584,8 @@ public sealed class MainWindow : Window, IAsyncDisposable
     internal string StatusTextForSmoke =>
         _status.Text
         ?? string.Empty;
+
+    internal string MonitoringWarningForSmoke => _monitoringWarning.Text ?? string.Empty;
 
     internal bool StatusSurfaceVisibleForSmoke =>
         _statusSurface.IsVisible;
@@ -4543,10 +4559,58 @@ public sealed class MainWindow : Window, IAsyncDisposable
 
     private void UpdateStatusSurfaceVisibility()
     {
-        _statusSurface.IsVisible =
-            !_workspacePageHost.IsVisible
-            && !string.IsNullOrWhiteSpace(
-                _status.Text);
+        _status.IsVisible = !string.IsNullOrWhiteSpace(_status.Text);
+        _monitoringWarning.IsVisible = !string.IsNullOrWhiteSpace(_monitoringWarning.Text);
+        _statusSurface.IsVisible = !_workspacePageHost.IsVisible
+            && (_status.IsVisible || _monitoringWarning.IsVisible);
+    }
+
+    private void StartRuntimeMonitoringStatus(CoreViewerRuntime runtime)
+    {
+        var cancellation = new CancellationTokenSource();
+        _runtimeMonitoringCancellation = cancellation;
+        var completion = RuntimeMonitorCompletionForSmoke?.Invoke(runtime) ?? runtime.SyncSession.Completion;
+        _runtimeMonitoringTask = ObserveRuntimeMonitoringAsync(runtime, completion, cancellation.Token);
+    }
+
+    private async Task ObserveRuntimeMonitoringAsync(CoreViewerRuntime runtime, Task completion, CancellationToken token)
+    {
+        try
+        {
+            await completion.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (token.IsCancellationRequested || _closeStarted
+                    || !ReferenceEquals(_runtime, runtime)
+                    || ReferenceEquals(_browseRetiringRuntime, runtime)) return;
+                _host?.Log.Write("library", $"Filesystem monitoring stopped: {exception.GetType().Name}");
+                _monitoringWarning.Text = "ファイルの自動監視が停止しました。外部変更は反映されない場合があります。ライブラリを開き直してください。";
+                UpdateStatusSurfaceVisibility();
+            });
+        }
+    }
+
+    private async Task StopRuntimeMonitoringStatusAsync()
+    {
+        _monitoringWarning.Text = string.Empty;
+        UpdateStatusSurfaceVisibility();
+        var cancellation = _runtimeMonitoringCancellation;
+        var task = _runtimeMonitoringTask;
+        _runtimeMonitoringCancellation = null;
+        _runtimeMonitoringTask = null;
+        if (cancellation is null) return;
+        try
+        {
+            cancellation.Cancel();
+            if (task is not null) await task;
+        }
+        finally { cancellation.Dispose(); }
     }
 
     private void UpdateScopeDisplay()
@@ -4859,6 +4923,7 @@ public sealed class MainWindow : Window, IAsyncDisposable
 
             _runtime = runtime;
             runtime = null;
+            StartRuntimeMonitoringStatus(_runtime);
             _failedLibraryRoot = null;
             _failedLibraryDataPaths = null;
 
@@ -5920,6 +5985,7 @@ public sealed class MainWindow : Window, IAsyncDisposable
         // Block new Browse requests before awaiting other owners. They may
         // finish a rescan and attempt a refresh while this runtime retires.
         _browseRetiringRuntime = _runtime;
+        await StopRuntimeMonitoringStatusAsync();
         _browseQueries.Cancel();
         CancelSavedSearchManager();
         // The manual sync query has its own SQLite mutation gate and is not
