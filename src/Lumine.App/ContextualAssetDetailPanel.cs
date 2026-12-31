@@ -2252,8 +2252,8 @@ internal sealed class ContextualAssetDetailPanel : UserControl
     }
 
     internal Task RestorePreviewForPreservedDraftAsync(
-        ViewerSession session, ViewerAsset asset) =>
-        StartPreviewAsync(session, asset, CancellationToken.None);
+        ViewerSession session, ViewerAsset asset, CancellationToken cancellationToken) =>
+        StartPreviewAsync(session, asset, cancellationToken);
 
     private async Task StartPreviewAsync(
         ViewerSession session, ViewerAsset asset, CancellationToken selectionToken)

@@ -6904,6 +6904,7 @@ try
             await shell.CompleteQueryChangeAsync(
                 beforeQueryRebind,
                 reboundMap);
+            await shell.AwaitContextDetailForSmokeAsync();
             Dispatcher.UIThread.RunJobs();
             Require(
                 shell.ContextDetail.AssetId == firstContextAsset.Id
