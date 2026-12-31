@@ -794,9 +794,9 @@ internal static class ViewerImageMetadataBridge
                     current,
                     sourcePath,
                     result.SourceMetadata,
-                    cancellationToken,
                     preferBatch: priority == ThumbnailPriority.Background,
-                    foregroundPromotionToken: foregroundPromotionToken)
+                    foregroundPromotionToken: foregroundPromotionToken,
+                    cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
 
                 return (result, current);
@@ -897,15 +897,26 @@ internal static class ViewerImageMetadataBridge
             "Source identity changed repeatedly after DB catch-up and source-revision repair.");
     }
 
-    public static async ValueTask PersistAsync(
+    public static ValueTask PersistAsync(
         LibraryService? library,
         long libraryId,
         ViewerAsset asset,
         string sourcePath,
         SourceTechnicalMetadata? metadata,
         CancellationToken cancellationToken,
-        bool preferBatch = false,
-        CancellationToken foregroundPromotionToken = default)
+        bool preferBatch = false) =>
+        PersistAsync(library, libraryId, asset, sourcePath, metadata,
+            preferBatch, default, cancellationToken);
+
+    private static async ValueTask PersistAsync(
+        LibraryService? library,
+        long libraryId,
+        ViewerAsset asset,
+        string sourcePath,
+        SourceTechnicalMetadata? metadata,
+        bool preferBatch,
+        CancellationToken foregroundPromotionToken,
+        CancellationToken cancellationToken)
     {
         if (library is null || metadata is null)
         {
