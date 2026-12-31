@@ -1226,6 +1226,9 @@ public sealed class ThumbnailViewerControl : UserControl
         var cancellation = new CancellationTokenSource();
         _observationCancellation = cancellation;
         _observationTask = ObserveSessionEpochAsync(_session, epoch, cancellation.Token);
+        // Attachment may race an already advanced epoch. Only the existing
+        // stale descriptors/attached children need retirement on this edge.
+        InvalidateObservedPresentations(_session, cancelLookahead: false);
     }
 
     private void StopObservation()
@@ -1268,9 +1271,9 @@ public sealed class ThumbnailViewerControl : UserControl
         }
     }
 
-    private void InvalidateObservedPresentations(ViewerSession session)
+    private void InvalidateObservedPresentations(ViewerSession session, bool cancelLookahead = true)
     {
-        CancelLookahead();
+        if (cancelLookahead) CancelLookahead();
         foreach (var pair in _warmPresentations.ToArray())
         {
             if (!session.IsObservationCurrent(pair.Value.SessionObservationEpoch))
@@ -1337,7 +1340,7 @@ public sealed class ThumbnailViewerControl : UserControl
         }
     }
 
-    private bool UpdateWarmPresentationAsset(
+    private void UpdateWarmPresentationAsset(
         long index,
         ViewerAsset asset)
     {
@@ -1345,14 +1348,14 @@ public sealed class ThumbnailViewerControl : UserControl
                 index,
                 out var existing))
         {
-            return false;
+            return;
         }
 
         if (!SameSource(existing.Asset, asset) || !_session.IsObservationCurrent(existing.SessionObservationEpoch))
         {
             _warmPresentations.Remove(index);
             _warmPresentationLru.Remove(existing.Node);
-            return false;
+            return;
         }
 
         _warmPresentations[index] =
@@ -1360,7 +1363,6 @@ public sealed class ThumbnailViewerControl : UserControl
             {
                 Asset = asset
             };
-        return true;
     }
 
     private static bool SameSource(ViewerAsset a, ViewerAsset b) =>
@@ -3372,6 +3374,7 @@ public sealed class ThumbnailViewerControl : UserControl
         private string? _failureReason;
         private bool _isReady;
         private bool _isLoading;
+        private bool _isAttached;
         private long? _pendingObservationEpoch;
         private long? _presentedObservationEpoch;
         private long _loadStartedAt;
@@ -3595,6 +3598,7 @@ public sealed class ThumbnailViewerControl : UserControl
 
         private void OnAttached(object? sender, VisualTreeAttachmentEventArgs e)
         {
+            _isAttached = true;
             _owner.SelectionChanged += OnSelectionChanged;
             UpdateSelection();
             _owner.CompletePendingAssetFocus(this);
@@ -3604,6 +3608,7 @@ public sealed class ThumbnailViewerControl : UserControl
 
         private void OnDetached(object? sender, VisualTreeAttachmentEventArgs e)
         {
+            _isAttached = false;
             _owner.SelectionChanged -= OnSelectionChanged;
             _session.NotifyTileDetached();
             CancelLoad();
@@ -3965,7 +3970,7 @@ public sealed class ThumbnailViewerControl : UserControl
 
         internal void InvalidateObservation(ViewerSession session)
         {
-            if (!ReferenceEquals(_session, session)) return;
+            if (!_isAttached || !ReferenceEquals(_session, session)) return;
             if (!session.IsObservationCurrent(_presentedObservationEpoch)
                 || (_isLoading && !session.IsObservationCurrent(_pendingObservationEpoch)))
                 StartLoad();
