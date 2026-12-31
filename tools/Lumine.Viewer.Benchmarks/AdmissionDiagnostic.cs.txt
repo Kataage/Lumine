@@ -1,0 +1,68 @@
+using System.Diagnostics;
+
+namespace Lumine.Core;
+
+// Isolated synthetic diagnostic; not compiled into product candidates.
+// Fixed bounded storage, no logging I/O or blocking while measuring.
+// Correlation follows async Viewer/provider calls, then a WorkItem field
+// crosses the independent thumbnail worker's execution context.
+public static class AdmissionDiagnostic
+{
+    private static readonly bool Enabled =
+        Environment.GetEnvironmentVariable("LUMINE_ADMISSION_TRACE") == "1";
+    private static readonly EventRow[] Rows = Enabled ? new EventRow[65536] : [];
+    private static readonly AsyncLocal<long> AttemptLocal = new();
+    private static readonly AsyncLocal<long> LookaheadLocal = new();
+    private static long _nextAttempt;
+    private static long _nextLookahead;
+    private static int _written;
+
+    public static long Attempt => Enabled ? AttemptLocal.Value : 0;
+    public static long Lookahead => Enabled ? LookaheadLocal.Value : 0;
+
+    public static long Begin(long assetId, int priority)
+    {
+        if (!Enabled || assetId is < 25 or > 42)
+            return 0;
+        var id = Interlocked.Increment(ref _nextAttempt);
+        Write("viewer-create", id, assetId, priority);
+        return id;
+    }
+
+    public static void Enter(long attempt)
+    {
+        if (Enabled) AttemptLocal.Value = attempt;
+    }
+
+    public static long NewLookahead(long row, int direction, int columns)
+    {
+        if (!Enabled) return 0;
+        var id = Interlocked.Increment(ref _nextLookahead);
+        Write("lookahead-schedule", 0, 0, id, row, direction * columns);
+        return id;
+    }
+
+    public static void EnterLookahead(long scope)
+    {
+        if (Enabled) LookaheadLocal.Value = scope;
+    }
+
+    public static void Write(string kind, long attempt, long assetId, long a = 0, long b = 0, long c = 0)
+    {
+        if (!Enabled || (assetId != 0 && (assetId is < 25 or > 42)))
+            return;
+        long ticks = Stopwatch.GetTimestamp();
+        int index = Interlocked.Increment(ref _written) - 1;
+        if ((uint)index < (uint)Rows.Length)
+            Rows[index] = new EventRow(ticks, kind, attempt, assetId, LookaheadLocal.Value, a, b, c);
+    }
+
+    public static object Snapshot()
+    {
+        var written = Volatile.Read(ref _written);
+        var rows = Rows.Take(Math.Min(written, Rows.Length)).ToArray();
+        return new { Enabled, Frequency = Stopwatch.Frequency, Dropped = Math.Max(0, written - Rows.Length), Rows = rows };
+    }
+
+    private readonly record struct EventRow(long Ticks, string Kind, long Attempt, long AssetId, long Scope, long A, long B, long C);
+}
