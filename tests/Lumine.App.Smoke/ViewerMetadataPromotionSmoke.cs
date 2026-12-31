@@ -21,15 +21,16 @@ internal static class ViewerMetadataPromotionSmoke
         Directory.CreateDirectory(root);
         File.Copy(sourcePath, Path.Combine(root, "promoted-before.png"));
         File.Copy(sourcePath, Path.Combine(root, "promoted-active.png"));
-        foreach (var name in new[] { "blocked", "ordinary-a", "ordinary-b", "queued-target", "queued-cancel" })
-            File.Copy(sourcePath, Path.Combine(root, name + ".png"));
+        for (var trial = 0; trial < 4; trial++)
+            foreach (var name in new[] { "blocked", "ordinary-a", "ordinary-b", "queued-target", "queued-cancel" })
+                File.Copy(sourcePath, Path.Combine(root, $"{trial}-{name}.png"));
         var service = new LibraryService(database);
         await service.InitializeAsync();
         var library = await service.RegisterLibraryAsync("Metadata promotion smoke", root);
         Require((await service.ScanAsync(library.Id)).Completed,
             "Promotion fixture scan incomplete.");
-        var page = await service.GetAssetPageAsync(library.Id, 8);
-        Require(page.Items.Count == 7, "Promotion fixture count mismatch.");
+        var page = await service.GetAssetPageAsync(library.Id, 32);
+        Require(page.Items.Count == 22, "Promotion fixture count mismatch.");
 
         await using var pipeline = new ThumbnailPipeline(
             new ThumbnailCache(Path.Combine(parent, "metadata-promotion-cache")),
@@ -138,8 +139,14 @@ internal static class ViewerMetadataPromotionSmoke
                     == activeDirect.SuccessfulCommits
                 && ViewerImageMetadataBridge.MetadataPersistenceWrites == activeWrites + 1,
                 "Promotion after active write lost guarded metadata or duplicated commit ownership.");
-            await VerifyQueuedPromotionAsync(provider, service, library.Id, database,
-                page.Items.Select(ToViewerAsset).ToArray(), batcher);
+            var queuedAssets = page.Items.Select(ToViewerAsset).ToArray();
+            // ABBA order with fresh same-byte source files. These small
+            // hosted samples measure release-to-result wall time, not raw
+            // COMMIT or real-library browsing speed.
+            for (var trial = 0; trial < 4; trial++)
+                await VerifyQueuedPromotionAsync(provider, service, library.Id, database,
+                    queuedAssets, batcher, trial, trial is 1 or 2);
+            Console.WriteLine("[metadata-queued-promotion] PASS matched FIFO and promoted queue ownership");
             Console.WriteLine("[metadata-promotion] PASS live foreground route and active SQLite ownership");
         }
         finally
@@ -155,10 +162,12 @@ internal static class ViewerMetadataPromotionSmoke
         long libraryId,
         string database,
         ViewerAsset[] assets,
-        ViewerTechnicalMetadataBatcher batcher)
+        ViewerTechnicalMetadataBatcher batcher,
+        int trial,
+        bool promoteTarget)
     {
         ViewerAsset Asset(string name) => assets.Single(
-            item => item.RelativePath == name + ".png");
+            item => item.RelativePath == $"{trial}-{name}.png");
 
         var initial = batcher.Diagnostics;
         var direct = ViewerImageMetadataBridge.DirectWriteDiagnostics;
@@ -211,7 +220,8 @@ internal static class ViewerMetadataPromotionSmoke
                 Asset("queued-target"), promotion.Token).AsTask();
             await WaitUntilAsync(() => batcher.Diagnostics.QueuedWrites == initial.QueuedWrites + 4,
                 "Target prefetch did not reach the queue.");
-            promotion.Cancel();
+            if (promoteTarget)
+                promotion.Cancel();
 
             var cancelled = provider.RequestPromotableBackgroundAsync(
                 Asset("queued-cancel"), cancelledPromotion.Token, cancelledRequest.Token).AsTask();
@@ -255,17 +265,17 @@ internal static class ViewerMetadataPromotionSmoke
             && stored.SourceRevision == Asset("queued-target").SourceRevision
             && cancelledStored?.Width is null
             && end.QueuedWrites == initial.QueuedWrites + 5
-            && end.PromotedQueuedWrites == initial.PromotedQueuedWrites + 1
-            && end.PromotedQueueOvertakes == initial.PromotedQueueOvertakes + 2
-            && end.SingleWriteCommits == initial.SingleWriteCommits + 2
+            && end.PromotedQueuedWrites == initial.PromotedQueuedWrites + (promoteTarget ? 1 : 0)
+            && end.PromotedQueueOvertakes == initial.PromotedQueueOvertakes + (promoteTarget ? 2 : 0)
+            && end.SingleWriteCommits == initial.SingleWriteCommits + (promoteTarget ? 2 : 1)
             && end.CommittedBatches == initial.CommittedBatches + 1
-            && end.AcceptedBatchedRows == initial.AcceptedBatchedRows + 2
+            && end.AcceptedBatchedRows == initial.AcceptedBatchedRows + (promoteTarget ? 2 : 3)
             && end.FailedGroups == initial.FailedGroups
             && ViewerImageMetadataBridge.DirectWriteDiagnostics.SuccessfulCommits == direct.SuccessfulCommits
             && ViewerImageMetadataBridge.MetadataPersistenceWrites == writes + 4,
             "Queued promotion lost FIFO overtaking proof, cancellation, guarded metadata or one-owner commit.");
         Console.WriteLine(System.FormattableString.Invariant(
-            $"[metadata-queued-promotion] PASS overtakes=2 promoted=1 cancelled=1 accepted=4 direct=0 target_after_release_ms={targetMs:F3}"));
+            $"[metadata-queued-promotion-sample] trial={trial} promote={promoteTarget} overtakes={end.PromotedQueueOvertakes - initial.PromotedQueueOvertakes} commits={end.SingleWriteCommits - initial.SingleWriteCommits + end.CommittedBatches - initial.CommittedBatches} cancelled=1 accepted=4 direct=0 target_after_release_ms={targetMs:F3} total_after_release_ms={release.Elapsed.TotalMilliseconds:F3}"));
     }
 
     private static async Task WaitUntilAsync(Func<bool> predicate, string failure)
