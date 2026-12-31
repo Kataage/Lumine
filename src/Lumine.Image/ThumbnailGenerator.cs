@@ -120,7 +120,7 @@ internal sealed class ThumbnailGenerator
             TryOpenValid(
                 cacheKey,
                 cancellationToken);
-        if (cached is null)
+        if (cached is null || (cached.SessionObservationEpoch is { } observed && observed != MemoryObservationEpoch))
         {
             return null;
         }
@@ -156,11 +156,17 @@ internal sealed class ThumbnailGenerator
             }
         }
 
+        // A boundary can move between resolving metadata and reading memory.
+        // A session-only result carries its captured epoch through publication.
+        if (persisted is { MemorySessionEpoch: not 0 }
+            && persisted.MemoryObservationEpoch != MemoryObservationEpoch)
+            persisted = null;
+
         if (persisted is not null)
         {
             var cacheKey = GetLookupKey(source, profile, persisted);
             var cached = TryOpenValid(cacheKey, cancellationToken);
-            if (cached is not null)
+            if (cached is not null && (cached.SessionObservationEpoch is not { } observed || observed == MemoryObservationEpoch))
             {
                 Interlocked.Increment(ref _cacheHits);
                 return cached with { SourceMetadata = persisted };
@@ -756,8 +762,11 @@ internal sealed class ThumbnailGenerator
                 MemorySessionEpoch = Interlocked.Increment(ref _nextSessionEpoch),
                 MemoryObservationEpoch = observationEpoch
             };
-            // Monitor is reentrant; keep the new epoch and publication atomic.
-            RememberMetadata(source, transient);
+            // Never let an older in-flight snapshot replace a new epoch.
+            // Its actual raster may finish, but its old observation label is
+            // not reusable or eligible to attach after the boundary moves.
+            if (observationEpoch == MemoryObservationEpoch)
+                RememberMetadata(source, transient);
             return transient;
         }
     }
