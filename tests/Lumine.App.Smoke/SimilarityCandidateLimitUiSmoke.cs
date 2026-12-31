@@ -143,6 +143,52 @@ internal static class SimilarityCandidateLimitUiSmoke
         var late=near.Candidates[64];
         Require(assets[late.AssetId].RelativePath.StartsWith("alpha-",StringComparison.Ordinal)&&
             late.Distances==new SimilarityDistances(0,0,0),"rank65 re-export fixture");
+        // Keep all mode inputs/actions mounted at narrow high text scale.
+        // The disclosure hides explanations, never search conditions.
+        var originalScale=Lumine.Core.LumineVisualMetrics.TextScaleFactor;
+        Lumine.Core.LumineVisualMetrics.ConfigureTextScaleFactor(2.25);
+        App.RefreshScaledProductResources(Avalonia.Application.Current!);
+        var narrowOwner=new Window{Width=640,Height=600,Content=new TextBlock{Text="narrow similarity smoke"}};
+        narrowOwner.Show();
+        var narrowReview=new SimilaritySearchDialog(narrowOwner,repo,
+            new(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision),
+            source.RelativePath,sync,sync.CatalogChangeVersion);
+        var narrowWindow=narrowReview.WindowForSmoke;
+        Task narrowShown=narrowReview.ShowAsync(narrowOwner);
+        try
+        {
+            var namesOfInputs=new[]{"dHash64距離上限","pHash63距離上限","pHash255距離上限"};
+            TextBox[] Inputs()=>narrowWindow.GetVisualDescendants().OfType<TextBox>()
+                .Where(c=>namesOfInputs.Contains(AutomationProperties.GetName(c),StringComparer.Ordinal)).ToArray();
+            await Until(()=>Inputs().Length==3&&Inputs().All(c=>c.Bounds.Width>0)
+                && Inputs().Select(c=>Grid.GetRow((StackPanel)c.Parent!)).SequenceEqual(new[]{0,1,2}),
+                "narrow 225% hash inputs have distinct full-width rows");
+            var modes=new[]{"類似画像を検索","派生画像を検索","変形仮説を優先して検索","完全重複候補を検索","背景違い候補を検索"};
+            var buttons=narrowWindow.GetVisualDescendants().OfType<Button>().Where(b=>modes.Contains(b.Content as string,StringComparer.Ordinal)).ToArray();
+            Require(buttons.Select(b=>b.Content as string).SequenceEqual(modes)
+                && buttons[0].Classes.Contains("lumine-primary")&&buttons.Skip(1).All(b=>b.Classes.Contains("lumine-secondary")),
+                "mode order and primary hierarchy preserved");
+            var help=narrowWindow.GetVisualDescendants().OfType<Expander>().Single(e=>AutomationProperties.GetName(e)=="背景違い・変形仮説の詳しい説明");
+            Require(!help.IsExpanded&&narrowWindow.GetVisualDescendants().OfType<TextBlock>().Any(c=>
+                c.Text?.Contains("距離0は画素やバイト列の一致を証明しません",StringComparison.Ordinal)==true)
+                &&narrowWindow.GetVisualDescendants().OfType<TextBlock>().Any(c=>
+                c.Text?.Contains("変形仮説は派生の証明ではありません",StringComparison.Ordinal)==true),
+                "default disclosure preserves essential search safety warnings");
+            capture(narrowWindow,"similarity-search-narrow-text225");
+            help.IsExpanded=true;
+            await Until(()=>narrowWindow.GetVisualDescendants().OfType<TextBlock>().Any(c=>
+                c.Text?.Contains("透過画像と不透明画像の間",StringComparison.Ordinal)==true)
+                &&narrowWindow.GetVisualDescendants().OfType<TextBlock>().Any(c=>
+                c.Text?.Contains("検索元を回転・反転・切り抜いた仮説",StringComparison.Ordinal)==true),
+                "disclosure retains both complete explanations");
+            Console.WriteLine("[similarity-search-hierarchy] narrow 225% inputs, mode order, concise warnings, full disclosure verified");
+        }
+        finally
+        {
+            await narrowReview.DisposeAsync();await narrowShown;narrowOwner.Close();
+            Lumine.Core.LumineVisualMetrics.ConfigureTextScaleFactor(originalScale);
+            App.RefreshScaledProductResources(Avalonia.Application.Current!);
+        }
         var owner=new Window{Width=1000,Height=850,Content=new TextBlock{Text="candidate limit UI smoke"}};
         owner.Show();
         var review=new SimilaritySearchDialog(owner,repo,new(initial.CatalogIdentity,library.Id,source.Id,source.SourceRevision),
