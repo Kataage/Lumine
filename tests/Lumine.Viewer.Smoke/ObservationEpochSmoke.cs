@@ -19,6 +19,8 @@ internal static class ObservationEpochSmoke
             await UntilAsync(() => viewer.GetReadyTileTiming(0) is not null
                 && viewer.GetReadyTileTiming(1) is not null);
             var durableTiming = viewer.GetReadyTileTiming(1);
+            var weakBaseline = provider.WeakRequests;
+            var strongBaseline = provider.StrongRequests;
             var asset0 = await session.GetAssetAsync(0);
             var asset1 = await session.GetAssetAsync(1);
             // Descriptor for offscreen resident: no source wait is involved.
@@ -31,10 +33,11 @@ internal static class ObservationEpochSmoke
 
             provider.Advance();
             // No scroll, ordinary catalog event, or layout change is necessary.
-            await UntilAsync(() => provider.WeakRequests == 2
+            await UntilAsync(() => provider.WeakRequests > weakBaseline
                 && viewer.GetReadyTileTiming(0) is not null
-                && !viewer.IsAssetWarmForSmoke(50));
-            if (provider.StrongRequests != 1 || viewer.GetReadyTileTiming(1) != durableTiming
+                && !viewer.IsAssetWarmForSmoke(50),
+                () => FormattableString.Invariant($"First epoch: weak={provider.WeakRequests}/{weakBaseline} strong={provider.StrongRequests}/{strongBaseline} ready={viewer.GetReadyTileTiming(0) is not null} stale={viewer.IsAssetWarmForSmoke(50)}"));
+            if (provider.WeakRequests != weakBaseline + 1 || provider.StrongRequests != strongBaseline || viewer.GetReadyTileTiming(1) != durableTiming
                 || !viewer.IsAssetWarmForSmoke(51))
                 throw new InvalidOperationException("Reconciliation invalidated durable presentation.");
 
@@ -44,9 +47,10 @@ internal static class ObservationEpochSmoke
                 throw new InvalidOperationException("Late old-epoch descriptor was admitted.");
 
             provider.Advance();
-            await UntilAsync(() => provider.WeakRequests == 3
-                && viewer.GetReadyTileTiming(0) is not null);
-            if (provider.StrongRequests != 1)
+            await UntilAsync(() => provider.WeakRequests > weakBaseline + 1
+                && viewer.GetReadyTileTiming(0) is not null,
+                () => FormattableString.Invariant($"Second epoch: weak={provider.WeakRequests}/{weakBaseline} strong={provider.StrongRequests}/{strongBaseline} ready={viewer.GetReadyTileTiming(0) is not null}"));
+            if (provider.WeakRequests != weakBaseline + 2 || provider.StrongRequests != strongBaseline)
                 throw new InvalidOperationException("Stable tile was restarted after reconciliation end.");
         }
         finally
@@ -59,14 +63,21 @@ internal static class ObservationEpochSmoke
         Console.WriteLine("Observation epoch mounted retirement OK");
     }
 
-    private static async Task UntilAsync(Func<bool> predicate)
+    private static async Task UntilAsync(Func<bool> predicate, Func<string>? diagnostic = null)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        while (!predicate())
+        try
         {
-            timeout.Token.ThrowIfCancellationRequested();
-            Dispatcher.UIThread.RunJobs();
-            await Task.Delay(10, timeout.Token);
+            while (!predicate())
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                Dispatcher.UIThread.RunJobs();
+                await Task.Delay(10, timeout.Token);
+            }
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            throw new InvalidOperationException(diagnostic?.Invoke() ?? "Initial tile readiness failed.");
         }
     }
 
