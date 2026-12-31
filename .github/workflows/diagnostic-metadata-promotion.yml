@@ -1,0 +1,24 @@
+name: diagnostic-metadata-promotion
+on:
+  push:
+    branches: [diagnostic/805-metadata-promotion-dec31]
+permissions:
+  contents: read
+jobs:
+  windows-metadata-promotion:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Strict actual App smoke and metadata promotion
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          dotnet build tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw 'Strict build failed.' }
+          dotnet run --project tests/Lumine.App.Smoke/Lumine.App.Smoke.csproj -c Release --no-build | Tee-Object -FilePath metadata-promotion.log
+          if ($LASTEXITCODE -ne 0) { throw 'App smoke failed.' }
+          if ((Get-Content metadata-promotion.log | Where-Object { $_ -match '^\[metadata-promotion\] PASS' }).Count -ne 1) { throw 'Promotion proof missing.' }
