@@ -4721,7 +4721,7 @@ try
                         "Prior Browse query completion released a newer equivalent waiter.");
                     supersededFilterCancellation.Cancel();
                     secondFilterRelease.TrySetResult();
-                    foreach (var pending in new[] { secondFilter, equivalentSecond })
+                    foreach (var pending in new Task[] { secondFilter, equivalentSecond })
                     {
                         try
                         {
