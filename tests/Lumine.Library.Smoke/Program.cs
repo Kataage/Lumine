@@ -208,6 +208,7 @@ try
     var database = new LibraryDatabase(databasePath);
     await database.InitializeAsync();
     await ObservationCoverageSmoke.RunAsync(tempRoot);
+    if (Environment.GetEnvironmentVariable("LUMINE_OBSERVATION_COVERAGE_SMOKE") == "1") return;
     Require(LibraryDatabase.SupportedSchemaVersion == 18, "Unexpected Library schema version.");
 
     await TagDictionaryStoreSmoke.RunAsync(tempRoot);
